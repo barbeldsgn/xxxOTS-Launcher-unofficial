@@ -1,0 +1,310 @@
+@import "tailwindcss";
+
+@layer base {
+  :root {
+    --font-sans: 'Plus Jakarta Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+    --font-mono: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    --spring-ease: cubic-bezier(0.22, 1.2, 0.36, 1);
+    --spring-snappy: cubic-bezier(0.18, 1.24, 0.32, 1);
+    --radar-ease: cubic-bezier(0.15, 0.85, 0.35, 1);
+  }
+
+  * {
+    box-sizing: border-box;
+    user-select: none;
+    -webkit-user-drag: none;
+  }
+
+  body {
+    margin: 0;
+    padding: 0;
+    font-family: var(--font-sans);
+    background-color: #000000;
+    color: #ffffff;
+    overflow: hidden;
+  }
+
+  input,
+  textarea,
+  .selectable-text {
+    user-select: text;
+  }
+}
+
+.font-mono-tabular {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+/* Pulsing radar rings matching TileInfoRow & PulsingUnsavedBadgeView */
+@keyframes radarWave1 {
+  0% {
+    transform: scale(0.9);
+    opacity: 0.95;
+  }
+  100% {
+    transform: scale(3.1);
+    opacity: 0;
+  }
+}
+
+@keyframes radarWave2 {
+  0% {
+    transform: scale(0.9);
+    opacity: 0.72;
+  }
+  100% {
+    transform: scale(2.6);
+    opacity: 0;
+  }
+}
+
+@keyframes radarBreath {
+  0%, 100% {
+    opacity: 0.22;
+    transform: scale(0.92);
+  }
+  50% {
+    opacity: 0.78;
+    transform: scale(1.08);
+  }
+}
+
+@keyframes radarTextGlow {
+  0%, 100% {
+    filter: drop-shadow(0 0 2px var(--radar-glow-soft, transparent));
+  }
+  50% {
+    filter: drop-shadow(0 0 7px var(--radar-glow-strong, transparent));
+  }
+}
+
+.anim-radar-wave-1 {
+  animation: radarWave1 1.9s var(--radar-ease) infinite;
+}
+
+.anim-radar-wave-2 {
+  animation: radarWave2 1.9s var(--radar-ease) 0.42s infinite;
+}
+
+.anim-radar-breath {
+  animation: radarBreath 1s ease-in-out infinite alternate;
+}
+
+.anim-radar-text {
+  animation: radarTextGlow 1s ease-in-out infinite alternate;
+}
+
+/* Spinning refresh / update icons */
+@keyframes spinLinear {
+  from {
+    transform: rotate(0deg);
+  }
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+.anim-spin-fast {
+  animation: spinLinear 0.85s linear infinite;
+}
+
+.anim-spin-asset {
+  animation: spinLinear 0.95s linear infinite;
+}
+
+/* Progress bar sweeps */
+@keyframes progressSweep {
+  0% {
+    transform: translateX(-85px);
+  }
+  100% {
+    transform: translateX(270px);
+  }
+}
+
+@keyframes progressIndeterminate {
+  0% {
+    transform: translateX(-128px);
+  }
+  100% {
+    transform: translateX(198px);
+  }
+}
+
+.anim-progress-sweep {
+  animation: progressSweep 1.35s linear infinite;
+}
+
+.anim-progress-indeterminate {
+  animation: progressIndeterminate 1.25s linear infinite;
+}
+
+/* Main plate ambient glow breathing */
+@keyframes platePulseGlow {
+  0%, 100% {
+    opacity: 0.24;
+    filter: blur(4px);
+  }
+  50% {
+    opacity: 0.72;
+    filter: blur(10px);
+  }
+}
+
+@keyframes plateIdleGlow {
+  0%, 100% {
+    opacity: 0.20;
+    filter: blur(4px);
+  }
+  50% {
+    opacity: 0.68;
+    filter: blur(11px);
+  }
+}
+
+.anim-plate-pulse {
+  animation: platePulseGlow 1.4s ease-in-out infinite;
+}
+
+.anim-plate-idle {
+  animation: plateIdleGlow 2s ease-in-out infinite;
+}
+
+/* Angled shine sweep across CTA & Save buttons */
+@keyframes shineSweepKey {
+  0% {
+    transform: translateX(-170px) rotate(24deg);
+  }
+  100% {
+    transform: translateX(245px) rotate(24deg);
+  }
+}
+
+.anim-shine-run {
+  animation: shineSweepKey 0.95s ease-in-out forwards;
+}
+
+.anim-hover-sweep-run {
+  animation: shineSweepKey 0.46s ease-out forwards;
+}
+
+.anim-save-shine-run {
+  animation: shineSweepKey 0.62s ease-out forwards;
+}
+
+/* Click / completion shockwave rings */
+@keyframes shockwaveRing1 {
+  0% {
+    inset: 0px;
+    opacity: 0.85;
+    border-radius: 8px;
+  }
+  100% {
+    inset: -20px;
+    opacity: 0;
+    border-radius: 17px;
+  }
+}
+
+@keyframes shockwaveRing2 {
+  0% {
+    inset: 0px;
+    opacity: 0.55;
+    border-radius: 8px;
+  }
+  100% {
+    inset: -14px;
+    opacity: 0;
+    border-radius: 14px;
+  }
+}
+
+.anim-shockwave-1 {
+  animation: shockwaveRing1 0.92s cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+
+.anim-shockwave-2 {
+  animation: shockwaveRing2 0.86s cubic-bezier(0.16, 1, 0.3, 1) 0.16s forwards;
+}
+
+/* Save hero glow pulse */
+@keyframes saveGlowPulse {
+  0%, 100% {
+    box-shadow: 0 1px 6px var(--save-glow-soft, rgba(240, 184, 71, 0.24));
+  }
+  50% {
+    box-shadow: 0 1px 13px var(--save-glow-strong, rgba(240, 184, 71, 0.58));
+  }
+}
+
+.anim-save-pulse {
+  animation: saveGlowPulse 1.35s ease-in-out infinite;
+}
+
+/* Spring transitions */
+.spring-tile {
+  transition: transform 0.34s var(--spring-ease), border-color 0.22s ease, background-color 0.22s ease, box-shadow 0.22s ease, filter 0.14s ease;
+}
+
+.spring-logo {
+  transition: transform 0.42s var(--spring-ease), opacity 0.22s ease-out, filter 0.22s ease-out;
+}
+
+.spring-view {
+  transition: transform 0.34s var(--spring-ease), opacity 0.26s ease-out, filter 0.26s ease-out;
+}
+
+.spring-btn {
+  transition: transform 0.22s var(--spring-snappy), filter 0.16s ease, box-shadow 0.22s ease, border-color 0.18s ease, background-color 0.18s ease;
+}
+
+.spring-btn:hover:not(:disabled) {
+  transform: scale(1.045);
+  filter: brightness(1.08);
+}
+
+.spring-btn:active:not(:disabled) {
+  transform: scale(0.97);
+}
+
+/* Disable all animations cleanly when user toggles Animations OFF or prefers reduced motion */
+.anim-disabled *,
+.anim-disabled *::before,
+.anim-disabled *::after {
+  animation: none !important;
+  transition: none !important;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
+}
+
+/* Custom subtle dark scrollbars for logs and protection rules */
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+::-webkit-scrollbar-track {
+  background: rgba(255, 255, 255, 0.03);
+}
+
+::-webkit-scrollbar-thumb {
+  background: rgba(255, 255, 255, 0.18);
+  border-radius: 999px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: rgba(255, 255, 255, 0.32);
+}

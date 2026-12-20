@@ -1,0 +1,43 @@
+{
+	"clientVersion": "15.00.249ccc-9",
+	"launcherVersion": "2.3",
+	"launcherUrl": "https://github.com/Naroxx/xxxots/releases/download/launcher-2.3/XXXOTS-Launcher.zip",
+	"launcherSha256": "21265b643d8f05352633c82224f2d7934eb26b8e17c0de6286affc7d1f0bb73c",
+	"replaceFolders": true,
+	"replaceFolderName": [
+		{
+			"name": "assets"
+		},
+		{
+			"name": "bin"
+		},
+		{
+			"name": "storeimages"
+		},
+		{
+			"name": "sounds"
+		}
+	],
+	"clientFolder": "XXXOTS",
+	"newClientUrl": "https://github.com/Naroxx/xxxots/releases/download/client-15.00.249ccc-9/XXXOTS-client.zip",
+	"clientSha256": "f5753fa27519fb3bb437193afad7c79defd48ab0459231b9a49bfdefa702361d",
+	"clientFilesUrl": "https://github.com/Naroxx/xxxots/releases/download/client-15.00.249ccc-9/XXXOTS-client.files.gz",
+	"clientFilesSha256": "f59215433b6e70ea61239441bea5b38b5263f1c258b6ab7980d99a089775ae9e",
+	"clientExecutable": "XXXOTS.exe",
+	"botVersion": "1.3.4",
+	"botUrl": "https://github.com/Naroxx/xxxots/releases/download/xxxbot-1.3.4/XXXBOT-1.3.4.zip",
+	"botSha256": "e88ce573157b1eade07ff5fffee8d05beb578b94896ede943ecb763203ab9746",
+	"botExecutable": "XXXBOT.exe",
+	"botFolder": "XXXBOT",
+	"botPageUrl": "https://xxxots.pl/index.php/downloads#xxxbot",
+	"otclient": {
+		"version": "2026.12.19",
+		"url": "https://github.com/Naroxx/xxxots/releases/download/otclient-2026.12.19/XXXOTS-OTClient.zip",
+		"sha256": "0b148fba64b137c8e832cce338dcf5a533315b6bd4d02799730abd3ce32be168",
+		"filesUrl": "https://github.com/Naroxx/xxxots/releases/download/otclient-2026.12.19/XXXOTS-OTClient.files.gz",
+		"filesSha256": "5a5de7e531c3e71de41eee88b681b39c4d33e0cc8fbb7fdff947c2e53c68d5bf",
+		"executable": "XXXOTS-OTClient.exe",
+		"folder": "XXXOTS-OTClient",
+		"sizeMb": 279
+	}
+}

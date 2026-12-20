@@ -1,0 +1,37 @@
+name: Build Windows Launcher
+
+on:
+  workflow_dispatch:
+
+jobs:
+  build-windows:
+    runs-on: windows-latest
+    defaults:
+      run:
+        working-directory: WINDOWS-Launcher
+
+    steps:
+      - name: Pobierz kod repozytorium
+        uses: actions/checkout@v4
+
+      - name: Zainstaluj Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Zainstaluj Rust (stable)
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Zainstaluj zależności projektu
+        run: npm install
+
+      - name: Zbuduj aplikację Tauri (.exe)
+        run: npx tauri build
+
+      - name: Prześlij gotowy plik .exe jako artefakt
+        uses: actions/upload-artifact@v4
+        with:
+          name: XXXOTS-Launcher-Windows
+          path: |
+            WINDOWS-Launcher/src-tauri/target/release/*.exe
+            WINDOWS-Launcher/src-tauri/target/release/bundle/nsis/*.exe
