@@ -1,16 +1,28 @@
 <div align="center">
 
-# ⚡ XXXOTS Native Launcher `v3.0`
+# ⚡ XXXOTS Native Launcher `v1.0.0`
 
 **Natywny, przenośny launcher (macOS & Windows) dla serwerów `XXXOTS Long` oraz `XXXOTS ULTRA`**
 
-[![Version](https://img.shields.io/badge/version-3.0-f59e0b?style=for-the-badge)](https://github.com/barbeldsgn/xxxOTS-launcher)
+<br />
+
+[![Version](https://img.shields.io/badge/version-v1.0.0-f59e0b?style=for-the-badge)](https://github.com/barbeldsgn/xxxOTS-launcher)
+
+<br />
+
 [![macOS](https://img.shields.io/badge/macOS-SwiftUI%20%7C%20arm64-000000?style=for-the-badge&logo=apple&logoColor=white)](#macos--macos-launcher)
+
+<br />
+
 [![Windows](https://img.shields.io/badge/Windows-Tauri%20v2%20%7C%20Rust-0078D6?style=for-the-badge&logo=windows&logoColor=white)](#windows--windows-launcher)
 [![Frontend](https://img.shields.io/badge/UI-React%2019%20%2B%20Tailwind-38bdf8?style=for-the-badge&logo=react&logoColor=white)](#windows--windows-launcher)
-[![Client Repo](https://img.shields.io/badge/Klient%20Gry-xxxOTS--client-22c55e?style=for-the-badge&logo=github)](https://github.com/barbeldsgn/xxxOTS-client)
 
+<br />
+
+[![Client Repo](https://img.shields.io/badge/Klient%20Gry-xxxOTS--client-22c55e?style=for-the-badge&logo=github)](https://github.com/barbeldsgn/xxxOTS-client)
+<br />
 *Dedykowany launcher i aktualizator delta dla zasobów klienta z repozytorium [**`barbeldsgn/xxxOTS-client`**](https://github.com/barbeldsgn/xxxOTS-client).*
+
 
 <!-- Odkomentuj poniższą linię po wrzuceniu screena launchera do repozytorium:
 <br />
