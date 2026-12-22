@@ -1,24 +1,24 @@
 <#
 .SYNOPSIS
   Local Windows build script for XXXOTS Launcher (Tauri v2).
-  Outputs portable WINDOWS\dist-windows\XXXOTS-Launcher.exe ready to place inside your XXXOTS\ folder.
-  Canonical launcher icon source: MACOS\_mac_launcher_src\assets\icon_launcher.png
+  Outputs portable WINDOWS-Launcher\dist-windows\XXXOTS-Launcher.exe ready to place inside your XXXOTS\ folder.
+  Canonical launcher icon source: MACOS-Launcher\_mac_launcher_src\assets\icon_launcher.png
 #>
 
 $ErrorActionPreference = "Stop"
 
 $windowsRoot = Resolve-Path (Join-Path $PSScriptRoot "..")
-$iconSource = Join-Path $windowsRoot "..\MACOS\_mac_launcher_src\assets\icon_launcher.png"
+$iconSource = Join-Path $windowsRoot "..\MACOS-Launcher\_mac_launcher_src\assets\icon_launcher.png"
 $iconTarget = Join-Path $windowsRoot "src-tauri\icons\icon.ico"
 
 Push-Location $windowsRoot
 try {
   if (-not (Test-Path $iconTarget) -and (Test-Path $iconSource)) {
-    Write-Host "==> Generating Tauri Windows icon bundle from MACOS icon_launcher.png..." -ForegroundColor Cyan
+    Write-Host "==> Generating Tauri Windows icon bundle from MACOS-Launcher icon_launcher.png..." -ForegroundColor Cyan
     npx --yes @tauri-apps/cli@^2 icon "$iconSource"
   }
 
-  Write-Host "==> Installing npm dependencies in WINDOWS/..." -ForegroundColor Cyan
+  Write-Host "==> Installing npm dependencies in WINDOWS-Launcher/..." -ForegroundColor Cyan
   npm install
 
   Write-Host "==> Compiling Vite frontend + Tauri v2 Rust Windows binary..." -ForegroundColor Cyan

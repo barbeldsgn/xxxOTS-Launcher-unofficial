@@ -1,14 +1,17 @@
 mod models;
+mod online;
 mod protection;
+mod self_update;
 mod updater;
-mod window_title_mod;
 mod windows_ops;
 
 use chrono::Local;
 use models::{
-    CompletedEvent, FileManifestJson, InitialLauncherPayload, LauncherMetaJson, LauncherSettings,
-    LogLine, OtClientConfigJson, PROFILES, ProtectionRuleSet, ProtectionState, RunningCounts,
-    ServerRuntimeState, ServerStateEvent, UpdateProgressPayload, VersionStateJson, profile_by_id,
+    CompletedEvent, FileManifestJson, InitialLauncherPayload, LauncherMetaJson,
+    LauncherSelfUpdateProgressPayload, LauncherSettings, LauncherUpdateInfo, LogLine,
+    OtClientConfigJson, PROFILES, PendingUpdateCelebration, ProtectionRuleSet, ProtectionState,
+    RunningCounts, ServerRuntimeState, ServerStateEvent, StartupCheckResult, UpdateProgressPayload,
+    VersionStateJson, profile_by_id,
 };
 use protection::{ProtectionMatcher, ensure_protection_files, save_local_rules};
 use reqwest::Client;
@@ -18,16 +21,15 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
-use tauri::{AppHandle, Emitter, LogicalSize, Manager, Size, State};
+use tauri::{AppHandle, Emitter, Manager, State};
 use tauri_plugin_opener::OpenerExt;
 use updater::{
     build_http_client, compute_needed_entries, fetch_gzip_manifest, fetch_launcher_config,
     run_delta_update, run_full_zip_fallback, sanitize_folder_name,
 };
-use window_title_mod::sync_window_title_mod;
 use windows_ops::{
-    count_running_clients, execute_full_uninstall_windows, is_dir_writable,
-    open_file_default_editor, open_in_file_manager, resolve_portable_root,
+    count_running_clients, ensure_barbel_mods_scaffold, execute_full_uninstall_windows,
+    is_dir_writable, open_file_default_editor, open_in_file_manager, resolve_portable_root,
     spawn_relaunch_watcher_windows, spawn_windows_client,
 };
 
@@ -38,24 +40,58 @@ const MAX_LOGS: usize = 250;
 struct SharedRuntime {
     portable_root: PathBuf,
     http: Client,
+    launched_from_game_exit: bool,
+    startup_celebration: Mutex<Option<PendingUpdateCelebration>>,
     settings: Mutex<LauncherSettings>,
     states: Mutex<HashMap<String, ServerRuntimeState>>,
     remote_configs: Mutex<HashMap<String, OtClientConfigJson>>,
     remote_manifests: Mutex<HashMap<String, FileManifestJson>>,
     protection: Mutex<ProtectionState>,
     running_counts: Mutex<RunningCounts>,
+    known_pid_clean_mode: Mutex<HashMap<u32, bool>>,
     logs: Mutex<Vec<LogLine>>,
     next_log_id: AtomicU64,
     is_busy: AtomicBool,
     cancel_flag: Arc<AtomicBool>,
+    self_update_cancel: Arc<AtomicBool>,
+    available_launcher_update: Mutex<Option<LauncherUpdateInfo>>,
+    is_applying_launcher_update: AtomicBool,
 }
 
 impl SharedRuntime {
     fn new() -> Self {
         let portable_root = resolve_portable_root();
         let http = build_http_client().expect("Failed to create HTTP client");
+        let launched_from_game_exit = std::env::args().any(|a| a == "--from-game-exit");
         let settings = load_settings(&portable_root);
         let protection = ensure_protection_files(&portable_root);
+
+        let current_ver = env!("CARGO_PKG_VERSION");
+        let mut meta = load_meta(&portable_root);
+        let mut meta_changed = false;
+        let mut validated_celebration: Option<PendingUpdateCelebration> = None;
+        let mut mismatch_log: Option<String> = None;
+
+        if let Some(pending) = meta.pending_update_celebration.take() {
+            meta_changed = true;
+            if self_update::compare_semver(&pending.to_version, current_ver) == std::cmp::Ordering::Equal {
+                validated_celebration = Some(pending);
+            } else {
+                mismatch_log = Some(format!(
+                    "OSTRZEŻENIE [SelfUpdate]: Niezgodność wersji po aktualizacji (oczekiwano v{}, uruchomiono v{}) — pomijam ekran sukcesu.",
+                    pending.to_version, current_ver
+                ));
+            }
+        }
+
+        if !launched_from_game_exit && meta.skipped_launcher_version.is_some() {
+            meta.skipped_launcher_version = None;
+            meta_changed = true;
+        }
+
+        if meta_changed {
+            save_meta(&portable_root, &meta);
+        }
 
         let mut states = HashMap::new();
         for prof in &PROFILES {
@@ -73,26 +109,51 @@ impl SharedRuntime {
         let rt = Self {
             portable_root,
             http,
+            launched_from_game_exit,
+            startup_celebration: Mutex::new(validated_celebration.clone()),
             settings: Mutex::new(settings),
             states: Mutex::new(states),
             remote_configs: Mutex::new(HashMap::new()),
             remote_manifests: Mutex::new(HashMap::new()),
             protection: Mutex::new(protection),
             running_counts: Mutex::new(RunningCounts::default()),
+            known_pid_clean_mode: Mutex::new(HashMap::new()),
             logs: Mutex::new(Vec::new()),
             next_log_id: AtomicU64::new(1),
             is_busy: AtomicBool::new(false),
             cancel_flag: Arc::new(AtomicBool::new(false)),
+            self_update_cancel: Arc::new(AtomicBool::new(false)),
+            available_launcher_update: Mutex::new(None),
+            is_applying_launcher_update: AtomicBool::new(false),
         };
 
         rt.push_log_internal(
             None,
             format!(
-                "XXXOTS Native Windows Launcher v3.0 (TRYB PORTABLE • {})",
+                "XXXOTS Native Windows Launcher v{} (TRYB PORTABLE • {})",
+                current_ver,
                 rt.portable_root.display()
             ),
         );
-        rt.sync_all_window_title_mods(None);
+        if let Some(ref celeb) = validated_celebration {
+            rt.push_log_internal(
+                None,
+                format!(
+                    "SUKCES [SelfUpdate]: Zaktualizowano launcher do v{} (z v{}).",
+                    celeb.to_version, celeb.from_version
+                ),
+            );
+        }
+        if let Some(msg) = mismatch_log {
+            rt.push_log_internal(None, msg);
+        }
+        if is_onedrive_path(&rt.portable_root) {
+            rt.push_log_internal(
+                None,
+                "UWAGA: Folder gry znajduje się w OneDrive! Synchronizacja w tle może blokować pliki minimapy (.otmm) i powodować crashe (np. po wejściu w TP). Przenieś folder launchera np. do C:\\Games\\XXXOTS.".to_string(),
+            );
+        }
+        rt.ensure_all_barbel_mods_scaffolds(None);
         rt
     }
 
@@ -152,37 +213,106 @@ impl SharedRuntime {
         );
     }
 
+    fn apply_online_counts(&self, app: &AppHandle, long_count: Option<u32>, ultra_count: Option<u32>) {
+        let updates = [("long", long_count), ("ultra", ultra_count)];
+        for (server_id, count) in updates {
+            let next_state = {
+                let Ok(mut map) = self.states.lock() else {
+                    continue;
+                };
+                if let Some(st) = map.get_mut(server_id) {
+                    st.online_players = count;
+                    Some(st.clone())
+                } else {
+                    None
+                }
+            };
+            if let Some(state) = next_state {
+                let _ = app.emit(
+                    "launcher:state",
+                    ServerStateEvent {
+                        server_id: server_id.to_string(),
+                        state,
+                    },
+                );
+            }
+        }
+    }
+
     fn current_matcher(&self) -> Arc<ProtectionMatcher> {
         let prot = ensure_protection_files(&self.portable_root);
         if let Ok(mut guard) = self.protection.lock() {
             *guard = prot.clone();
         }
-        Arc::new(ProtectionMatcher::compile(&prot.defaults, &prot.local))
+        Arc::new(ProtectionMatcher::compile(&prot.local))
     }
 
-    fn sync_window_title_mod_for(&self, app: Option<&AppHandle>, server_id: &str) {
+    fn ensure_barbel_mods_scaffold_for(&self, app: Option<&AppHandle>, server_id: &str) {
         let Some(prof) = profile_by_id(server_id) else {
             return;
         };
-        let enabled = self
-            .settings
-            .lock()
-            .map(|s| s.custom_window_title)
-            .unwrap_or(true);
         let dir = self.folder_for(server_id);
-        if let Err(err) = sync_window_title_mod(&dir, prof.display_name, enabled) {
-            self.push_log_internal(
-                app,
-                format!("OSTRZEŻENIE moda tytułu okna ({}): {}", prof.title, err),
-            );
+        match ensure_barbel_mods_scaffold(&dir) {
+            Ok(created) if !created.is_empty() => {
+                self.push_log_internal(
+                    app,
+                    format!(
+                        "[BarbelMods] Utworzono bazową strukturę ({}): {}",
+                        prof.title,
+                        created.join(", ")
+                    ),
+                );
+            }
+            Ok(_) => {}
+            Err(err) => {
+                self.push_log_internal(
+                    app,
+                    format!("OSTRZEŻENIE [BarbelMods] ({}): {}", prof.title, err),
+                );
+            }
         }
     }
 
-    fn sync_all_window_title_mods(&self, app: Option<&AppHandle>) {
+    fn ensure_all_barbel_mods_scaffolds(&self, app: Option<&AppHandle>) {
         for prof in &PROFILES {
-            self.sync_window_title_mod_for(app, prof.id);
+            self.ensure_barbel_mods_scaffold_for(app, prof.id);
         }
     }
+
+    fn refresh_running_counts_now(&self, app: &AppHandle) -> RunningCounts {
+        let mut folder_map = HashMap::new();
+        let mut exe_map = HashMap::new();
+        if let Ok(states) = self.states.lock() {
+            for (id, st) in states.iter() {
+                folder_map.insert(id.clone(), st.folder_name.clone());
+                exe_map.insert(id.clone(), st.executable_name.clone());
+            }
+        }
+
+        let counts = if let Ok(mut pid_map) = self.known_pid_clean_mode.lock() {
+            count_running_clients(&self.portable_root, &folder_map, &exe_map, &mut pid_map)
+        } else {
+            let mut tmp = HashMap::new();
+            count_running_clients(&self.portable_root, &folder_map, &exe_map, &mut tmp)
+        };
+
+        let mut changed = false;
+        if let Ok(mut guard) = self.running_counts.lock() {
+            if *guard != counts {
+                *guard = counts.clone();
+                changed = true;
+            }
+        }
+        if changed {
+            let _ = app.emit("launcher:running", counts.clone());
+        }
+        counts
+    }
+}
+
+fn is_onedrive_path(path: &Path) -> bool {
+    let lower = path.to_string_lossy().to_ascii_lowercase();
+    lower.contains("\\onedrive") || lower.contains("/onedrive")
 }
 
 fn load_settings(root: &Path) -> LauncherSettings {
@@ -271,10 +401,23 @@ fn get_initial_state(state: State<'_, Arc<SharedRuntime>>) -> InitialLauncherPay
         .map(|g| g.clone())
         .unwrap_or_else(|_| ensure_protection_files(&state.portable_root));
     let logs = state.logs.lock().map(|g| g.clone()).unwrap_or_default();
+    let pending_celebration = state
+        .startup_celebration
+        .lock()
+        .ok()
+        .and_then(|mut g| g.take());
+    let meta = load_meta(&state.portable_root);
+    let skipped_launcher_version = meta.skipped_launcher_version;
+    let pending_layout_transition = meta.pending_layout_transition;
 
     InitialLauncherPayload {
+        launcher_version: env!("CARGO_PKG_VERSION").to_string(),
         portable_root: state.portable_root.to_string_lossy().to_string(),
         is_writable: is_dir_writable(&state.portable_root),
+        launched_from_game_exit: state.launched_from_game_exit,
+        pending_celebration,
+        skipped_launcher_version,
+        pending_layout_transition,
         settings,
         states,
         running_counts,
@@ -284,8 +427,388 @@ fn get_initial_state(state: State<'_, Arc<SharedRuntime>>) -> InitialLauncherPay
 }
 
 #[tauri::command]
+fn clear_pending_layout_transition(state: State<'_, Arc<SharedRuntime>>) {
+    let mut meta = load_meta(&state.portable_root);
+    if meta.pending_layout_transition.is_some() {
+        meta.pending_layout_transition = None;
+        save_meta(&state.portable_root, &meta);
+    }
+}
+
+#[tauri::command]
+async fn startup_check_launcher_update(
+    app: AppHandle,
+    state: State<'_, Arc<SharedRuntime>>,
+) -> Result<StartupCheckResult, String> {
+    let auto_check = state
+        .settings
+        .lock()
+        .map(|s| s.auto_check_launcher_updates)
+        .unwrap_or(true);
+
+    if !auto_check {
+        if let Ok(mut guard) = state.available_launcher_update.lock() {
+            *guard = None;
+        }
+        let online = self_update::check_connectivity_only(&state.http).await;
+        return Ok(StartupCheckResult {
+            status: if online { "ready" } else { "offline" }.to_string(),
+            update: None,
+            show_fullscreen: false,
+        });
+    }
+
+    let current_version = env!("CARGO_PKG_VERSION");
+    match self_update::check_for_launcher_update_status(
+        &state.http,
+        current_version,
+        &state.portable_root,
+    )
+    .await
+    {
+        Ok(self_update::ManifestCheckOutcome::Offline) => Ok(StartupCheckResult {
+            status: "offline".to_string(),
+            update: None,
+            show_fullscreen: false,
+        }),
+        Ok(self_update::ManifestCheckOutcome::UpToDate) => {
+            if let Ok(mut guard) = state.available_launcher_update.lock() {
+                *guard = None;
+            }
+            Ok(StartupCheckResult {
+                status: "ready".to_string(),
+                update: None,
+                show_fullscreen: false,
+            })
+        }
+        Ok(self_update::ManifestCheckOutcome::UpdateAvailable(info)) => {
+            if let Ok(mut guard) = state.available_launcher_update.lock() {
+                *guard = Some(info.clone());
+            }
+            let mode = if info.will_use_delta {
+                "delta .zstpatch"
+            } else {
+                "pełny .exe"
+            };
+            state.push_log_internal(
+                Some(&app),
+                format!(
+                    "[SelfUpdate] Dostępna aktualizacja launchera v{} (lokalna: v{}, tryb: {}).",
+                    info.version, info.current_version, mode
+                ),
+            );
+            if !info.can_write {
+                state.push_log_internal(
+                    Some(&app),
+                    format!(
+                        "UWAGA [SelfUpdate]: Brak praw zapisu w katalogu launchera ({}). Pobierz nową wersję ręcznie ze strony Release.",
+                        state.portable_root.display()
+                    ),
+                );
+            }
+            let skipped = load_meta(&state.portable_root).skipped_launcher_version;
+            let skip_fullscreen = state.launched_from_game_exit
+                && skipped.as_deref() == Some(info.version.as_str());
+            Ok(StartupCheckResult {
+                status: "update_available".to_string(),
+                update: Some(info),
+                show_fullscreen: !skip_fullscreen,
+            })
+        }
+        Err(err) => {
+            state.push_log_internal(
+                Some(&app),
+                format!(
+                    "OSTRZEŻENIE [SelfUpdate]: Nie udało się sprawdzić aktualizacji launchera: {}",
+                    err
+                ),
+            );
+            let online = self_update::check_connectivity_only(&state.http).await;
+            Ok(StartupCheckResult {
+                status: if online { "ready" } else { "offline" }.to_string(),
+                update: None,
+                show_fullscreen: false,
+            })
+        }
+    }
+}
+
+#[tauri::command]
+async fn check_launcher_update(
+    app: AppHandle,
+    state: State<'_, Arc<SharedRuntime>>,
+) -> Result<Option<LauncherUpdateInfo>, String> {
+    let auto_check = state
+        .settings
+        .lock()
+        .map(|s| s.auto_check_launcher_updates)
+        .unwrap_or(true);
+
+    if !auto_check {
+        if let Ok(mut guard) = state.available_launcher_update.lock() {
+            *guard = None;
+        }
+        return Ok(None);
+    }
+
+    let current_version = env!("CARGO_PKG_VERSION");
+    match self_update::check_for_launcher_update_status(
+        &state.http,
+        current_version,
+        &state.portable_root,
+    )
+    .await
+    {
+        Ok(self_update::ManifestCheckOutcome::UpdateAvailable(info)) => {
+            if let Ok(mut guard) = state.available_launcher_update.lock() {
+                *guard = Some(info.clone());
+            }
+            Ok(Some(info))
+        }
+        Ok(self_update::ManifestCheckOutcome::UpToDate) => {
+            if let Ok(mut guard) = state.available_launcher_update.lock() {
+                *guard = None;
+            }
+            Ok(None)
+        }
+        Ok(self_update::ManifestCheckOutcome::Offline) => Ok(None),
+        Err(err) => {
+            state.push_log_internal(
+                Some(&app),
+                format!(
+                    "OSTRZEŻENIE [SelfUpdate]: Nie udało się sprawdzić aktualizacji launchera: {}",
+                    err
+                ),
+            );
+            Ok(None)
+        }
+    }
+}
+
+#[tauri::command]
+fn skip_launcher_update(state: State<'_, Arc<SharedRuntime>>, version: String) {
+    let trimmed = version.trim().to_string();
+    let mut meta = load_meta(&state.portable_root);
+    meta.skipped_launcher_version = if trimmed.is_empty() { None } else { Some(trimmed) };
+    save_meta(&state.portable_root, &meta);
+}
+
+#[tauri::command]
+fn cancel_launcher_update(state: State<'_, Arc<SharedRuntime>>) {
+    state.self_update_cancel.store(true, Ordering::SeqCst);
+}
+
+#[tauri::command]
+async fn apply_launcher_update(
+    app: AppHandle,
+    state: State<'_, Arc<SharedRuntime>>,
+) -> Result<(), String> {
+    let rt = state.inner().clone();
+
+    if !is_dir_writable(&rt.portable_root) {
+        let msg = format!(
+            "Brak praw zapisu w katalogu launchera ({}). Uruchom launcher w zapisywalnym folderze lub pobierz nową wersję ręcznie z GitHub.",
+            rt.portable_root.display()
+        );
+        rt.push_log_internal(Some(&app), format!("BŁĄD [SelfUpdate]: {}", msg));
+        return Err(msg);
+    }
+
+    if rt
+        .is_applying_launcher_update
+        .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+        .is_err()
+    {
+        return Err("Aktualizacja launchera jest już w toku.".to_string());
+    }
+
+    if rt
+        .is_busy
+        .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+        .is_err()
+    {
+        rt.is_applying_launcher_update.store(false, Ordering::SeqCst);
+        let msg = "Trwa pobieranie lub aktualizacja gry — poczekaj na jej zakończenie przed aktualizacją launchera.".to_string();
+        rt.push_log_internal(Some(&app), format!("UWAGA [SelfUpdate]: {}", msg));
+        return Err(msg);
+    }
+
+    let info_opt = rt
+        .available_launcher_update
+        .lock()
+        .ok()
+        .and_then(|g| g.clone());
+
+    let Some(info) = info_opt else {
+        rt.is_busy.store(false, Ordering::SeqCst);
+        rt.is_applying_launcher_update.store(false, Ordering::SeqCst);
+        return Err("Brak dostępnej aktualizacji launchera.".to_string());
+    };
+
+    rt.self_update_cancel.store(false, Ordering::SeqCst);
+    rt.push_log_internal(
+        Some(&app),
+        format!(
+            "[SelfUpdate] Rozpoczynam aktualizację launchera do v{}...",
+            info.version
+        ),
+    );
+
+    tokio::spawn(async move {
+        let emit_self_prog = |applying: bool,
+                              value: f64,
+                              done: u64,
+                              total: u64,
+                              speed: f64,
+                              stage: &str,
+                              label: String,
+                              err: Option<String>| {
+            let _ = app.emit(
+                "launcher:self-update-progress",
+                LauncherSelfUpdateProgressPayload {
+                    is_applying: applying,
+                    progress_value: value,
+                    downloaded_bytes: done,
+                    total_bytes: total,
+                    speed_m_bps: speed,
+                    stage: stage.to_string(),
+                    label,
+                    error_text: err,
+                },
+            );
+        };
+
+        emit_self_prog(
+            true,
+            0.03,
+            0,
+            info.download_bytes,
+            0.0,
+            "downloading",
+            "Pobieranie zmian...".to_string(),
+            None,
+        );
+
+        let app_prog = app.clone();
+        let app_log = app.clone();
+        let rt_log = rt.clone();
+
+        let stage_res = self_update::download_and_stage_windows_update(
+            &rt.http,
+            &info,
+            rt.self_update_cancel.clone(),
+            move |val, done, total, speed, label, stage| {
+                let _ = app_prog.emit(
+                    "launcher:self-update-progress",
+                    LauncherSelfUpdateProgressPayload {
+                        is_applying: true,
+                        progress_value: val,
+                        downloaded_bytes: done,
+                        total_bytes: total,
+                        speed_m_bps: speed,
+                        stage,
+                        label,
+                        error_text: None,
+                    },
+                );
+            },
+            move |msg| {
+                rt_log.push_log_internal(Some(&app_log), msg);
+            },
+        )
+        .await;
+
+        match stage_res {
+            Ok((current_exe, new_exe, used_delta)) => {
+                rt.push_log_internal(
+                    Some(&app),
+                    format!(
+                        "SUKCES [SelfUpdate]: Zweryfikowano v{} ({}). Restart i podmiana pliku launchera...",
+                        info.version,
+                        if used_delta { "delta .zstpatch" } else { "pełny .exe" }
+                    ),
+                );
+                let mut meta = load_meta(&rt.portable_root);
+                meta.pending_update_celebration = Some(PendingUpdateCelebration {
+                    from_version: info.current_version.clone(),
+                    to_version: info.version.clone(),
+                });
+                meta.skipped_launcher_version = None;
+                save_meta(&rt.portable_root, &meta);
+
+                match self_update::spawn_windows_self_replace_and_relaunch(&current_exe, &new_exe) {
+                    Ok(()) => {
+                        tokio::time::sleep(Duration::from_millis(220)).await;
+                        app.exit(0);
+                    }
+                    Err(err) => {
+                        let _ = fs::remove_file(&new_exe);
+                        let mut rollback_meta = load_meta(&rt.portable_root);
+                        rollback_meta.pending_update_celebration = None;
+                        save_meta(&rt.portable_root, &rollback_meta);
+                        rt.push_log_internal(
+                            Some(&app),
+                            format!("BŁĄD [SelfUpdate]: {}", err),
+                        );
+                        emit_self_prog(false, 0.0, 0, 0, 0.0, "error", String::new(), Some(err));
+                        rt.is_busy.store(false, Ordering::SeqCst);
+                        rt.is_applying_launcher_update.store(false, Ordering::SeqCst);
+                    }
+                }
+            }
+            Err(err) if err == "CANCELLED" => {
+                let mut meta = load_meta(&rt.portable_root);
+                meta.skipped_launcher_version = Some(info.version.clone());
+                save_meta(&rt.portable_root, &meta);
+                rt.push_log_internal(
+                    Some(&app),
+                    format!("[SelfUpdate] Anulowano aktualizację launchera v{}.", info.version),
+                );
+                emit_self_prog(false, 0.0, 0, 0, 0.0, "cancelled", String::new(), None);
+                rt.is_busy.store(false, Ordering::SeqCst);
+                rt.is_applying_launcher_update.store(false, Ordering::SeqCst);
+            }
+            Err(err) if err == "ALREADY_UP_TO_DATE" => {
+                if let Ok(mut guard) = rt.available_launcher_update.lock() {
+                    *guard = None;
+                }
+                rt.push_log_internal(
+                    Some(&app),
+                    "[SelfUpdate] Plik launchera jest już zgodny z docelową sumą SHA-256.".to_string(),
+                );
+                emit_self_prog(false, 0.0, 0, 0, 0.0, "done", String::new(), None);
+                rt.is_busy.store(false, Ordering::SeqCst);
+                rt.is_applying_launcher_update.store(false, Ordering::SeqCst);
+            }
+            Err(err) => {
+                rt.push_log_internal(
+                    Some(&app),
+                    format!("BŁĄD [SelfUpdate]: {}", err),
+                );
+                emit_self_prog(false, 0.0, 0, 0, 0.0, "error", String::new(), Some(err));
+                rt.is_busy.store(false, Ordering::SeqCst);
+                rt.is_applying_launcher_update.store(false, Ordering::SeqCst);
+            }
+        }
+    });
+
+    Ok(())
+}
+
+#[tauri::command]
 async fn refresh_all(app: AppHandle, state: State<'_, Arc<SharedRuntime>>) -> Result<(), String> {
     let rt = state.inner().clone();
+
+    // Fetch live online player counts asynchronously in parallel without blocking manifest refresh
+    {
+        let app_online = app.clone();
+        let rt_online = rt.clone();
+        tokio::spawn(async move {
+            let (long_cnt, ultra_cnt) = online::fetch_all_online_counts(&rt_online.http).await;
+            rt_online.apply_online_counts(&app_online, long_cnt, ultra_cnt);
+        });
+    }
+
     for prof in &PROFILES {
         let app_c = app.clone();
         let rt_c = rt.clone();
@@ -381,6 +904,11 @@ async fn refresh_all(app: AppHandle, state: State<'_, Arc<SharedRuntime>>) -> Re
                     st.is_checking = false;
                     st.error_text = None;
                     st.recompute_needs_update();
+                    if let Ok(map) = rt_c.states.lock() {
+                        if let Some(latest) = map.get(prof_copy.id) {
+                            st.online_players = latest.online_players;
+                        }
+                    }
 
                     rt_c.emit_server_state(&app_c, prof_copy.id, st);
                     if delta_count > 0 {
@@ -413,6 +941,11 @@ async fn refresh_all(app: AppHandle, state: State<'_, Arc<SharedRuntime>>) -> Re
                     );
                     st.is_checking = false;
                     st.error_text = Some("Błąd sieci".to_string());
+                    if let Ok(map) = rt_c.states.lock() {
+                        if let Some(latest) = map.get(prof_copy.id) {
+                            st.online_players = latest.online_players;
+                        }
+                    }
                     rt_c.emit_server_state(&app_c, prof_copy.id, st);
                 }
             }
@@ -649,7 +1182,7 @@ async fn start_update(
                 st.delta_download_bytes = 0;
                 st.error_text = None;
                 st.recompute_needs_update();
-                rt.sync_window_title_mod_for(Some(&app), &sid);
+                rt.ensure_barbel_mods_scaffold_for(Some(&app), &sid);
                 rt.emit_server_state(&app, &sid, st);
 
                 rt.push_log_internal(
@@ -702,16 +1235,26 @@ fn launch_client(
     app: AppHandle,
     state: State<'_, Arc<SharedRuntime>>,
     server_id: String,
+    clean_mode: Option<bool>,
 ) -> Result<(), String> {
     let prof = profile_by_id(&server_id).ok_or_else(|| "Nieznany serwer".to_string())?;
     let folder = state.folder_for(&server_id);
     let exe_name = state.executable_for(&server_id);
+    let is_clean = clean_mode.unwrap_or(false);
+    let mode_label = if is_clean { "clean / PPM" } else { "normal / LPM" };
 
-    state.sync_window_title_mod_for(Some(&app), &server_id);
-    spawn_windows_client(&folder, &exe_name)?;
+    state.ensure_barbel_mods_scaffold_for(Some(&app), &server_id);
+    let pid = spawn_windows_client(&folder, &exe_name, is_clean)?;
+    if let Ok(mut pid_map) = state.known_pid_clean_mode.lock() {
+        pid_map.insert(pid, is_clean);
+    }
+    state.refresh_running_counts_now(&app);
     state.push_log_internal(
         Some(&app),
-        format!("Uruchomiono {} ({}).", prof.title, exe_name),
+        format!(
+            "Uruchomiono {} ({}) [tryb: {}, PID: {}].",
+            prof.title, exe_name, mode_label, pid
+        ),
     );
 
     let settings = state
@@ -881,21 +1424,55 @@ fn save_settings(
     state: State<'_, Arc<SharedRuntime>>,
     settings: LauncherSettings,
 ) -> Result<(), String> {
+    let (prev_single_mode, prev_default_server) = state
+        .settings
+        .lock()
+        .map(|g| (g.single_server_mode, g.default_server_id.clone()))
+        .unwrap_or((false, "long".to_string()));
+
     save_settings_disk(&state.portable_root, &settings)?;
     if let Ok(mut guard) = state.settings.lock() {
         *guard = settings.clone();
     }
-    state.sync_all_window_title_mods(Some(&app));
+    if prev_single_mode != settings.single_server_mode {
+        let mut meta = load_meta(&state.portable_root);
+        meta.pending_layout_transition = Some(
+            if settings.single_server_mode {
+                "toSingle"
+            } else {
+                "toDual"
+            }
+            .to_string(),
+        );
+        save_meta(&state.portable_root, &meta);
+    } else if settings.single_server_mode && prev_default_server != settings.default_server_id {
+        let mut meta = load_meta(&state.portable_root);
+        meta.pending_layout_transition = Some(
+            if settings.default_server_id == "ultra" {
+                "switchToUltra"
+            } else {
+                "switchToLong"
+            }
+            .to_string(),
+        );
+        save_meta(&state.portable_root, &meta);
+    }
+    if !settings.auto_check_launcher_updates {
+        if let Ok(mut guard) = state.available_launcher_update.lock() {
+            *guard = None;
+        }
+    }
     state.push_log_internal(
         Some(&app),
         format!(
-            "Zapisano ustawienia (def={}, anim={}, title={}, reactivate={}, autoClose={}, relaunch={})",
+            "Zapisano ustawienia (def={}, single={}, anim={}, reactivate={}, autoClose={}, relaunch={}, autoUpd={})",
             settings.default_server_id,
+            if settings.single_server_mode { "ON" } else { "OFF" },
             if settings.enable_animations { "ON" } else { "OFF" },
-            if settings.custom_window_title { "ON" } else { "OFF" },
             if settings.reactivate_on_clients_closed { "ON" } else { "OFF" },
             if settings.auto_close_on_play { "ON" } else { "OFF" },
             if settings.relaunch_on_clients_closed { "ON" } else { "OFF" },
+            if settings.auto_check_launcher_updates { "ON" } else { "OFF" },
         ),
     );
     Ok(())
@@ -923,45 +1500,105 @@ fn save_local_protection_rules(
 }
 
 #[tauri::command]
-fn set_log_drawer_open(app: AppHandle, open: bool) -> Result<(), String> {
-    if let Some(win) = app.get_webview_window("main") {
-        let height = if open { 708.0 } else { 552.0 };
-        win.set_size(Size::Logical(LogicalSize {
-            width: 880.0,
-            height,
-        }))
-        .map_err(|e| format!("Błąd zmiany rozmiaru okna: {}", e))?;
+async fn pick_protection_path(
+    state: State<'_, Arc<SharedRuntime>>,
+    server_id: String,
+    pick_folder: bool,
+) -> Result<Option<String>, String> {
+    let preferred_dir = state.folder_for(&server_id);
+    let portable_root = state.portable_root.clone();
+    let start_dir = if preferred_dir.exists() {
+        preferred_dir.clone()
+    } else {
+        portable_root.clone()
+    };
+
+    // Collect server root folders (longest/most specific first) + portable_root for clean relative stripping
+    let mut candidate_roots: Vec<PathBuf> = vec![preferred_dir];
+    for prof in PROFILES {
+        let dyn_dir = state.folder_for(prof.id);
+        if !candidate_roots.contains(&dyn_dir) {
+            candidate_roots.push(dyn_dir);
+        }
+        let def_dir = portable_root.join(prof.default_folder_name);
+        if !candidate_roots.contains(&def_dir) {
+            candidate_roots.push(def_dir);
+        }
     }
-    Ok(())
+    candidate_roots.push(portable_root.clone());
+
+    let picked = tokio::task::spawn_blocking(move || {
+        let mut dialog = rfd::FileDialog::new().set_directory(&start_dir);
+        if pick_folder {
+            dialog = dialog.set_title("Wybierz folder z katalogu klienta do ochrony");
+            dialog.pick_folder()
+        } else {
+            dialog = dialog.set_title("Wybierz plik z katalogu klienta do ochrony");
+            dialog.pick_file()
+        }
+    })
+    .await
+    .map_err(|e| format!("Błąd okna wyboru: {}", e))?;
+
+    let Some(selected) = picked else {
+        return Ok(None);
+    };
+
+    let selected_norm = fs::canonicalize(&selected).unwrap_or(selected.clone());
+    let mut rel_opt: Option<String> = None;
+
+    for root in &candidate_roots {
+        let root_norm = fs::canonicalize(root).unwrap_or_else(|_| root.clone());
+        if selected_norm == root_norm {
+            return Err("Wskazano główny folder launchera lub klienta — wybierz konkretny plik albo podfolder wewnątrz.".to_string());
+        }
+        if let Ok(rel) = selected_norm.strip_prefix(&root_norm) {
+            let s = rel.to_string_lossy().replace('\\', "/");
+            let trimmed = s.trim_start_matches('/').trim_end_matches('/').to_string();
+            if !trimmed.is_empty() {
+                rel_opt = Some(trimmed);
+                break;
+            }
+        }
+    }
+
+    let base_pattern = match rel_opt {
+        Some(rel) => rel,
+        None => selected
+            .file_name()
+            .map(|n| n.to_string_lossy().to_string())
+            .unwrap_or_default(),
+    };
+
+    if base_pattern.is_empty() {
+        return Ok(None);
+    }
+
+    let final_pattern = if pick_folder || selected.is_dir() {
+        format!("{}/**", base_pattern)
+    } else {
+        base_pattern
+    };
+
+    Ok(Some(final_pattern))
+}
+
+#[tauri::command]
+fn clear_logs(state: State<'_, Arc<SharedRuntime>>) {
+    if let Ok(mut logs) = state.logs.lock() {
+        logs.clear();
+    }
 }
 
 fn start_running_client_monitor(app: AppHandle, rt: Arc<SharedRuntime>) {
     std::thread::spawn(move || {
         let mut prev_total = 0usize;
-        let mut last_counts = RunningCounts::default();
 
         loop {
             std::thread::sleep(Duration::from_millis(1500));
 
-            let mut folder_map = HashMap::new();
-            let mut exe_map = HashMap::new();
-            if let Ok(states) = rt.states.lock() {
-                for (id, st) in states.iter() {
-                    folder_map.insert(id.clone(), st.folder_name.clone());
-                    exe_map.insert(id.clone(), st.executable_name.clone());
-                }
-            }
-
-            let counts = count_running_clients(&rt.portable_root, &folder_map, &exe_map);
+            let counts = rt.refresh_running_counts_now(&app);
             let total = counts.long + counts.ultra;
-
-            if counts != last_counts {
-                last_counts = counts.clone();
-                if let Ok(mut guard) = rt.running_counts.lock() {
-                    *guard = counts.clone();
-                }
-                let _ = app.emit("launcher:running", counts);
-            }
 
             if prev_total > 0 && total == 0 {
                 let settings = rt
@@ -997,6 +1634,12 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             get_initial_state,
+            clear_pending_layout_transition,
+            startup_check_launcher_update,
+            check_launcher_update,
+            skip_launcher_update,
+            cancel_launcher_update,
+            apply_launcher_update,
             refresh_all,
             start_update,
             repair_executable,
@@ -1009,7 +1652,8 @@ pub fn run() {
             full_uninstall,
             save_settings,
             save_local_protection_rules,
-            set_log_drawer_open,
+            pick_protection_path,
+            clear_logs,
         ])
         .run(tauri::generate_context!())
         .expect("error while running XXXOTS Launcher for Windows");

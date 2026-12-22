@@ -19,5 +19,5 @@
     "noEmit": true
   },
   "include": ["src"],
-  "exclude": ["dist", "dist-windows", "src-tauri", "_legacy_csharp_ref"]
+  "exclude": ["dist", "dist-windows", "src-tauri"]
 }

@@ -17,7 +17,7 @@ use tokio::sync::Semaphore;
 use uuid::Uuid;
 use walkdir::WalkDir;
 
-pub const LAUNCHER_USER_AGENT: &str = "XXXOTS-Windows-Launcher/3.0";
+pub const LAUNCHER_USER_AGENT: &str = concat!("XXXOTS-Windows-Launcher/", env!("CARGO_PKG_VERSION"));
 const EMPTY_SHA256: &str = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855";
 const BATCH_MAX_GAP_BYTES: u64 = 65_536;
 const BATCH_MAX_SIZE_BYTES: u64 = 8_388_608;
