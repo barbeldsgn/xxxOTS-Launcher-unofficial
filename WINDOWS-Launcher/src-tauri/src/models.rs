@@ -46,11 +46,24 @@ pub struct VersionStateJson {
     pub updated_at: Option<String>,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct PendingUpdateCelebration {
+    pub from_version: String,
+    pub to_version: String,
+}
+
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct LauncherMetaJson {
     #[serde(default)]
     pub last_updated: HashMap<String, String>,
+    #[serde(default)]
+    pub pending_update_celebration: Option<PendingUpdateCelebration>,
+    #[serde(default)]
+    pub skipped_launcher_version: Option<String>,
+    #[serde(default)]
+    pub pending_layout_transition: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -105,6 +118,8 @@ pub struct ServerRuntimeState {
     pub is_checking: bool,
     pub error_text: Option<String>,
     pub needs_update: bool,
+    #[serde(default)]
+    pub online_players: Option<u32>,
 }
 
 impl ServerRuntimeState {
@@ -123,6 +138,7 @@ impl ServerRuntimeState {
             is_checking: false,
             error_text: None,
             needs_update: true,
+            online_players: None,
         }
     }
 
@@ -149,13 +165,15 @@ pub struct LauncherSettings {
     #[serde(default = "default_true")]
     pub enable_animations: bool,
     #[serde(default = "default_true")]
-    pub custom_window_title: bool,
-    #[serde(default = "default_true")]
     pub reactivate_on_clients_closed: bool,
     #[serde(default)]
     pub auto_close_on_play: bool,
     #[serde(default)]
     pub relaunch_on_clients_closed: bool,
+    #[serde(default = "default_true")]
+    pub auto_check_launcher_updates: bool,
+    #[serde(default)]
+    pub single_server_mode: bool,
 }
 
 fn default_server_id() -> String {
@@ -171,10 +189,11 @@ impl Default for LauncherSettings {
         Self {
             default_server_id: "long".to_string(),
             enable_animations: true,
-            custom_window_title: true,
             reactivate_on_clients_closed: true,
             auto_close_on_play: false,
             relaunch_on_clients_closed: false,
+            auto_check_launcher_updates: true,
+            single_server_mode: false,
         }
     }
 }
@@ -183,8 +202,10 @@ impl Default for LauncherSettings {
 #[serde(rename_all = "camelCase")]
 pub struct ProtectionRuleSet {
     #[serde(default)]
+    pub version: u32,
+    #[serde(default, alias = "do_not_delete")]
     pub do_not_delete: Vec<String>,
-    #[serde(default)]
+    #[serde(default, alias = "do_not_modify")]
     pub do_not_modify: Vec<String>,
 }
 
@@ -199,9 +220,24 @@ pub struct ProtectionState {
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
+pub struct RunningClientBreakdown {
+    pub modded: usize,
+    pub clean: usize,
+}
+
+impl RunningClientBreakdown {
+    pub fn total(&self) -> usize {
+        self.modded + self.clean
+    }
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
 pub struct RunningCounts {
     pub long: usize,
     pub ultra: usize,
+    pub long_breakdown: RunningClientBreakdown,
+    pub ultra_breakdown: RunningClientBreakdown,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -238,9 +274,72 @@ pub struct CompletedEvent {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct LauncherManifestJson {
+    pub version: String,
+    pub windows: Option<LauncherWindowsAssetJson>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LauncherWindowsAssetJson {
+    pub exe_url: String,
+    pub exe_sha256: String,
+    #[serde(default)]
+    pub exe_size: Option<u64>,
+    pub patch_from_sha256: Option<String>,
+    pub patch_url: Option<String>,
+    pub patch_sha256: Option<String>,
+    #[serde(default)]
+    pub patch_size: Option<u64>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LauncherUpdateInfo {
+    pub version: String,
+    pub current_version: String,
+    pub exe_url: String,
+    pub exe_sha256: String,
+    pub patch_from_sha256: Option<String>,
+    pub patch_url: Option<String>,
+    pub patch_sha256: Option<String>,
+    pub will_use_delta: bool,
+    pub can_write: bool,
+    pub download_bytes: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LauncherSelfUpdateProgressPayload {
+    pub is_applying: bool,
+    pub progress_value: f64,
+    pub downloaded_bytes: u64,
+    pub total_bytes: u64,
+    #[serde(rename = "speedMBps")]
+    pub speed_m_bps: f64,
+    pub stage: String,
+    pub label: String,
+    pub error_text: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StartupCheckResult {
+    pub status: String,
+    pub update: Option<LauncherUpdateInfo>,
+    pub show_fullscreen: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct InitialLauncherPayload {
+    pub launcher_version: String,
     pub portable_root: String,
     pub is_writable: bool,
+    pub launched_from_game_exit: bool,
+    pub pending_celebration: Option<PendingUpdateCelebration>,
+    pub skipped_launcher_version: Option<String>,
+    pub pending_layout_transition: Option<String>,
     pub settings: LauncherSettings,
     pub states: HashMap<String, ServerRuntimeState>,
     pub running_counts: RunningCounts,

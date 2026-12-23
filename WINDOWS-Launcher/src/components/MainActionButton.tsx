@@ -16,6 +16,7 @@ interface MainActionButtonProps {
   animOn: boolean;
   onCancel: () => void;
   onTap: () => void;
+  onRightTap: () => void;
 }
 
 type ActionMode = 'checking' | 'working' | 'completed' | 'download' | 'update' | 'play';
@@ -140,15 +141,23 @@ export const MainActionButton: React.FC<MainActionButtonProps> = ({
   animOn,
   onCancel,
   onTap,
+  onRightTap,
 }) => {
   const [isHovered, setIsHovered] = useState(false);
   const [isPressed, setIsPressed] = useState(false);
+  const [isRightPressed, setIsRightPressed] = useState(false);
+  const [cleanBleachActive, setCleanBleachActive] = useState(false);
+  const [cleanWashTick, setCleanWashTick] = useState(0);
   const [isCancelHovered, setIsCancelHovered] = useState(false);
   const [bounceKick, setBounceKick] = useState(false);
   const [shineTick, setShineTick] = useState(0);
   const [hoverSweepTick, setHoverSweepTick] = useState(0);
-  const [shockwave, setShockwave] = useState<{ id: number; color: string } | null>(null);
+  const [shockwave, setShockwave] = useState<{ id: number; color: string; clean?: boolean } | null>(
+    null
+  );
   const [dotStep, setDotStep] = useState(1);
+  const pressedButtonRef = useRef<0 | 2 | null>(null);
+  const cleanResetTimerRef = useRef<number | null>(null);
 
   const mode: ActionMode = (() => {
     if (isBusy) return 'working';
@@ -192,6 +201,8 @@ export const MainActionButton: React.FC<MainActionButtonProps> = ({
   const isActiveAccentMode =
     mode === 'update' || mode === 'completed' || mode === 'download' || mode === 'working';
   const isInteractive = mode !== 'checking' && mode !== 'working' && mode !== 'completed';
+  const isCleanVisual = mode === 'play' && (isRightPressed || cleanBleachActive);
+  const effectiveAccent = isCleanVisual ? '#FFFFFF' : accentForMode;
 
   const label = (() => {
     switch (mode) {
@@ -271,18 +282,63 @@ export const MainActionButton: React.FC<MainActionButtonProps> = ({
     }
   }, [mode, animOn, completedColor, profile.isUltra, ultraGreen, longAmber]);
 
+  // Cleanup clean-bleach timer on unmount or mode change out of play
+  useEffect(() => {
+    if (mode !== 'play') {
+      if (cleanResetTimerRef.current !== null) {
+        window.clearTimeout(cleanResetTimerRef.current);
+        cleanResetTimerRef.current = null;
+      }
+      setIsRightPressed(false);
+      setCleanBleachActive(false);
+    }
+  }, [mode]);
+
+  useEffect(() => {
+    return () => {
+      if (cleanResetTimerRef.current !== null) {
+        window.clearTimeout(cleanResetTimerRef.current);
+      }
+    };
+  }, []);
+
+  const triggerImpulse = (color: string, clean = false) => {
+    if (!animOn) return;
+    setShockwave({ id: Date.now() + Math.random(), color, clean });
+    setBounceKick(true);
+    setTimeout(() => setBounceKick(false), 110);
+  };
+
   const handleMainClick = () => {
     if (!isInteractive) return;
-    if (animOn) {
-      if (mode === 'download' || mode === 'update') {
-        setShockwave({ id: Date.now(), color: profile.isUltra ? ultraGreen : '#FACC15' });
-      } else if (mode === 'play') {
-        setShockwave({ id: Date.now(), color: profile.isUltra ? ultraGreen : longAmber });
-      }
-      setBounceKick(true);
-      setTimeout(() => setBounceKick(false), 110);
+    if (cleanResetTimerRef.current !== null) {
+      window.clearTimeout(cleanResetTimerRef.current);
+      cleanResetTimerRef.current = null;
+    }
+    setCleanBleachActive(false);
+    if (mode === 'download' || mode === 'update') {
+      triggerImpulse(profile.isUltra ? ultraGreen : '#FACC15', false);
+    } else if (mode === 'play') {
+      triggerImpulse(profile.isUltra ? ultraGreen : longAmber, false);
     }
     onTap();
+  };
+
+  const handleRightClick = () => {
+    if (mode !== 'play') return;
+    if (cleanResetTimerRef.current !== null) {
+      window.clearTimeout(cleanResetTimerRef.current);
+    }
+    setCleanBleachActive(true);
+    if (animOn) {
+      setCleanWashTick((t) => t + 1);
+    }
+    cleanResetTimerRef.current = window.setTimeout(() => {
+      cleanResetTimerRef.current = null;
+      setCleanBleachActive(false);
+    }, 920);
+    triggerImpulse('#FFFFFF', true);
+    onRightTap();
   };
 
   const plateScale = (() => {
@@ -305,34 +361,47 @@ export const MainActionButton: React.FC<MainActionButtonProps> = ({
       className="relative flex flex-col items-center px-[18px] py-[13px] rounded-[8px]"
       style={{
         border: `${
-          mode === 'update' || mode === 'completed' || mode === 'working'
-            ? '1.6px'
-            : mode === 'play'
-              ? '1.5px'
-              : '1px'
+          isCleanVisual
+            ? '2px'
+            : mode === 'update' || mode === 'completed' || mode === 'working'
+              ? '1.6px'
+              : mode === 'play'
+                ? '1.5px'
+                : '1px'
         } solid ${
-          isActiveAccentMode
-            ? accentForMode
-            : mode === 'play'
-              ? `${launcherThemeColor}cc`
-              : 'rgba(255,255,255,0.18)'
+          isCleanVisual
+            ? 'rgba(255, 255, 255, 0.96)'
+            : isActiveAccentMode
+              ? accentForMode
+              : mode === 'play'
+                ? `${launcherThemeColor}cc`
+                : 'rgba(255,255,255,0.18)'
         }`,
-        boxShadow: isActiveAccentMode
-          ? `0 0 ${mode === 'completed' ? 18 : 14}px ${accentForMode}66`
-          : mode === 'play' && animOn
-            ? `0 0 14px ${launcherThemeColor}55`
-            : 'none',
-        transition: animOn ? 'border-color 0.24s ease, box-shadow 0.24s ease' : 'none',
+        boxShadow: isCleanVisual
+          ? '0 0 22px rgba(255,255,255,0.68), 0 0 36px rgba(255,255,255,0.34)'
+          : isActiveAccentMode
+            ? `0 0 ${mode === 'completed' ? 18 : 14}px ${accentForMode}66`
+            : mode === 'play' && animOn
+              ? `0 0 14px ${launcherThemeColor}55`
+              : 'none',
+        filter: isCleanVisual ? 'grayscale(1) brightness(1.12)' : 'none',
+        transition: animOn
+          ? 'border-color 0.22s ease, box-shadow 0.22s ease, filter 0.24s ease'
+          : 'none',
       }}
     >
       {/* Ambient outer breathing glow */}
-      {animOn && (isActiveAccentMode || mode === 'play') && (
+      {(isCleanVisual || (animOn && (isActiveAccentMode || mode === 'play'))) && (
         <div
           className={`absolute inset-[-2px] rounded-[8px] pointer-events-none ${
-            isActiveAccentMode ? 'anim-plate-pulse' : 'anim-plate-idle'
+            isCleanVisual ? '' : isActiveAccentMode ? 'anim-plate-pulse' : 'anim-plate-idle'
           }`}
           style={{
-            border: `3px solid ${isActiveAccentMode ? accentForMode : launcherThemeColor}`,
+            border: `${isCleanVisual ? '3.5px' : '3px'} solid ${
+              isCleanVisual ? '#FFFFFF' : isActiveAccentMode ? accentForMode : launcherThemeColor
+            }`,
+            filter: isCleanVisual ? 'blur(10px)' : undefined,
+            opacity: isCleanVisual ? 0.9 : undefined,
           }}
         />
       )}
@@ -359,32 +428,65 @@ export const MainActionButton: React.FC<MainActionButtonProps> = ({
         }}
       />
 
+      {/* Bleached silver-white veil over frame during PPM clean mode */}
+      <div
+        className="absolute inset-0 rounded-[8px] pointer-events-none"
+        style={{
+          opacity: isCleanVisual ? 1 : 0,
+          background:
+            'linear-gradient(to bottom, rgba(255,255,255,0.24), rgba(205,210,218,0.16))',
+          transition: animOn ? 'opacity 0.22s ease' : 'none',
+        }}
+      />
+
+      {/* Crisp white frost wash flash across card on PPM release */}
+      {animOn && cleanWashTick > 0 && (
+        <div
+          key={`card-wash-${cleanWashTick}`}
+          className="absolute inset-0 rounded-[8px] bg-white pointer-events-none anim-clean-wash"
+          style={{ opacity: 0 }}
+        />
+      )}
+
       {/* Double shockwave rings on click/completion */}
       {shockwave && animOn && (
         <React.Fragment key={shockwave.id}>
           <div
-            className="absolute pointer-events-none anim-shockwave-1"
+            className={`absolute pointer-events-none ${
+              shockwave.clean ? 'anim-shockwave-clean-1' : 'anim-shockwave-1'
+            }`}
             style={{
-              border: `2px solid ${shockwave.color}`,
-              filter: 'blur(1.5px)',
+              border: `${shockwave.clean ? '3.2px' : '2px'} solid ${shockwave.color}`,
+              boxShadow: shockwave.clean
+                ? '0 0 20px rgba(255,255,255,0.95), inset 0 0 10px rgba(255,255,255,0.5)'
+                : `0 0 12px ${shockwave.color}88`,
+              filter: shockwave.clean ? 'blur(1.8px)' : 'blur(1.2px)',
             }}
           />
           <div
-            className="absolute pointer-events-none anim-shockwave-2"
+            className={`absolute pointer-events-none ${
+              shockwave.clean ? 'anim-shockwave-clean-2' : 'anim-shockwave-2'
+            }`}
             style={{
-              border: `1.5px solid ${shockwave.color}`,
-              filter: 'blur(0.8px)',
+              border: `${shockwave.clean ? '2px' : '1.5px'} solid ${
+                shockwave.clean ? 'rgba(235, 240, 245, 0.94)' : shockwave.color
+              }`,
+              filter: shockwave.clean ? 'blur(1px)' : 'blur(0.7px)',
             }}
           />
         </React.Fragment>
       )}
 
       {/* Main 184x54 plate or progress bar */}
-      <div className="relative z-10 w-[184px] h-[54px]">
+      <div
+        className="relative z-10 w-[184px] h-[54px]"
+        onContextMenu={(e) => e.preventDefault()}
+      >
         <button
           type="button"
           disabled={!isInteractive}
           onClick={handleMainClick}
+          onContextMenu={(e) => e.preventDefault()}
           onMouseEnter={() => {
             setIsHovered(true);
             if (animOn && (mode === 'play' || mode === 'download' || mode === 'update')) {
@@ -392,27 +494,55 @@ export const MainActionButton: React.FC<MainActionButtonProps> = ({
             }
           }}
           onMouseLeave={() => {
+            pressedButtonRef.current = null;
             setIsHovered(false);
             setIsPressed(false);
+            setIsRightPressed(false);
           }}
-          onMouseDown={() => isInteractive && setIsPressed(true)}
-          onMouseUp={() => setIsPressed(false)}
+          onMouseDown={(e) => {
+            if (e.button === 0 && isInteractive) {
+              pressedButtonRef.current = 0;
+              setIsPressed(true);
+              setIsRightPressed(false);
+            } else if (e.button === 2 && mode === 'play') {
+              e.preventDefault();
+              pressedButtonRef.current = 2;
+              setIsPressed(true);
+              setIsRightPressed(true);
+            }
+          }}
+          onMouseUp={(e) => {
+            const wasRight = e.button === 2 && pressedButtonRef.current === 2;
+            pressedButtonRef.current = null;
+            setIsPressed(false);
+            setIsRightPressed(false);
+            if (wasRight && mode === 'play') {
+              e.preventDefault();
+              handleRightClick();
+            }
+          }}
           className="relative w-[184px] h-[54px] rounded-[4px] overflow-hidden focus:outline-none cursor-pointer disabled:cursor-default"
           style={{
             opacity: mode === 'working' ? 0 : mode === 'checking' ? 0.92 : 1,
             pointerEvents: mode === 'working' ? 'none' : 'auto',
             transform: `scale(${plateScale}) translateY(${plateY}px)`,
-            filter:
-              isPressed && isInteractive
+            filter: isCleanVisual
+              ? 'brightness(1.12)'
+              : isPressed && isInteractive
                 ? 'brightness(0.95)'
                 : isHovered && isInteractive
                   ? 'brightness(1.06)'
                   : 'none',
-            border: `1.5px solid ${
-              isHovered && isInteractive ? accentForMode : 'transparent'
+            border: `${isCleanVisual ? '2px' : '1.5px'} solid ${
+              isCleanVisual
+                ? '#FFFFFF'
+                : isHovered && isInteractive
+                  ? effectiveAccent
+                  : 'transparent'
             }`,
-            boxShadow:
-              isHovered && isInteractive && animOn
+            boxShadow: isCleanVisual
+              ? '0 0 14px rgba(255,255,255,0.82)'
+              : isHovered && isInteractive && animOn
                 ? `0 2px 10px ${accentForMode}8c`
                 : 'none',
             transition: animOn
@@ -500,6 +630,26 @@ export const MainActionButton: React.FC<MainActionButtonProps> = ({
             }}
           />
 
+          {/* Bleached silver-white veil over plate on PPM */}
+          <div
+            className="absolute inset-0 pointer-events-none"
+            style={{
+              opacity: isCleanVisual ? 1 : 0,
+              background: isRightPressed
+                ? 'linear-gradient(to bottom, rgba(255,255,255,0.36), rgba(220,225,232,0.24))'
+                : 'linear-gradient(to bottom, rgba(255,255,255,0.24), rgba(220,225,232,0.14))',
+              transition: animOn ? 'opacity 0.18s ease' : 'none',
+            }}
+          />
+
+          {animOn && cleanWashTick > 0 && (
+            <div
+              key={`plate-wash-${cleanWashTick}`}
+              className="absolute inset-0 bg-white pointer-events-none anim-clean-wash"
+              style={{ opacity: 0 }}
+            />
+          )}
+
           {/* Center icon */}
           <div className="relative z-10 flex items-center justify-center w-full h-full">
             {mode === 'play' && (
@@ -510,8 +660,9 @@ export const MainActionButton: React.FC<MainActionButtonProps> = ({
                 className="w-[28px] h-[28px] object-contain"
                 style={{
                   transform: isHovered && animOn ? 'scale(1.12)' : 'scale(1)',
-                  filter:
-                    isHovered && isInteractive && animOn
+                  filter: isCleanVisual
+                    ? 'drop-shadow(0 0 8px rgba(255,255,255,0.95))'
+                    : isHovered && isInteractive && animOn
                       ? `drop-shadow(0 0 6px ${accentForMode})`
                       : 'drop-shadow(0 0 2px rgba(0,0,0,0.45))',
                   transition: animOn ? 'transform 0.2s ease, filter 0.2s ease' : 'none',
@@ -574,15 +725,16 @@ export const MainActionButton: React.FC<MainActionButtonProps> = ({
         className="relative z-10 flex items-center justify-center w-[184px] h-[20px] mt-[8px] font-bold whitespace-nowrap truncate"
         style={{
           fontSize: mode === 'working' && totalBytes === 0 ? '11.5px' : '13.5px',
-          color:
-            mode === 'completed'
+          color: isCleanVisual
+            ? '#FFFFFF'
+            : mode === 'completed'
               ? profile.isUltra
                 ? ultraGreenBright
                 : '#73FF8C'
               : mode === 'working'
                 ? 'rgba(255,255,255,0.86)'
                 : '#FFFFFF',
-          textShadow: '0 0 3px #000000',
+          textShadow: isCleanVisual ? '0 0 8px rgba(255,255,255,0.8)' : '0 0 3px #000000',
         }}
       >
         {mode === 'working' && totalBytes > 0 ? (
@@ -597,7 +749,7 @@ export const MainActionButton: React.FC<MainActionButtonProps> = ({
             <span>Pobieranie plików...</span>
           )
         ) : (
-          <span>{label}</span>
+          <span>{isCleanVisual ? 'Czysty klient' : label}</span>
         )}
       </div>
 

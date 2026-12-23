@@ -1,17 +1,19 @@
 import React, { useState } from 'react';
 import { ShieldCheck } from 'lucide-react';
 import {
+  RunningClientBreakdown,
   ServerProfile,
   ServerRuntimeState,
   formatBytes,
   formatWindowsCount,
 } from '../types/launcher';
 import { RadarDot } from './RadarDot';
+import { OnlineBadge } from './OnlineBadge';
 
 interface ServerTileProps {
   profile: ServerProfile;
   state: ServerRuntimeState;
-  runningCount: number;
+  running: RunningClientBreakdown;
   isSelected: boolean;
   animOn: boolean;
   onSelect: () => void;
@@ -63,7 +65,7 @@ const TileInfoRow: React.FC<TileInfoRowProps> = ({
 export const ServerTile: React.FC<ServerTileProps> = ({
   profile,
   state,
-  runningCount,
+  running,
   isSelected,
   animOn,
   onSelect,
@@ -71,7 +73,10 @@ export const ServerTile: React.FC<ServerTileProps> = ({
   const [isHovered, setIsHovered] = useState(false);
   const [isPressed, setIsPressed] = useState(false);
 
+  const totalRunning = running.modded + running.clean;
+  const cleanOnlyRunning = running.clean > 0 && running.modded === 0;
   const accentColor = profile.isUltra ? '#7DF040' : '#F0B847';
+  const mcAccentColor = cleanOnlyRunning ? '#FFFFFF' : accentColor;
   const accentGlow = profile.isUltra ? 'rgba(125, 240, 64, 0.32)' : 'rgba(240, 184, 71, 0.32)';
   const accentHoverBorder = profile.isUltra
     ? 'rgba(125, 240, 64, 0.42)'
@@ -150,9 +155,7 @@ export const ServerTile: React.FC<ServerTileProps> = ({
           <span className="text-[11.5px] font-medium text-white/85 leading-snug">
             {profile.subtitleLine1}
           </span>
-          <span className="text-[10.5px] text-white/55 leading-snug">
-            {profile.subtitleLine2}
-          </span>
+          <OnlineBadge count={state.onlinePlayers} animOn={animOn} variant="inline" />
         </div>
       </div>
 
@@ -198,15 +201,48 @@ export const ServerTile: React.FC<ServerTileProps> = ({
           animOn={animOn}
         />
 
-        {runningCount > 0 && (
-          <TileInfoRow
-            label="Otwarte MC"
-            value={formatWindowsCount(runningCount)}
-            valueColor={accentColor}
-            dotColor={accentColor}
-            pulseGlow
-            animOn={animOn}
-          />
+        {totalRunning > 0 && (
+          <div className="flex flex-col gap-[4px] w-full">
+            <TileInfoRow
+              label="Otwarte MC"
+              value={formatWindowsCount(totalRunning)}
+              valueColor={mcAccentColor}
+              dotColor={mcAccentColor}
+              pulseGlow
+              animOn={animOn}
+            />
+            <div className="flex items-center justify-end gap-[5px] w-full">
+              {running.modded > 0 && (
+                <span
+                  className="inline-flex items-center gap-[4px] px-[6px] py-[1.5px] rounded-[4px] font-mono-tabular text-[9.5px] font-semibold leading-tight whitespace-nowrap"
+                  style={{
+                    color: accentColor,
+                    backgroundColor: `${accentColor}1c`,
+                    border: `1px solid ${accentColor}4d`,
+                  }}
+                >
+                  <span
+                    className="w-[4.5px] h-[4.5px] rounded-full shrink-0"
+                    style={{ backgroundColor: accentColor }}
+                  />
+                  {running.clean > 0 ? `Mody: ${running.modded}` : `BarbelMods: ${running.modded}`}
+                </span>
+              )}
+              {running.clean > 0 && (
+                <span
+                  className="inline-flex items-center gap-[4px] px-[6px] py-[1.5px] rounded-[4px] font-mono-tabular text-[9.5px] font-semibold leading-tight whitespace-nowrap"
+                  style={{
+                    color: '#FFFFFF',
+                    backgroundColor: 'rgba(255, 255, 255, 0.11)',
+                    border: '1px solid rgba(255, 255, 255, 0.34)',
+                  }}
+                >
+                  <span className="w-[4.5px] h-[4.5px] rounded-full shrink-0 bg-white" />
+                  {running.modded > 0 ? `Czysty: ${running.clean}` : `Czysty klient: ${running.clean}`}
+                </span>
+              )}
+            </div>
+          </div>
         )}
       </div>
 

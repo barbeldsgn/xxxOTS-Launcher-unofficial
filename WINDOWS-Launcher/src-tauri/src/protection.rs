@@ -1,44 +1,37 @@
 use crate::models::{ProtectionRuleSet, ProtectionState};
-use crate::window_title_mod::WINDOW_TITLE_MOD_REL_DIR;
 use globset::{GlobBuilder, GlobSet, GlobSetBuilder};
+use std::collections::HashSet;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-pub const DEFAULT_RULES_FILENAME: &str = "protection_rules.json";
+pub const CURRENT_RULES_VERSION: u32 = 3;
 pub const LOCAL_RULES_FILENAME: &str = "protection_rules.local.json";
 
-/// Built-in OTClient player-data protection defaults.
+/// Built-in ("Podstawowe") OTClient player-data protection defaults.
+/// Stored directly in `protection_rules.local.json` so the player can freely edit,
+/// toggle, or remove any rule. `do_not_modify` automatically implies `do_not_delete`.
 /// Notice: `*.exe` is intentionally NOT in `do_not_modify` so Windows clients always receive
 /// official `.exe` updates from the server admin.
 pub fn builtin_default_rules() -> ProtectionRuleSet {
     ProtectionRuleSet {
+        version: CURRENT_RULES_VERSION,
         do_not_modify: vec![
             "config.otml".to_string(),
             "config.ini".to_string(),
             "hotkeys/**".to_string(),
             "characterdata/**".to_string(),
+            "minimap/**".to_string(),
             "**/*.otmm".to_string(),
             "**/*.otcm".to_string(),
-            "minimap/**".to_string(),
             "**/*lootlist*".to_string(),
             "mods/xxxotsrc.lua".to_string(),
-            format!("{}/**", WINDOW_TITLE_MOD_REL_DIR),
+            "mods/game_barbel/**".to_string(),
             "data/images/clienticon.png".to_string(),
         ],
         do_not_delete: vec![
             "mods/**".to_string(),
-            format!("{}/**", WINDOW_TITLE_MOD_REL_DIR),
             "screenshots/**".to_string(),
-            "characterdata/**".to_string(),
-            "minimap/**".to_string(),
-            "hotkeys/**".to_string(),
-            "**/*.otmm".to_string(),
-            "**/*.otcm".to_string(),
-            "**/*lootlist*".to_string(),
-            "config.otml".to_string(),
-            "config.ini".to_string(),
-            "protection_rules.json".to_string(),
-            "protection_rules.local.json".to_string(),
+            LOCAL_RULES_FILENAME.to_string(),
             "launcher_settings.json".to_string(),
         ],
     }
@@ -50,32 +43,23 @@ pub struct ProtectionMatcher {
 }
 
 impl ProtectionMatcher {
-    pub fn compile(defaults: &ProtectionRuleSet, local: &ProtectionRuleSet) -> Self {
+    /// Compiles protection rules strictly from the user's `protection_rules.local.json`
+    /// so deleting any "Podstawowe" rule in Settings genuinely stops protecting that path.
+    pub fn compile(local: &ProtectionRuleSet) -> Self {
         let mut modify_builder = GlobSetBuilder::new();
         let mut delete_builder = GlobSetBuilder::new();
 
-        for pat in defaults.do_not_modify.iter().chain(local.do_not_modify.iter()) {
+        for pat in &local.do_not_modify {
             add_pattern(&mut modify_builder, pat);
         }
 
         // Anything protected from modification is also protected from deletion
-        for pat in defaults
-            .do_not_delete
-            .iter()
-            .chain(local.do_not_delete.iter())
-            .chain(defaults.do_not_modify.iter())
-            .chain(local.do_not_modify.iter())
-        {
+        for pat in local.do_not_delete.iter().chain(local.do_not_modify.iter()) {
             add_pattern(&mut delete_builder, pat);
         }
 
-        // Hardcoded self-protection for local override config files and managed window-title mod
-        let managed_mod_glob = format!("{}/**", WINDOW_TITLE_MOD_REL_DIR);
-        add_pattern(&mut modify_builder, &managed_mod_glob);
-        add_pattern(&mut delete_builder, &managed_mod_glob);
-        add_pattern(&mut modify_builder, LOCAL_RULES_FILENAME);
+        // Minimal self-protection so the launcher's own rules file is never wiped during cleanup
         add_pattern(&mut delete_builder, LOCAL_RULES_FILENAME);
-        add_pattern(&mut delete_builder, DEFAULT_RULES_FILENAME);
 
         Self {
             do_not_modify: modify_builder
@@ -129,34 +113,85 @@ fn add_pattern(builder: &mut GlobSetBuilder, raw: &str) {
     }
 }
 
-pub fn ensure_protection_files(portable_root: &Path) -> ProtectionState {
-    let default_path = portable_root.join(DEFAULT_RULES_FILENAME);
-    let local_path = portable_root.join(LOCAL_RULES_FILENAME);
-
-    let defaults = if default_path.exists() {
-        fs::read_to_string(&default_path)
-            .ok()
-            .and_then(|s| serde_json::from_str::<ProtectionRuleSet>(&s).ok())
-            .unwrap_or_else(builtin_default_rules)
-    } else {
-        let d = builtin_default_rules();
-        if let Ok(json) = serde_json::to_string_pretty(&d) {
-            let _ = fs::write(&default_path, json);
+fn sanitize_rule_set(rules: &ProtectionRuleSet) -> ProtectionRuleSet {
+    let mut seen_mod = HashSet::new();
+    let mut do_not_modify = Vec::new();
+    for item in &rules.do_not_modify {
+        let clean = normalize_pattern(item);
+        let key = clean.to_lowercase();
+        if !clean.is_empty() && seen_mod.insert(key) {
+            do_not_modify.push(clean);
         }
-        d
+    }
+
+    let mut seen_del = HashSet::new();
+    let mut do_not_delete = Vec::new();
+    for item in &rules.do_not_delete {
+        let clean = normalize_pattern(item);
+        let key = clean.to_lowercase();
+        if !clean.is_empty() && !seen_mod.contains(&key) && seen_del.insert(key) {
+            do_not_delete.push(clean);
+        }
+    }
+
+    ProtectionRuleSet {
+        version: CURRENT_RULES_VERSION,
+        do_not_delete,
+        do_not_modify,
+    }
+}
+
+fn merge_with_defaults(legacy: &ProtectionRuleSet, defaults: &ProtectionRuleSet) -> ProtectionRuleSet {
+    let mut combined = ProtectionRuleSet {
+        version: CURRENT_RULES_VERSION,
+        do_not_modify: legacy.do_not_modify.clone(),
+        do_not_delete: legacy.do_not_delete.clone(),
     };
+    combined.do_not_modify.extend(defaults.do_not_modify.iter().cloned());
+    combined.do_not_delete.extend(defaults.do_not_delete.iter().cloned());
+    sanitize_rule_set(&combined)
+}
+
+fn write_local_atomic(portable_root: &Path, rules: &ProtectionRuleSet) -> Result<(), String> {
+    let local_path: PathBuf = portable_root.join(LOCAL_RULES_FILENAME);
+    let json = serde_json::to_string_pretty(rules)
+        .map_err(|e| format!("Błąd serializacji reguł ochrony: {}", e))?;
+    let tmp = portable_root.join(format!(".{}.tmp", LOCAL_RULES_FILENAME));
+    fs::write(&tmp, json).map_err(|e| format!("Błąd zapisu pliku tymczasowego: {}", e))?;
+    if local_path.exists() {
+        let _ = fs::remove_file(&local_path);
+    }
+    fs::rename(&tmp, &local_path)
+        .map_err(|e| format!("Błąd zapisu protection_rules.local.json: {}", e))?;
+    Ok(())
+}
+
+pub fn ensure_protection_files(portable_root: &Path) -> ProtectionState {
+    let local_path = portable_root.join(LOCAL_RULES_FILENAME);
+    let defaults = builtin_default_rules();
 
     let local = if local_path.exists() {
-        fs::read_to_string(&local_path)
+        match fs::read_to_string(&local_path)
             .ok()
             .and_then(|s| serde_json::from_str::<ProtectionRuleSet>(&s).ok())
-            .unwrap_or_default()
-    } else {
-        let empty = ProtectionRuleSet::default();
-        if let Ok(json) = serde_json::to_string_pretty(&empty) {
-            let _ = fs::write(&local_path, json);
+        {
+            Some(loaded) if loaded.version >= CURRENT_RULES_VERSION => loaded,
+            Some(legacy) => {
+                // Migrate legacy v0/v1/v2 file to v3 by merging missing default rules without removing user entries
+                let migrated = merge_with_defaults(&legacy, &defaults);
+                let _ = write_local_atomic(portable_root, &migrated);
+                migrated
+            }
+            None => {
+                let seeded = defaults.clone();
+                let _ = write_local_atomic(portable_root, &seeded);
+                seeded
+            }
         }
-        empty
+    } else {
+        let seeded = defaults.clone();
+        let _ = write_local_atomic(portable_root, &seeded);
+        seeded
     };
 
     ProtectionState {
@@ -171,32 +206,21 @@ pub fn save_local_rules(
     portable_root: &Path,
     rules: &ProtectionRuleSet,
 ) -> Result<ProtectionState, String> {
-    let local_path: PathBuf = portable_root.join(LOCAL_RULES_FILENAME);
-    let sanitized = ProtectionRuleSet {
-        do_not_delete: sanitize_list(&rules.do_not_delete),
-        do_not_modify: sanitize_list(&rules.do_not_modify),
-    };
-
-    let json = serde_json::to_string_pretty(&sanitized)
-        .map_err(|e| format!("Błąd serializacji reguł ochrony: {}", e))?;
-    let tmp = portable_root.join(format!(".{}.tmp", LOCAL_RULES_FILENAME));
-    fs::write(&tmp, json).map_err(|e| format!("Błąd zapisu pliku tymczasowego: {}", e))?;
-    if local_path.exists() {
-        let _ = fs::remove_file(&local_path);
-    }
-    fs::rename(&tmp, &local_path)
-        .map_err(|e| format!("Błąd zapisu protection_rules.local.json: {}", e))?;
-
+    let sanitized = sanitize_rule_set(rules);
+    write_local_atomic(portable_root, &sanitized)?;
     Ok(ensure_protection_files(portable_root))
 }
 
-fn sanitize_list(list: &[String]) -> Vec<String> {
-    let mut out = Vec::new();
-    for item in list {
-        let clean = item.trim().replace('\\', "/").trim_start_matches('/').to_string();
-        if !clean.is_empty() && !out.contains(&clean) {
-            out.push(clean);
-        }
+fn normalize_pattern(raw: &str) -> String {
+    let mut s = raw.trim().replace('\\', "/");
+    while let Some(rest) = s.strip_prefix("./") {
+        s = rest.to_string();
     }
-    out
+    while let Some(rest) = s.strip_prefix('/') {
+        s = rest.to_string();
+    }
+    while let Some(rest) = s.strip_suffix('/') {
+        s = rest.to_string();
+    }
+    s
 }

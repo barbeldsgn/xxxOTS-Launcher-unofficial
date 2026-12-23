@@ -54,27 +54,40 @@ export interface ServerRuntimeState {
   isChecking: boolean;
   errorText: string | null;
   needsUpdate: boolean;
+  onlinePlayers: number | null;
 }
+
+export const LAUNCHER_RELEASES_URL =
+  'https://github.com/barbeldsgn/xxxOTS-Launcher-unofficial/releases/latest';
+
+export type LayoutTransitionDirection =
+  | 'toSingle'
+  | 'toDual'
+  | 'switchToUltra'
+  | 'switchToLong';
 
 export interface LauncherSettings {
   defaultServerId: ServerId;
   enableAnimations: boolean;
-  customWindowTitle: boolean;
   reactivateOnClientsClosed: boolean;
   autoCloseOnPlay: boolean;
   relaunchOnClientsClosed: boolean;
+  autoCheckLauncherUpdates: boolean;
+  singleServerMode: boolean;
 }
 
 export const DEFAULT_LAUNCHER_SETTINGS: LauncherSettings = {
   defaultServerId: 'long',
   enableAnimations: true,
-  customWindowTitle: true,
   reactivateOnClientsClosed: true,
   autoCloseOnPlay: false,
   relaunchOnClientsClosed: false,
+  autoCheckLauncherUpdates: true,
+  singleServerMode: false,
 };
 
 export interface ProtectionRuleSet {
+  version?: number;
   doNotDelete: string[];
   doNotModify: string[];
 }
@@ -86,9 +99,96 @@ export interface ProtectionState {
   portableRoot: string;
 }
 
+export function normalizeProtectionPattern(raw: string): string {
+  let s = raw.trim().replace(/\\/g, '/');
+  while (s.startsWith('./')) s = s.slice(2);
+  while (s.startsWith('/')) s = s.slice(1);
+  while (s.endsWith('/')) s = s.slice(0, -1);
+  return s;
+}
+
+export const PROTECTION_DEFAULT_DESCRIPTIONS: Record<string, string> = {
+  'config.otml':
+    'Główny plik ustawień klienta: hotkeye, okna, czat, grafika i preferencje gracza',
+  'config.ini': 'Dodatkowy plik konfiguracyjny klienta gry',
+  'hotkeys/**': 'Zapisane profile i zestawy skrótów klawiszowych (hotkeys)',
+  'characterdata/**': 'Ustawienia per-postać (actionbary, pozycje okien, filtry i profile)',
+  'minimap/**': 'Folder zapisanej i odkrytej minimapy',
+  '**/*.otmm': 'Pliki odkrytej minimapy wraz ze znacznikami (.otmm)',
+  '**/*.otcm': 'Pliki pamięci podręcznej minimapy (.otcm)',
+  '**/*lootlist*': 'Twoja własna lista filtrów lootu (lootlist / quick loot)',
+  'mods/xxxotsrc.lua': 'Lokalny skrypt konfiguracyjny klienta XXXOTS',
+  'mods/game_barbel/**': 'Prywatne mody BarbelMods — chronione przed nadpisaniem i usunięciem',
+  'mods/xxx_qol/**': 'Twój pakiet modów QoL (usprawnienia klienta) — chroniony przed usunięciem',
+  'mods/**': 'Wszystkie własne mody użytkownika — nie zostaną usunięte przy czyszczeniu plików',
+  'screenshots/**': 'Zapisane zrzuty ekranu z gry',
+  'data/images/clienticon.png': 'Własna ikona klienta gry',
+  'protection_rules.local.json': 'Plik reguł ochrony zapisywany przez launcher',
+  'protection_rules.json': 'Plik reguł ochrony launchera',
+  'launcher_settings.json': 'Zapisane ustawienia launchera Windows',
+};
+
+export function isDefaultProtectionPattern(pattern: string): boolean {
+  const key = normalizeProtectionPattern(pattern).toLowerCase();
+  return Object.prototype.hasOwnProperty.call(PROTECTION_DEFAULT_DESCRIPTIONS, key);
+}
+
+export function getClientBinaryBadge(pattern: string): string | null {
+  const key = normalizeProtectionPattern(pattern).toLowerCase();
+  if (key === '*.exe' || key.endsWith('.exe')) return 'Klient (.exe)';
+  if (key === '*.app' || key === '*.app/**' || key.endsWith('.app') || key.endsWith('.app/**')) {
+    return 'Klient (.app)';
+  }
+  return null;
+}
+
+export function getProtectionRuleDescription(
+  pattern: string,
+  mode: 'doNotModify' | 'doNotDelete'
+): string {
+  const key = normalizeProtectionPattern(pattern).toLowerCase();
+  const known = PROTECTION_DEFAULT_DESCRIPTIONS[key];
+  if (known) return known;
+  if (key === '*.exe' || key.endsWith('.exe')) {
+    return mode === 'doNotModify'
+      ? 'Pliki wykonywalne klienta gry (.exe) — chronione przed nadpisaniem podczas aktualizacji'
+      : 'Pliki wykonywalne klienta gry (.exe) — chronione przed usunięciem (mogą pobrać aktualizację)';
+  }
+  if (key === '*.app' || key === '*.app/**' || key.endsWith('.app') || key.endsWith('.app/**')) {
+    return 'Paczka aplikacji klienta macOS (.app) — chroniona przed nadpisaniem i usunięciem';
+  }
+  return mode === 'doNotModify'
+    ? 'Własna reguła — plik/folder nie będzie nadpisywany ani usuwany podczas aktualizacji'
+    : 'Własna reguła — chroniony przed usunięciem (może otrzymać aktualizacje z serwera)';
+}
+
+export interface RunningClientBreakdown {
+  modded: number;
+  clean: number;
+}
+
 export interface RunningCounts {
   long: number;
   ultra: number;
+  longBreakdown?: RunningClientBreakdown;
+  ultraBreakdown?: RunningClientBreakdown;
+}
+
+export const EMPTY_RUNNING_COUNTS: RunningCounts = {
+  long: 0,
+  ultra: 0,
+  longBreakdown: { modded: 0, clean: 0 },
+  ultraBreakdown: { modded: 0, clean: 0 },
+};
+
+export function getRunningBreakdown(
+  counts: RunningCounts,
+  serverId: ServerId
+): RunningClientBreakdown {
+  const b = serverId === 'ultra' ? counts.ultraBreakdown : counts.longBreakdown;
+  if (b) return b;
+  const fallback = serverId === 'ultra' ? counts.ultra : counts.long;
+  return { modded: fallback, clean: 0 };
 }
 
 export interface UpdateProgressPayload {
@@ -106,7 +206,51 @@ export interface LogLine {
   text: string;
 }
 
+export interface PendingUpdateCelebration {
+  fromVersion: string;
+  toVersion: string;
+}
+
+export type StartupPhase =
+  | 'celebration'
+  | 'checking'
+  | 'offline'
+  | 'updateAvailable'
+  | 'updating'
+  | 'ready';
+
+export interface LauncherUpdateInfo {
+  version: string;
+  currentVersion: string;
+  exeUrl: string;
+  exeSha256: string;
+  patchFromSha256?: string | null;
+  patchUrl?: string | null;
+  patchSha256?: string | null;
+  willUseDelta: boolean;
+  canWrite: boolean;
+  downloadBytes: number;
+}
+
+export interface StartupCheckResult {
+  status: 'ready' | 'offline' | 'update_available';
+  update: LauncherUpdateInfo | null;
+  showFullscreen: boolean;
+}
+
+export interface LauncherSelfUpdateProgressPayload {
+  isApplying: boolean;
+  progressValue: number;
+  downloadedBytes: number;
+  totalBytes: number;
+  speedMBps: number;
+  stage: string;
+  label: string;
+  errorText?: string | null;
+}
+
 export interface InitialLauncherPayload {
+  launcherVersion: string;
   portableRoot: string;
   isWritable: boolean;
   settings: LauncherSettings;
@@ -114,6 +258,10 @@ export interface InitialLauncherPayload {
   runningCounts: RunningCounts;
   protection: ProtectionState;
   logs: LogLine[];
+  launchedFromGameExit: boolean;
+  pendingCelebration: PendingUpdateCelebration | null;
+  skippedLauncherVersion: string | null;
+  pendingLayoutTransition: LayoutTransitionDirection | null;
 }
 
 export function formatBytes(bytes: number): string {
@@ -134,21 +282,34 @@ export function settingsEqual(a: LauncherSettings, b: LauncherSettings): boolean
   return (
     a.defaultServerId === b.defaultServerId &&
     a.enableAnimations === b.enableAnimations &&
-    a.customWindowTitle === b.customWindowTitle &&
     a.reactivateOnClientsClosed === b.reactivateOnClientsClosed &&
     a.autoCloseOnPlay === b.autoCloseOnPlay &&
-    a.relaunchOnClientsClosed === b.relaunchOnClientsClosed
+    a.relaunchOnClientsClosed === b.relaunchOnClientsClosed &&
+    a.autoCheckLauncherUpdates === b.autoCheckLauncherUpdates &&
+    a.singleServerMode === b.singleServerMode
   );
 }
 
-export function protectionEqual(a: ProtectionRuleSet, b: ProtectionRuleSet): boolean {
-  if (a.doNotDelete.length !== b.doNotDelete.length) return false;
-  if (a.doNotModify.length !== b.doNotModify.length) return false;
-  for (let i = 0; i < a.doNotDelete.length; i++) {
-    if (a.doNotDelete[i] !== b.doNotDelete[i]) return false;
+function normalizedRuleSet(list: string[]): Set<string> {
+  const set = new Set<string>();
+  for (const item of list) {
+    const norm = normalizeProtectionPattern(item).toLowerCase();
+    if (norm) set.add(norm);
   }
-  for (let i = 0; i < a.doNotModify.length; i++) {
-    if (a.doNotModify[i] !== b.doNotModify[i]) return false;
+  return set;
+}
+
+function setsEqual(a: Set<string>, b: Set<string>): boolean {
+  if (a.size !== b.size) return false;
+  for (const v of a) {
+    if (!b.has(v)) return false;
   }
   return true;
+}
+
+export function protectionEqual(a: ProtectionRuleSet, b: ProtectionRuleSet): boolean {
+  return (
+    setsEqual(normalizedRuleSet(a.doNotModify), normalizedRuleSet(b.doNotModify)) &&
+    setsEqual(normalizedRuleSet(a.doNotDelete), normalizedRuleSet(b.doNotDelete))
+  );
 }

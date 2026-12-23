@@ -232,6 +232,53 @@
   animation: shockwaveRing2 0.86s cubic-bezier(0.16, 1, 0.3, 1) 0.16s forwards;
 }
 
+@keyframes shockwaveCleanRing1 {
+  0% {
+    inset: 0px;
+    opacity: 1;
+    border-radius: 8px;
+  }
+  100% {
+    inset: -28px;
+    opacity: 0;
+    border-radius: 20px;
+  }
+}
+
+@keyframes shockwaveCleanRing2 {
+  0% {
+    inset: 0px;
+    opacity: 0.86;
+    border-radius: 8px;
+  }
+  100% {
+    inset: -20px;
+    opacity: 0;
+    border-radius: 16px;
+  }
+}
+
+@keyframes cleanFrostWash {
+  0% {
+    opacity: 0.68;
+  }
+  100% {
+    opacity: 0;
+  }
+}
+
+.anim-shockwave-clean-1 {
+  animation: shockwaveCleanRing1 0.96s cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+
+.anim-shockwave-clean-2 {
+  animation: shockwaveCleanRing2 0.90s cubic-bezier(0.16, 1, 0.3, 1) 0.12s forwards;
+}
+
+.anim-clean-wash {
+  animation: cleanFrostWash 0.72s ease-out forwards;
+}
+
 /* Save hero glow pulse */
 @keyframes saveGlowPulse {
   0%, 100% {
@@ -244,6 +291,90 @@
 
 .anim-save-pulse {
   animation: saveGlowPulse 1.35s ease-in-out infinite;
+}
+
+/* Emerald Zapisano celebration flash & icon pop */
+@keyframes savedSuccessGlow {
+  0% {
+    box-shadow: 0 0 0 0 rgba(34, 197, 94, 0.75), 0 2px 16px rgba(34, 197, 94, 0.72);
+  }
+  40% {
+    box-shadow: 0 0 0 8px rgba(34, 197, 94, 0), 0 2px 20px rgba(52, 211, 153, 0.62);
+  }
+  100% {
+    box-shadow: 0 0 0 0 rgba(34, 197, 94, 0), 0 1px 10px rgba(34, 197, 94, 0.36);
+  }
+}
+
+@keyframes savedCheckPop {
+  0% {
+    transform: scale(0.45) rotate(-18deg);
+    opacity: 0.4;
+  }
+  60% {
+    transform: scale(1.24) rotate(6deg);
+    opacity: 1;
+  }
+  100% {
+    transform: scale(1) rotate(0deg);
+    opacity: 1;
+  }
+}
+
+.anim-saved-flash {
+  animation: savedSuccessGlow 0.95s cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+
+.anim-saved-check {
+  animation: savedCheckPop 0.42s cubic-bezier(0.22, 1.35, 0.36, 1) forwards;
+}
+
+/* Full-screen self-updater & compact bottom-bar update pill animations */
+@keyframes updatePillPulse {
+  0%, 100% {
+    box-shadow: 0 0 0 0 var(--pill-glow-soft, rgba(240, 184, 71, 0.25));
+    opacity: 0.92;
+  }
+  50% {
+    box-shadow: 0 0 10px 1px var(--pill-glow-strong, rgba(240, 184, 71, 0.65));
+    opacity: 1;
+  }
+}
+
+@keyframes celebrationWaveRing {
+  0% {
+    transform: scale(0.82);
+    opacity: 0.92;
+  }
+  100% {
+    transform: scale(2.15);
+    opacity: 0;
+  }
+}
+
+@keyframes checkingRingSpin {
+  from {
+    transform: rotate(0deg);
+  }
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+.anim-update-pill-pulse {
+  animation: updatePillPulse 1.65s ease-in-out infinite;
+}
+
+.anim-celebration-wave-1 {
+  animation: celebrationWaveRing 1.35s cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+
+.anim-celebration-wave-2 {
+  animation: celebrationWaveRing 1.35s cubic-bezier(0.16, 1, 0.3, 1) 0.22s forwards;
+}
+
+.anim-checking-ring {
+  animation: checkingRingSpin 1.15s linear infinite;
 }
 
 /* Spring transitions */
@@ -270,6 +401,538 @@
 
 .spring-btn:active:not(:disabled) {
   transform: scale(0.97);
+}
+
+/* Single-server Hero aura & 2 <-> 1 layout dissolve / particle shatter animations */
+@keyframes heroAuraPulse {
+  0%, 100% {
+    opacity: 0.55;
+    transform: scale(0.95);
+  }
+  50% {
+    opacity: 0.92;
+    transform: scale(1.06);
+  }
+}
+
+.anim-hero-aura {
+  animation: heroAuraPulse 3s ease-in-out infinite;
+}
+
+@keyframes cardChargeGlow {
+  0% {
+    transform: translate3d(0, 0, 0) scale(1);
+    opacity: 1;
+  }
+  100% {
+    transform: translate3d(0, 0, 0) scale(1.012);
+    opacity: 1;
+  }
+}
+
+@keyframes dualTileExitLeft {
+  0% {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+  100% {
+    opacity: 0;
+    transform: translate3d(-28px, 6px, 0) scale(0.93);
+  }
+}
+
+@keyframes dualTileExitRight {
+  0% {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+  100% {
+    opacity: 0;
+    transform: translate3d(28px, 6px, 0) scale(0.93);
+  }
+}
+
+@keyframes dualLogoExit {
+  0% {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+  100% {
+    opacity: 0;
+    transform: translate3d(0, -12px, 0) scale(0.93);
+  }
+}
+
+@keyframes dualLogoEnter {
+  0% {
+    opacity: 0;
+    transform: translate3d(0, -18px, 0) scale(0.90);
+  }
+  100% {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+}
+
+@keyframes mainCtaExit {
+  0% {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+  100% {
+    opacity: 0;
+    transform: translate3d(0, 10px, 0) scale(0.91);
+  }
+}
+
+@keyframes mainCtaEnter {
+  0% {
+    opacity: 0;
+    transform: translate3d(0, 14px, 0) scale(0.88);
+  }
+  100% {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+}
+
+@keyframes utilsExit {
+  0% {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+  100% {
+    opacity: 0;
+    transform: translate3d(0, 14px, 0) scale(0.93);
+  }
+}
+
+@keyframes utilsEnter {
+  0% {
+    opacity: 0;
+    transform: translate3d(0, 18px, 0) scale(0.92);
+  }
+  100% {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+}
+
+@keyframes heroEnterDown {
+  0% {
+    opacity: 0;
+    transform: translate3d(0, -16px, 0) scale(0.91);
+  }
+  100% {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+}
+
+@keyframes dissolveFlash {
+  0% {
+    opacity: 0;
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+  24% {
+    opacity: 0.68;
+    transform: translate3d(0, 0, 0) scale(1.008);
+  }
+  100% {
+    opacity: 0;
+    transform: translate3d(0, 0, 0) scale(0.94);
+  }
+}
+
+@keyframes gatherFlash {
+  0% {
+    opacity: 0;
+    transform: translate3d(0, 0, 0) scale(0.94);
+  }
+  44% {
+    opacity: 0.66;
+    transform: translate3d(0, 0, 0) scale(1.01);
+  }
+  100% {
+    opacity: 0;
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+}
+
+@keyframes shardDissolveBurst {
+  0% {
+    opacity: 0;
+    transform: translate3d(0px, 0px, 0px) rotate(0deg) scale(0.2);
+  }
+  18% {
+    opacity: 0.85;
+    transform: translate3d(calc(var(--shard-tx) * 0.12), calc(var(--shard-ty) * 0.12), 0px)
+      rotate(calc(var(--shard-rot) * 0.12)) scale(0.85);
+  }
+  68% {
+    opacity: 0.92;
+    transform: translate3d(calc(var(--shard-tx) * 0.64), calc(var(--shard-ty) * 0.64), 0px)
+      rotate(calc(var(--shard-rot) * 0.66)) scale(1.02);
+  }
+  100% {
+    opacity: 0;
+    transform: translate3d(calc(var(--shard-tx) * 0.94), calc(var(--shard-ty) * 0.94), 0px)
+      rotate(var(--shard-rot)) scale(0.26);
+  }
+}
+
+@keyframes shardGatherIn {
+  0% {
+    opacity: 0;
+    transform: translate3d(calc(var(--shard-tx) * 0.92), calc(var(--shard-ty) * 0.92), 0px)
+      rotate(var(--shard-rot)) scale(0.3);
+  }
+  26% {
+    opacity: 0.95;
+    transform: translate3d(calc(var(--shard-tx) * 0.62), calc(var(--shard-ty) * 0.62), 0px)
+      rotate(calc(var(--shard-rot) * 0.65)) scale(1.05);
+  }
+  82% {
+    opacity: 0.75;
+    transform: translate3d(calc(var(--shard-tx) * 0.1), calc(var(--shard-ty) * 0.1), 0px)
+      rotate(calc(var(--shard-rot) * 0.1)) scale(0.72);
+  }
+  100% {
+    opacity: 0;
+    transform: translate3d(0px, 0px, 0px) rotate(0deg) scale(0.2);
+  }
+}
+
+@keyframes dockEmergeUp {
+  0% {
+    opacity: 0;
+    transform: translate3d(0, 22px, 0) scale(0.94);
+  }
+  100% {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+}
+
+@keyframes dockCollapseOut {
+  0% {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+  100% {
+    opacity: 0;
+    transform: translate3d(0, 18px, 0) scale(0.95);
+  }
+}
+
+@keyframes heroExitUp {
+  0% {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+  100% {
+    opacity: 0;
+    transform: translate3d(0, -14px, 0) scale(0.93);
+  }
+}
+
+@keyframes dualTileEnterLeft {
+  0% {
+    opacity: 0;
+    transform: translate3d(-34px, 8px, 0) scale(0.91);
+  }
+  100% {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+}
+
+@keyframes dualTileEnterRight {
+  0% {
+    opacity: 0;
+    transform: translate3d(34px, 8px, 0) scale(0.91);
+  }
+  100% {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+}
+
+.anim-dual-exit-left {
+  will-change: transform, opacity;
+  animation: dualTileExitLeft 0.34s cubic-bezier(0.4, 0, 0.2, 1) forwards;
+}
+
+.anim-dual-exit-right {
+  will-change: transform, opacity;
+  animation: dualTileExitRight 0.34s cubic-bezier(0.4, 0, 0.2, 1) forwards;
+}
+
+.anim-dual-logo-exit {
+  will-change: transform, opacity;
+  animation: dualLogoExit 0.32s cubic-bezier(0.4, 0, 0.2, 1) forwards;
+}
+
+.anim-dual-logo-enter {
+  will-change: transform, opacity;
+  animation: dualLogoEnter 0.50s cubic-bezier(0.16, 1, 0.3, 1) 0.03s both;
+}
+
+.anim-main-cta-exit {
+  will-change: transform, opacity;
+  animation: mainCtaExit 0.32s cubic-bezier(0.4, 0, 0.2, 1) forwards;
+}
+
+.anim-main-cta-enter {
+  will-change: transform, opacity;
+  animation: mainCtaEnter 0.52s cubic-bezier(0.16, 1, 0.3, 1) 0.06s both;
+}
+
+.anim-utils-exit {
+  will-change: transform, opacity;
+  animation: utilsExit 0.30s cubic-bezier(0.4, 0, 0.2, 1) forwards;
+}
+
+.anim-utils-enter {
+  will-change: transform, opacity;
+  animation: utilsEnter 0.48s cubic-bezier(0.16, 1, 0.3, 1) 0.10s both;
+}
+
+.anim-hero-enter {
+  will-change: transform, opacity;
+  animation: heroEnterDown 0.52s cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+.anim-dock-emerge {
+  will-change: transform, opacity;
+  animation: dockEmergeUp 0.54s cubic-bezier(0.16, 1, 0.3, 1) 0.07s both;
+}
+
+.anim-dissolve-flash {
+  will-change: transform, opacity;
+  animation: dissolveFlash 0.34s cubic-bezier(0.22, 1, 0.36, 1) forwards;
+}
+
+.anim-gather-flash {
+  will-change: transform, opacity;
+  animation: gatherFlash 0.54s cubic-bezier(0.22, 1, 0.36, 1) forwards;
+}
+
+.anim-shard-burst {
+  will-change: transform, opacity;
+  animation: shardDissolveBurst 0.74s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.anim-shard-gather {
+  will-change: transform, opacity;
+  animation: shardGatherIn 0.72s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.anim-dock-collapse {
+  will-change: transform, opacity;
+  animation: dockCollapseOut 0.32s cubic-bezier(0.4, 0, 0.2, 1) forwards;
+}
+
+.anim-hero-exit {
+  will-change: transform, opacity;
+  animation: heroExitUp 0.30s cubic-bezier(0.4, 0, 0.2, 1) forwards;
+}
+
+.anim-dual-enter-left {
+  will-change: transform, opacity;
+  animation: dualTileEnterLeft 0.56s cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+.anim-dual-enter-right {
+  will-change: transform, opacity;
+  animation: dualTileEnterRight 0.56s cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+/* Directional 1 Long <-> 1 Ultra single-server switch animations */
+@keyframes singleSwitchOutLeft {
+  0% {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+  100% {
+    opacity: 0;
+    transform: translate3d(-40px, 0, 0) scale(0.91);
+  }
+}
+
+@keyframes singleSwitchOutRight {
+  0% {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+  100% {
+    opacity: 0;
+    transform: translate3d(40px, 0, 0) scale(0.91);
+  }
+}
+
+@keyframes singleSwitchInFromRight {
+  0% {
+    opacity: 0;
+    transform: translate3d(46px, 0, 0) scale(0.90);
+  }
+  100% {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+}
+
+@keyframes singleSwitchInFromLeft {
+  0% {
+    opacity: 0;
+    transform: translate3d(-46px, 0, 0) scale(0.90);
+  }
+  100% {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+}
+
+@keyframes switchSparkOut {
+  0% {
+    opacity: 0;
+    transform: translate3d(0, 0, 0) rotate(0deg) scale(0.45);
+  }
+  22% {
+    opacity: 0.88;
+    transform: translate3d(calc(var(--sw-dx) * 0.28), calc(var(--sw-dy) * 0.28), 0)
+      rotate(calc(var(--sw-rot) * 0.3)) scale(0.95);
+  }
+  100% {
+    opacity: 0;
+    transform: translate3d(var(--sw-dx), var(--sw-dy), 0) rotate(var(--sw-rot)) scale(0.32);
+  }
+}
+
+@keyframes switchSparkIn {
+  0% {
+    opacity: 0;
+    transform: translate3d(var(--sw-dx), var(--sw-dy), 0) rotate(var(--sw-rot)) scale(0.35);
+  }
+  24% {
+    opacity: 0.92;
+    transform: translate3d(calc(var(--sw-dx) * 0.56), calc(var(--sw-dy) * 0.56), 0)
+      rotate(calc(var(--sw-rot) * 0.55)) scale(1.06);
+  }
+  100% {
+    opacity: 0;
+    transform: translate3d(0, 0, 0) rotate(0deg) scale(0.2);
+  }
+}
+
+@keyframes switchAuraFlash {
+  0% {
+    opacity: 0;
+    transform: translate3d(var(--sw-aura-start), 0, 0) scale(0.84);
+  }
+  42% {
+    opacity: 0.42;
+    transform: translate3d(0, 0, 0) scale(1.04);
+  }
+  100% {
+    opacity: 0;
+    transform: translate3d(0, 0, 0) scale(1.18);
+  }
+}
+
+.anim-sw-out-left-hero {
+  will-change: transform, opacity;
+  animation: singleSwitchOutLeft 0.30s cubic-bezier(0.4, 0, 0.2, 1) forwards;
+}
+
+.anim-sw-out-left-cta {
+  will-change: transform, opacity;
+  animation: singleSwitchOutLeft 0.32s cubic-bezier(0.4, 0, 0.2, 1) forwards;
+}
+
+.anim-sw-out-left-utils {
+  will-change: transform, opacity;
+  animation: singleSwitchOutLeft 0.30s cubic-bezier(0.4, 0, 0.2, 1) forwards;
+}
+
+.anim-sw-out-left-dock {
+  will-change: transform, opacity;
+  animation: singleSwitchOutLeft 0.32s cubic-bezier(0.4, 0, 0.2, 1) forwards;
+}
+
+.anim-sw-out-right-hero {
+  will-change: transform, opacity;
+  animation: singleSwitchOutRight 0.30s cubic-bezier(0.4, 0, 0.2, 1) forwards;
+}
+
+.anim-sw-out-right-cta {
+  will-change: transform, opacity;
+  animation: singleSwitchOutRight 0.32s cubic-bezier(0.4, 0, 0.2, 1) forwards;
+}
+
+.anim-sw-out-right-utils {
+  will-change: transform, opacity;
+  animation: singleSwitchOutRight 0.30s cubic-bezier(0.4, 0, 0.2, 1) forwards;
+}
+
+.anim-sw-out-right-dock {
+  will-change: transform, opacity;
+  animation: singleSwitchOutRight 0.32s cubic-bezier(0.4, 0, 0.2, 1) forwards;
+}
+
+.anim-sw-in-right-hero {
+  will-change: transform, opacity;
+  animation: singleSwitchInFromRight 0.52s cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+.anim-sw-in-right-cta {
+  will-change: transform, opacity;
+  animation: singleSwitchInFromRight 0.52s cubic-bezier(0.16, 1, 0.3, 1) 0.045s both;
+}
+
+.anim-sw-in-right-utils {
+  will-change: transform, opacity;
+  animation: singleSwitchInFromRight 0.48s cubic-bezier(0.16, 1, 0.3, 1) 0.09s both;
+}
+
+.anim-sw-in-right-dock {
+  will-change: transform, opacity;
+  animation: singleSwitchInFromRight 0.54s cubic-bezier(0.16, 1, 0.3, 1) 0.065s both;
+}
+
+.anim-sw-in-left-hero {
+  will-change: transform, opacity;
+  animation: singleSwitchInFromLeft 0.52s cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+.anim-sw-in-left-cta {
+  will-change: transform, opacity;
+  animation: singleSwitchInFromLeft 0.52s cubic-bezier(0.16, 1, 0.3, 1) 0.045s both;
+}
+
+.anim-sw-in-left-utils {
+  will-change: transform, opacity;
+  animation: singleSwitchInFromLeft 0.48s cubic-bezier(0.16, 1, 0.3, 1) 0.09s both;
+}
+
+.anim-sw-in-left-dock {
+  will-change: transform, opacity;
+  animation: singleSwitchInFromLeft 0.54s cubic-bezier(0.16, 1, 0.3, 1) 0.065s both;
+}
+
+.anim-sw-spark-out {
+  will-change: transform, opacity;
+  animation: switchSparkOut 0.38s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.anim-sw-spark-in {
+  will-change: transform, opacity;
+  animation: switchSparkIn 0.52s cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+.anim-sw-aura-flash {
+  will-change: transform, opacity;
+  animation: switchAuraFlash 0.50s cubic-bezier(0.22, 1, 0.36, 1) 0.14s both;
 }
 
 /* Disable all animations cleanly when user toggles Animations OFF or prefers reduced motion */

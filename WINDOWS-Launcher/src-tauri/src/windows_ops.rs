@@ -1,9 +1,9 @@
 use crate::models::{PROFILES, RunningCounts};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use sysinfo::{ProcessesToUpdate, System};
+use sysinfo::{ProcessRefreshKind, ProcessesToUpdate, System, UpdateKind};
 
 #[cfg(target_os = "windows")]
 use std::os::windows::process::CommandExt;
@@ -12,6 +12,55 @@ use std::os::windows::process::CommandExt;
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 #[cfg(target_os = "windows")]
 const DETACHED_PROCESS: u32 = 0x0000_0008;
+
+const BARBEL_XXXOTSRC_LUA: &str = r#"if os.getenv("XXXOTS_CLEAN") == "1" then
+  g_logger.info('[BarbelMods] Tryb czystego klienta (PPM) - pominieto.')
+  return
+end
+
+dofile('/mods/game_barbel/loader.lua')
+"#;
+
+const BARBEL_LOADER_LUA: &str = r#"local ROOT_DIR = '/mods/game_barbel'
+
+local function loadFolder(dir, stats)
+  local entries = g_resources.listDirectoryFiles(dir)
+  table.sort(entries)
+
+  for _, name in ipairs(entries) do
+    local path = dir .. '/' .. name
+    if g_resources.directoryExists(path) then
+      loadFolder(path, stats)
+    elseif name:ends('.lua') and path ~= (ROOT_DIR .. '/loader.lua') then
+      local ok, err = pcall(dofile, path)
+      if ok then
+        stats.ok = stats.ok + 1
+      else
+        stats.fail = stats.fail + 1
+        g_logger.error('[BarbelMods] BLAD w ' .. path .. ': ' .. tostring(err))
+      end
+    end
+  end
+end
+
+function init()
+  if _G.BARBEL_MODS_LOADED then
+    return
+  end
+
+  if os.getenv("XXXOTS_CLEAN") == "1" then
+    g_logger.info('[BarbelMods] Tryb czystego klienta - pominieto.')
+    return
+  end
+
+  _G.BARBEL_MODS_LOADED = true
+  local stats = { ok = 0, fail = 0 }
+  loadFolder(ROOT_DIR, stats)
+  g_logger.info(string.format('[BarbelMods] Zaladowano %d plikow (bledow: %d).', stats.ok, stats.fail))
+end
+
+init()
+"#;
 
 /// Portable root is strictly the folder containing the launcher `.exe` (e.g. `C:\Games\XXXOTS`).
 pub fn resolve_portable_root() -> PathBuf {
@@ -42,14 +91,53 @@ fn normalize_cmp_path(p: &Path) -> String {
     s.trim_start_matches(r"\\?\").to_ascii_lowercase()
 }
 
-/// Counts running Windows OTClient instances for both `long` and `ultra` by exact executable path.
+/// Ensures the basic BarbelMods scaffold (`mods/game_barbel`, `mods/xxxotsrc.lua`,
+/// `mods/game_barbel/loader.lua`) exists inside an installed client folder.
+/// Never overwrites existing files. Returns relative paths of newly created files.
+pub fn ensure_barbel_mods_scaffold(folder: &Path) -> Result<Vec<String>, String> {
+    if !folder.join("init.lua").is_file() {
+        return Ok(Vec::new());
+    }
+
+    let mods_dir = folder.join("mods");
+    let barbel_dir = mods_dir.join("game_barbel");
+    if !barbel_dir.is_dir() {
+        fs::create_dir_all(&barbel_dir)
+            .map_err(|e| format!("Nie udało się utworzyć folderu mods/game_barbel: {}", e))?;
+    }
+
+    let mut created = Vec::new();
+
+    let rc_path = mods_dir.join("xxxotsrc.lua");
+    if !rc_path.exists() {
+        fs::write(&rc_path, BARBEL_XXXOTSRC_LUA)
+            .map_err(|e| format!("Nie udało się utworzyć mods/xxxotsrc.lua: {}", e))?;
+        created.push("mods/xxxotsrc.lua".to_string());
+    }
+
+    let loader_path = barbel_dir.join("loader.lua");
+    if !loader_path.exists() {
+        fs::write(&loader_path, BARBEL_LOADER_LUA)
+            .map_err(|e| format!("Nie udało się utworzyć mods/game_barbel/loader.lua: {}", e))?;
+        created.push("mods/game_barbel/loader.lua".to_string());
+    }
+
+    Ok(created)
+}
+
+/// Counts running Windows OTClient instances for both `long` and `ultra` by exact executable path,
+/// classifying each running PID into modded (BarbelMods) vs clean (`XXXOTS_CLEAN=1`).
 pub fn count_running_clients(
     portable_root: &Path,
     folder_overrides: &HashMap<String, String>,
     exe_overrides: &HashMap<String, String>,
+    known_pid_clean_mode: &mut HashMap<u32, bool>,
 ) -> RunningCounts {
     let mut sys = System::new();
-    sys.refresh_processes(ProcessesToUpdate::All, true);
+    let refresh_kind = ProcessRefreshKind::nothing()
+        .with_exe(UpdateKind::OnlyIfNotSet)
+        .with_environ(UpdateKind::OnlyIfNotSet);
+    sys.refresh_processes_specifics(ProcessesToUpdate::All, true, refresh_kind);
 
     let mut target_paths: HashMap<&'static str, String> = HashMap::new();
     for p in &PROFILES {
@@ -66,22 +154,60 @@ pub fn count_running_clients(
     }
 
     let mut counts = RunningCounts::default();
-    for proc in sys.processes().values() {
+    let mut active_pids: HashSet<u32> = HashSet::new();
+
+    for (pid, proc) in sys.processes() {
+        let pid_u32 = pid.as_u32();
         if let Some(exe_path) = proc.exe() {
             let norm = normalize_cmp_path(exe_path);
-            if target_paths.get("long").map(|t| *t == norm).unwrap_or(false) {
-                counts.long += 1;
+            let matched_server = if target_paths.get("long").map(|t| *t == norm).unwrap_or(false) {
+                Some("long")
             } else if target_paths.get("ultra").map(|t| *t == norm).unwrap_or(false) {
-                counts.ultra += 1;
+                Some("ultra")
+            } else {
+                None
+            };
+
+            if let Some(server_id) = matched_server {
+                active_pids.insert(pid_u32);
+                let is_clean = match known_pid_clean_mode.get(&pid_u32).copied() {
+                    Some(v) => v,
+                    None => {
+                        let detected_clean = proc.environ().iter().any(|kv| {
+                            kv.to_string_lossy().eq_ignore_ascii_case("XXXOTS_CLEAN=1")
+                        });
+                        known_pid_clean_mode.insert(pid_u32, detected_clean);
+                        detected_clean
+                    }
+                };
+
+                let breakdown = if server_id == "ultra" {
+                    &mut counts.ultra_breakdown
+                } else {
+                    &mut counts.long_breakdown
+                };
+                if is_clean {
+                    breakdown.clean += 1;
+                } else {
+                    breakdown.modded += 1;
+                }
             }
         }
     }
 
+    known_pid_clean_mode.retain(|pid, _| active_pids.contains(pid));
+    counts.long = counts.long_breakdown.total();
+    counts.ultra = counts.ultra_breakdown.total();
     counts
 }
 
-/// Launches the official Windows OTClient `.exe` directly (Multi-Client supported).
-pub fn spawn_windows_client(folder: &Path, executable_name: &str) -> Result<(), String> {
+/// Launches the official Windows OTClient `.exe` directly (Multi-Client supported)
+/// with `XXXOTS_CLEAN` set to `"1"` (clean) or `"0"` (BarbelMods), returning the spawned PID.
+pub fn spawn_windows_client(
+    folder: &Path,
+    executable_name: &str,
+    clean_mode: bool,
+) -> Result<u32, String> {
     let exe_path = folder.join(executable_name);
     if !exe_path.is_file() {
         return Err(format!(
@@ -92,10 +218,12 @@ pub fn spawn_windows_client(folder: &Path, executable_name: &str) -> Result<(), 
 
     let mut cmd = Command::new(&exe_path);
     cmd.current_dir(folder);
-    cmd.spawn()
+    cmd.env("XXXOTS_CLEAN", if clean_mode { "1" } else { "0" });
+    let child = cmd
+        .spawn()
         .map_err(|e| format!("Nie udało się uruchomić {}: {}", executable_name, e))?;
 
-    Ok(())
+    Ok(child.id())
 }
 
 /// Spawns a detached hidden Windows background watcher that waits until all tracked client `.exe`
@@ -125,7 +253,7 @@ pub fn spawn_relaunch_watcher_windows(
                if (-not $alive) {{ break }}; \
                Start-Sleep -Seconds 2 \
              }}; \
-             if (Test-Path '{launcher}') {{ Start-Process -FilePath '{launcher}' -WorkingDirectory '{root}' }}",
+             if (Test-Path '{launcher}') {{ Start-Process -FilePath '{launcher}' -ArgumentList '--from-game-exit' -WorkingDirectory '{root}' }}",
             targets = targets_ps,
             launcher = launcher_str,
             root = portable_root.to_string_lossy().replace('\'', "''")

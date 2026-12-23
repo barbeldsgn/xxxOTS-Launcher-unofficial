@@ -1,20 +1,22 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
-  ChevronDown,
+  ArrowDownCircle,
   ChevronLeft,
-  ChevronUp,
   FolderOpen,
   Minus,
   RefreshCw,
   Settings,
-  Terminal,
   Trash2,
-  Wrench,
   X,
 } from 'lucide-react';
 import {
   DEFAULT_LAUNCHER_SETTINGS,
+  EMPTY_RUNNING_COUNTS,
+  LAUNCHER_RELEASES_URL,
+  LauncherSelfUpdateProgressPayload,
   LauncherSettings,
+  LauncherUpdateInfo,
+  LayoutTransitionDirection,
   LogLine,
   ProtectionRuleSet,
   ProtectionState,
@@ -22,14 +24,19 @@ import {
   SERVER_PROFILES,
   ServerId,
   ServerRuntimeState,
+  StartupPhase,
   UpdateProgressPayload,
+  getRunningBreakdown,
   protectionEqual,
   settingsEqual,
 } from './types/launcher';
 import { isTauriRuntime, launcherApi, subscribeLauncherEvents } from './services/bridge';
 import { ServerTile } from './components/ServerTile';
 import { MainActionButton } from './components/MainActionButton';
+import { SingleServerView } from './components/SingleServerView';
+import { LayoutTransitionFX, SingleSwitchFX } from './components/LayoutTransitionFX';
 import { InlineSettingsView } from './components/InlineSettingsView';
+import { SelfUpdateOverlay } from './components/SelfUpdateOverlay';
 import { ConfirmModal } from './components/ConfirmModal';
 
 const EMPTY_SERVER_STATE = (id: ServerId): ServerRuntimeState => {
@@ -48,6 +55,7 @@ const EMPTY_SERVER_STATE = (id: ServerId): ServerRuntimeState => {
     isChecking: true,
     errorText: null,
     needsUpdate: true,
+    onlinePlayers: null,
   };
 };
 
@@ -76,7 +84,7 @@ export default function App() {
     long: EMPTY_SERVER_STATE('long'),
     ultra: EMPTY_SERVER_STATE('ultra'),
   });
-  const [runningCounts, setRunningCounts] = useState<RunningCounts>({ long: 0, ultra: 0 });
+  const [runningCounts, setRunningCounts] = useState<RunningCounts>(EMPTY_RUNNING_COUNTS);
   const [progress, setProgress] = useState<UpdateProgressPayload>({
     serverId: 'long',
     isBusy: false,
@@ -88,71 +96,358 @@ export default function App() {
   });
   const [recentlyCompletedId, setRecentlyCompletedId] = useState<ServerId | null>(null);
   const [showSettings, setShowSettings] = useState(false);
-  const [showLogs, setShowLogs] = useState(false);
   const [logs, setLogs] = useState<LogLine[]>([]);
+
+  const [launcherVersion, setLauncherVersion] = useState<string>('1.1.0');
+  const [isWritable, setIsWritable] = useState<boolean>(true);
+  const [startupPhase, setStartupPhase] = useState<StartupPhase>('checking');
+  const [celebrationVersion, setCelebrationVersion] = useState<string>('');
+  const [isRetryingOffline, setIsRetryingOffline] = useState<boolean>(false);
+  const [launcherUpdate, setLauncherUpdate] = useState<LauncherUpdateInfo | null>(null);
+  const [selfUpdateProgress, setSelfUpdateProgress] = useState<LauncherSelfUpdateProgressPayload>({
+    isApplying: false,
+    progressValue: 0,
+    downloadedBytes: 0,
+    totalBytes: 0,
+    speedMBps: 0,
+    stage: 'idle',
+    label: '',
+    errorText: null,
+  });
 
   const [showUninstallModal, setShowUninstallModal] = useState(false);
   const [showFullUninstallModal, setShowFullUninstallModal] = useState(false);
   const [showDiscardModal, setShowDiscardModal] = useState(false);
 
-  const logEndRef = useRef<HTMLDivElement | null>(null);
+  const [renderedSingleMode, setRenderedSingleMode] = useState<boolean>(false);
+  const [renderedSingleServerId, setRenderedSingleServerId] = useState<ServerId>('long');
+  const [layoutTransition, setLayoutTransition] = useState<{
+    direction: LayoutTransitionDirection;
+    hiddenServerId: ServerId;
+    phase: 'dissolving' | 'entering';
+  } | null>(null);
+
+  const mountedRef = useRef(true);
+  const hasStartedInitialRefreshRef = useRef(false);
+  const celebrationTimerRef = useRef<number | null>(null);
+  const launcherUpdateRef = useRef<LauncherUpdateInfo | null>(null);
+  const startupCheckInFlightRef = useRef(false);
+  const pendingInSessionTransitionRef = useRef<LayoutTransitionDirection | null>(null);
+  const startupPendingTransitionRef = useRef<{
+    direction: LayoutTransitionDirection;
+    targetServerId: ServerId;
+    enableAnim: boolean;
+  } | null>(null);
+  const layoutTimersRef = useRef<number[]>([]);
+
+  const clearLayoutTimers = useCallback(() => {
+    for (const id of layoutTimersRef.current) {
+      window.clearTimeout(id);
+    }
+    layoutTimersRef.current = [];
+  }, []);
+
+  const triggerLayoutTransition = useCallback(
+    (direction: LayoutTransitionDirection, targetServerId: ServerId, enableAnim: boolean) => {
+      clearLayoutTimers();
+      pendingInSessionTransitionRef.current = null;
+      launcherApi.clearPendingLayoutTransition().catch(() => {});
+
+      const hiddenServerId: ServerId = targetServerId === 'long' ? 'ultra' : 'long';
+
+      if (!enableAnim) {
+        setLayoutTransition(null);
+        setRenderedSingleServerId(targetServerId);
+        setRenderedSingleMode(
+          direction === 'toSingle' ||
+            direction === 'switchToUltra' ||
+            direction === 'switchToLong'
+        );
+        return;
+      }
+
+      if (direction === 'toSingle') {
+        setRenderedSingleMode(false);
+        setLayoutTransition({ direction: 'toSingle', hiddenServerId, phase: 'dissolving' });
+
+        const t1 = window.setTimeout(() => {
+          if (!mountedRef.current) return;
+          setRenderedSingleServerId(targetServerId);
+          setRenderedSingleMode(true);
+          setLayoutTransition({ direction: 'toSingle', hiddenServerId, phase: 'entering' });
+        }, 360);
+
+        const t2 = window.setTimeout(() => {
+          if (!mountedRef.current) return;
+          setLayoutTransition(null);
+        }, 1160);
+
+        layoutTimersRef.current.push(t1, t2);
+      } else if (direction === 'switchToUltra' || direction === 'switchToLong') {
+        const nextServerId: ServerId = direction === 'switchToUltra' ? 'ultra' : 'long';
+        const prevServerId: ServerId = nextServerId === 'ultra' ? 'long' : 'ultra';
+        setRenderedSingleMode(true);
+        setRenderedSingleServerId(prevServerId);
+        setLayoutTransition({
+          direction,
+          hiddenServerId: prevServerId,
+          phase: 'dissolving',
+        });
+
+        const t1 = window.setTimeout(() => {
+          if (!mountedRef.current) return;
+          setRenderedSingleServerId(nextServerId);
+          setLayoutTransition({
+            direction,
+            hiddenServerId: prevServerId,
+            phase: 'entering',
+          });
+        }, 330);
+
+        const t2 = window.setTimeout(() => {
+          if (!mountedRef.current) return;
+          setLayoutTransition(null);
+        }, 1020);
+
+        layoutTimersRef.current.push(t1, t2);
+      } else {
+        setRenderedSingleMode(true);
+        setLayoutTransition({ direction: 'toDual', hiddenServerId, phase: 'dissolving' });
+
+        const t1 = window.setTimeout(() => {
+          if (!mountedRef.current) return;
+          setRenderedSingleMode(false);
+          setLayoutTransition({ direction: 'toDual', hiddenServerId, phase: 'entering' });
+        }, 340);
+
+        const t2 = window.setTimeout(() => {
+          if (!mountedRef.current) return;
+          setLayoutTransition(null);
+        }, 1140);
+
+        layoutTimersRef.current.push(t1, t2);
+      }
+    },
+    [clearLayoutTimers]
+  );
 
   useEffect(() => {
+    launcherUpdateRef.current = launcherUpdate;
+  }, [launcherUpdate]);
+
+  const triggerInitialServerRefresh = useCallback(() => {
+    if (hasStartedInitialRefreshRef.current) return;
+    hasStartedInitialRefreshRef.current = true;
+    launcherApi.refreshAll();
+  }, []);
+
+  const runLauncherUpdateCheck = useCallback(async (enabled: boolean) => {
+    if (!enabled) {
+      setLauncherUpdate(null);
+      return;
+    }
+    try {
+      const info = await launcherApi.checkLauncherUpdate();
+      if (mountedRef.current) {
+        setLauncherUpdate(info);
+      }
+    } catch {
+      // Errors are logged by backend; keep main UI uninterrupted
+    }
+  }, []);
+
+  const runStartupCheck = useCallback(
+    async (isRetry: boolean) => {
+      if (startupCheckInFlightRef.current) return;
+      startupCheckInFlightRef.current = true;
+      if (isRetry) {
+        setIsRetryingOffline(true);
+      } else {
+        setStartupPhase('checking');
+      }
+      try {
+        const res = await launcherApi.startupCheckLauncherUpdate();
+        if (!mountedRef.current) return;
+        if (res.status === 'offline') {
+          setStartupPhase('offline');
+        } else if (res.status === 'update_available' && res.update) {
+          setLauncherUpdate(res.update);
+          if (res.showFullscreen) {
+            setStartupPhase('updateAvailable');
+            const previewPhase =
+              typeof window !== 'undefined'
+                ? new URLSearchParams(window.location.search).get('previewPhase')
+                : null;
+            if (previewPhase === 'updating' && res.update.canWrite) {
+              setStartupPhase('updating');
+              launcherApi.applyLauncherUpdate().catch(() => {});
+            }
+          } else {
+            setStartupPhase('ready');
+            triggerInitialServerRefresh();
+          }
+        } else {
+          setLauncherUpdate(null);
+          setStartupPhase('ready');
+          triggerInitialServerRefresh();
+        }
+      } catch {
+        if (!mountedRef.current) return;
+        setStartupPhase('offline');
+      } finally {
+        startupCheckInFlightRef.current = false;
+        if (mountedRef.current) {
+          setIsRetryingOffline(false);
+        }
+      }
+    },
+    [triggerInitialServerRefresh]
+  );
+
+  useEffect(() => {
+    mountedRef.current = true;
     let unlisten: (() => void) | null = null;
-    let mounted = true;
 
     (async () => {
       unlisten = await subscribeLauncherEvents({
         onStateUpdate: (serverId, nextState) => {
-          if (!mounted) return;
+          if (!mountedRef.current) return;
           setStates((prev) => ({ ...prev, [serverId]: nextState }));
         },
         onProgress: (payload) => {
-          if (!mounted) return;
+          if (!mountedRef.current) return;
           setProgress(payload);
         },
+        onSelfUpdateProgress: (payload) => {
+          if (!mountedRef.current) return;
+          setSelfUpdateProgress(payload);
+          if (payload.stage === 'cancelled') {
+            setStartupPhase('ready');
+            triggerInitialServerRefresh();
+          } else if (payload.stage === 'done') {
+            setLauncherUpdate(null);
+            setStartupPhase('ready');
+            triggerInitialServerRefresh();
+          } else if (payload.stage === 'error') {
+            setStartupPhase('updateAvailable');
+          } else if (payload.isApplying) {
+            setStartupPhase('updating');
+          }
+        },
         onRunningCounts: (counts) => {
-          if (!mounted) return;
+          if (!mountedRef.current) return;
           setRunningCounts(counts);
         },
         onLog: (line) => {
-          if (!mounted) return;
+          if (!mountedRef.current) return;
           setLogs((prev) => [...prev.slice(-249), line]);
         },
         onCompleted: (serverId) => {
-          if (!mounted) return;
+          if (!mountedRef.current) return;
           setRecentlyCompletedId(serverId);
-          setTimeout(() => {
+          window.setTimeout(() => {
+            if (!mountedRef.current) return;
             setRecentlyCompletedId((cur) => (cur === serverId ? null : cur));
           }, 1400);
         },
       });
 
       const initial = await launcherApi.getInitialState();
-      if (!mounted) return;
+      if (!mountedRef.current) return;
+      if (initial.launcherVersion) {
+        setLauncherVersion(initial.launcherVersion);
+      }
+      const initialServer: ServerId =
+        initial.settings.defaultServerId === 'ultra' ? 'ultra' : 'long';
+      setIsWritable(initial.isWritable);
       setSettings(initial.settings);
       setSettingsDraft(initial.settings);
-      setSelectedId(initial.settings.defaultServerId === 'ultra' ? 'ultra' : 'long');
+      setSelectedId(initialServer);
       setStates(initial.states);
       setRunningCounts(initial.runningCounts);
       setProtectionMeta(initial.protection);
       setProtectionDraft(initial.protection.local);
       setLogs(initial.logs);
 
-      launcherApi.refreshAll();
+      const pendingDir = initial.pendingLayoutTransition;
+      const pendingValid =
+        (pendingDir === 'toSingle' && initial.settings.singleServerMode) ||
+        (pendingDir === 'toDual' && !initial.settings.singleServerMode) ||
+        (pendingDir === 'switchToUltra' &&
+          initial.settings.singleServerMode &&
+          initialServer === 'ultra') ||
+        (pendingDir === 'switchToLong' &&
+          initial.settings.singleServerMode &&
+          initialServer === 'long');
+
+      if (pendingDir && pendingValid && initial.settings.enableAnimations) {
+        // Start briefly in previous layout/server so one-shot post-restart transition plays once ready
+        if (pendingDir === 'switchToUltra' || pendingDir === 'switchToLong') {
+          setRenderedSingleMode(true);
+          setRenderedSingleServerId(pendingDir === 'switchToUltra' ? 'long' : 'ultra');
+        } else {
+          setRenderedSingleMode(pendingDir === 'toSingle' ? false : true);
+          setRenderedSingleServerId(initialServer);
+        }
+        startupPendingTransitionRef.current = {
+          direction: pendingDir,
+          targetServerId: initialServer,
+          enableAnim: true,
+        };
+      } else {
+        setRenderedSingleMode(initial.settings.singleServerMode);
+        setRenderedSingleServerId(initialServer);
+        if (pendingDir) {
+          launcherApi.clearPendingLayoutTransition().catch(() => {});
+        }
+      }
+
+      if (initial.pendingCelebration) {
+        setCelebrationVersion(initial.pendingCelebration.toVersion);
+        setStartupPhase('celebration');
+        triggerInitialServerRefresh();
+        celebrationTimerRef.current = window.setTimeout(() => {
+          celebrationTimerRef.current = null;
+          if (!mountedRef.current) return;
+          setStartupPhase('ready');
+        }, 1650);
+      } else {
+        await runStartupCheck(false);
+      }
     })();
 
     return () => {
-      mounted = false;
+      mountedRef.current = false;
+      clearLayoutTimers();
+      if (celebrationTimerRef.current !== null) {
+        window.clearTimeout(celebrationTimerRef.current);
+        celebrationTimerRef.current = null;
+      }
       unlisten?.();
     };
-  }, []);
+  }, [runStartupCheck, triggerInitialServerRefresh, clearLayoutTimers]);
 
+  // Play one-shot post-restart layout transition once main screen becomes ready
   useEffect(() => {
-    if (showLogs) {
-      logEndRef.current?.scrollIntoView({ behavior: 'auto' });
-    }
-  }, [logs, showLogs]);
+    if (startupPhase !== 'ready') return;
+    const pending = startupPendingTransitionRef.current;
+    if (!pending) return;
+    startupPendingTransitionRef.current = null;
+    const t = window.setTimeout(() => {
+      if (!mountedRef.current) return;
+      triggerLayoutTransition(pending.direction, pending.targetServerId, pending.enableAnim);
+    }, 120);
+    layoutTimersRef.current.push(t);
+  }, [startupPhase, triggerLayoutTransition]);
+
+  // Automatic 4-second background connectivity retry while offline
+  useEffect(() => {
+    if (startupPhase !== 'offline') return;
+    const interval = window.setInterval(() => {
+      runStartupCheck(true);
+    }, 4000);
+    return () => window.clearInterval(interval);
+  }, [startupPhase, runStartupCheck]);
 
   const hasUnsavedOptions =
     !settingsEqual(settingsDraft, settings) ||
@@ -165,17 +460,56 @@ export default function App() {
     setShowSettings(true);
   }, [settings, protectionMeta.local, selectedId]);
 
+  const finishCloseSettings = useCallback(() => {
+    setShowSettings(false);
+    const targetServer = settings.defaultServerId;
+    const enableAnim = settings.enableAnimations;
+
+    // Resolve final effective transition against what is currently rendered
+    let effectiveDir: LayoutTransitionDirection | null = pendingInSessionTransitionRef.current;
+    pendingInSessionTransitionRef.current = null;
+    if (renderedSingleMode !== settings.singleServerMode) {
+      effectiveDir = settings.singleServerMode ? 'toSingle' : 'toDual';
+    } else if (renderedSingleMode && renderedSingleServerId !== targetServer) {
+      effectiveDir = targetServer === 'ultra' ? 'switchToUltra' : 'switchToLong';
+    } else if (effectiveDir) {
+      launcherApi.clearPendingLayoutTransition().catch(() => {});
+      effectiveDir = null;
+    }
+
+    if (effectiveDir) {
+      const dirToRun = effectiveDir;
+      if (!enableAnim) {
+        triggerLayoutTransition(dirToRun, targetServer, false);
+      } else {
+        const t = window.setTimeout(() => {
+          if (!mountedRef.current) return;
+          triggerLayoutTransition(dirToRun, targetServer, true);
+        }, 310);
+        layoutTimersRef.current.push(t);
+      }
+    }
+  }, [
+    renderedSingleMode,
+    renderedSingleServerId,
+    settings.singleServerMode,
+    settings.defaultServerId,
+    settings.enableAnimations,
+    triggerLayoutTransition,
+  ]);
+
   const attemptCloseSettings = useCallback(() => {
     if (hasUnsavedOptions) {
       setShowDiscardModal(true);
     } else {
-      setShowSettings(false);
+      finishCloseSettings();
     }
-  }, [hasUnsavedOptions]);
+  }, [hasUnsavedOptions, finishCloseSettings]);
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
+        if (startupPhase !== 'ready') return;
         if (showFullUninstallModal) {
           setShowFullUninstallModal(false);
         } else if (showUninstallModal) {
@@ -190,6 +524,7 @@ export default function App() {
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [
+    startupPhase,
     showSettings,
     showDiscardModal,
     showUninstallModal,
@@ -197,34 +532,160 @@ export default function App() {
     attemptCloseSettings,
   ]);
 
-  const handleToggleLogs = async () => {
-    const next = !showLogs;
-    setShowLogs(next);
-    await launcherApi.setLogDrawerOpen(next);
+  const handleClearLogs = async () => {
+    setLogs([]);
+    await launcherApi.clearLogs();
   };
 
   const handleSaveSettings = async () => {
+    const prevSingle = settings.singleServerMode;
+    const prevDefault = settings.defaultServerId;
     await launcherApi.saveSettings(settingsDraft);
     const updatedProtection = await launcherApi.saveLocalProtection(protectionDraft);
     setSettings(settingsDraft);
     setProtectionMeta(updatedProtection);
     setProtectionDraft(updatedProtection.local);
+    if (settingsDraft.singleServerMode) {
+      setSelectedId(settingsDraft.defaultServerId);
+    }
+    if (prevSingle !== settingsDraft.singleServerMode) {
+      pendingInSessionTransitionRef.current = settingsDraft.singleServerMode
+        ? 'toSingle'
+        : 'toDual';
+    } else if (
+      settingsDraft.singleServerMode &&
+      prevDefault !== settingsDraft.defaultServerId
+    ) {
+      pendingInSessionTransitionRef.current =
+        settingsDraft.defaultServerId === 'ultra' ? 'switchToUltra' : 'switchToLong';
+    }
+    if (!settingsDraft.autoCheckLauncherUpdates) {
+      setLauncherUpdate(null);
+      setSelfUpdateProgress({
+        isApplying: false,
+        progressValue: 0,
+        downloadedBytes: 0,
+        totalBytes: 0,
+        speedMBps: 0,
+        stage: 'idle',
+        label: '',
+        errorText: null,
+      });
+    }
+  };
+
+  const handleApplyLauncherUpdate = async () => {
+    if (progress.isBusy || selfUpdateProgress.isApplying) return;
+    if (!canSelfUpdateWrite) {
+      setSelfUpdateProgress({
+        isApplying: false,
+        progressValue: 0,
+        downloadedBytes: 0,
+        totalBytes: 0,
+        speedMBps: 0,
+        stage: 'error',
+        label: '',
+        errorText:
+          'Brak praw zapisu w katalogu launchera — pobierz nową wersję ręcznie ze strony GitHub Releases.',
+      });
+      setStartupPhase('updateAvailable');
+      return;
+    }
+
+    setStartupPhase('updating');
+    setSelfUpdateProgress({
+      isApplying: true,
+      progressValue: 0.02,
+      downloadedBytes: 0,
+      totalBytes: launcherUpdate?.downloadBytes ?? 0,
+      speedMBps: 0,
+      stage: 'downloading',
+      label: 'Pobieranie zmian...',
+      errorText: null,
+    });
+    try {
+      await launcherApi.applyLauncherUpdate();
+    } catch (err) {
+      const msg =
+        typeof err === 'string'
+          ? err
+          : (err as Error)?.message || 'Nie udało się rozpocząć aktualizacji launchera.';
+      setSelfUpdateProgress({
+        isApplying: false,
+        progressValue: 0,
+        downloadedBytes: 0,
+        totalBytes: 0,
+        speedMBps: 0,
+        stage: 'error',
+        label: '',
+        errorText: msg,
+      });
+      setStartupPhase('updateAvailable');
+    }
+  };
+
+  const handleSkipLauncherUpdate = async () => {
+    if (launcherUpdate) {
+      await launcherApi.skipLauncherUpdate(launcherUpdate.version);
+    }
+    setSelfUpdateProgress({
+      isApplying: false,
+      progressValue: 0,
+      downloadedBytes: 0,
+      totalBytes: 0,
+      speedMBps: 0,
+      stage: 'idle',
+      label: '',
+      errorText: null,
+    });
+    setStartupPhase('ready');
+    triggerInitialServerRefresh();
+  };
+
+  const handleCancelLauncherUpdate = async () => {
+    await launcherApi.cancelLauncherUpdate();
+  };
+
+  const handleReopenLauncherUpdate = () => {
+    if (!launcherUpdate || anyOperationBusy) return;
     setShowSettings(false);
+    setSelfUpdateProgress((prev) => ({ ...prev, errorText: null }));
+    setStartupPhase('updateAvailable');
   };
 
   const selectedProfile =
     SERVER_PROFILES.find((p) => p.id === selectedId) ?? SERVER_PROFILES[0];
   const selectedState = states[selectedId];
+  const singleProfile =
+    SERVER_PROFILES.find((p) => p.id === renderedSingleServerId) ?? selectedProfile;
+  const singleState = states[singleProfile.id];
+  const singleRunCnt = runningCounts[singleProfile.id];
+  const singleIsInstalled = singleState.hasClientFiles || singleState.hasExecutable;
   const runCnt = runningCounts[selectedId];
   const totalRunning = runningCounts.long + runningCounts.ultra;
   const isUltra = selectedProfile.isUltra;
-  const displayIsUltra = showSettings ? settingsThemeId === 'ultra' : isUltra;
+  const displayIsUltra = showSettings
+    ? settingsThemeId === 'ultra'
+    : renderedSingleMode
+      ? singleProfile.isUltra
+      : isUltra;
   const animOn = settings.enableAnimations;
   const isAnyChecking = states.long.isChecking || states.ultra.isChecking;
   const isInstalled = selectedState.hasClientFiles || selectedState.hasExecutable;
-  const canUninstall = isInstalled && !progress.isBusy && runCnt === 0;
+  const anyOperationBusy = progress.isBusy || selfUpdateProgress.isApplying;
+  const canUninstall = isInstalled && !anyOperationBusy && runCnt === 0;
+  const singleCanUninstall = singleIsInstalled && !anyOperationBusy && singleRunCnt === 0;
+  const canRepairExe = isInstalled && !anyOperationBusy && runCnt === 0;
+  const repairTooltip = !isInstalled
+    ? `Najpierw pobierz klienta ${selectedProfile.displayName}, aby móc go naprawić`
+    : runCnt > 0
+      ? `Zamknij uruchomione okna ${selectedProfile.title}, aby naprawić ${selectedState.executableName}`
+      : `Weryfikuje SHA-256 i naprawia ${selectedState.executableName} oraz brakujące pliki gry`;
   const themeAccent = displayIsUltra ? '#7DF040' : '#F0B847';
   const refreshBg = isUltra ? '#22A83B' : '#EA7C14';
+  const canSelfUpdateWrite = isWritable && (launcherUpdate?.canWrite ?? true);
+  const isReady = startupPhase === 'ready';
+  const showBottomUpdatePill = isReady && launcherUpdate !== null;
 
   const launcherShell = (
     <div
@@ -233,7 +694,7 @@ export default function App() {
       } ${!inTauri ? 'rounded-[10px] shadow-[0_24px_70px_rgba(0,0,0,0.85)] border border-white/12' : ''}`}
       style={{
         width: 880,
-        height: showLogs ? 708 : 552,
+        height: 552,
       }}
     >
       {/* Frameless Windows Dark Titlebar (32px) */}
@@ -322,13 +783,22 @@ export default function App() {
           }}
         />
 
-        {/* Main Content + Bottom Bar Stack */}
-        <div className="relative z-10 flex flex-col w-full h-full">
+        {/* Main Content + Bottom Bar Stack (hidden on all non-ready startup screens) */}
+        <div
+          className="relative z-10 flex flex-col w-full h-full"
+          aria-hidden={!isReady}
+          style={{
+            opacity: isReady ? 1 : 0,
+            transform: isReady || !animOn ? 'scale(1)' : 'scale(0.985)',
+            pointerEvents: isReady ? 'auto' : 'none',
+            transition: animOn ? 'opacity 0.28s ease-out, transform 0.30s ease-out' : 'none',
+          }}
+        >
           {/* Upper Stage (Main View <-> Inline Settings View) */}
           <div className="relative flex-1 min-h-0">
-            {/* Main Launcher View */}
+            {/* Main Launcher View (2-Server 3-Column OR 1-Server Centered Hero + Glass Telemetry Dock) */}
             <div
-              className="spring-view absolute inset-0 flex items-center gap-[18px] px-[22px] pt-[16px] pb-[14px]"
+              className="spring-view absolute inset-0"
               style={{
                 opacity: showSettings ? 0 : 1,
                 transform: showSettings && animOn ? 'scale(0.955)' : 'scale(1)',
@@ -336,149 +806,386 @@ export default function App() {
                 pointerEvents: showSettings ? 'none' : 'auto',
               }}
             >
-              {/* Left Server Tile (XXXOTS Long) */}
-              <ServerTile
-                profile={SERVER_PROFILES[0]}
-                state={states.long}
-                runningCount={runningCounts.long}
-                isSelected={selectedId === 'long'}
-                animOn={animOn && !showSettings}
-                onSelect={() => setSelectedId('long')}
-              />
-
-              {/* Center Column */}
-              <div className="flex flex-col items-center flex-1 h-full min-w-0">
-                {/* Sliding / Blurring Central Logo */}
-                <div className="relative w-[280px] h-[162px] mt-[6px] overflow-visible flex items-center justify-center pointer-events-none">
-                  <div className="relative w-[292px] h-[190px] overflow-hidden flex items-center justify-center pointer-events-none">
-                    <img
-                      src="/assets/logo_long.png"
-                      alt="XXXOTS"
-                      draggable={false}
-                      className="spring-logo absolute h-[162px] w-auto object-contain pointer-events-none"
-                      style={{
-                        opacity: isUltra ? 0 : 1,
-                        filter:
-                          isUltra && animOn
-                            ? 'blur(9px) drop-shadow(0 4px 8px rgba(0,0,0,0.65))'
-                            : 'drop-shadow(0 4px 8px rgba(0,0,0,0.65))',
-                        transform:
-                          isUltra && animOn
-                            ? 'translateX(-155px) scale(0.78)'
-                            : 'translateX(0px) scale(1)',
-                      }}
-                    />
-                    <img
-                      src="/assets/icon_ultra.png"
-                      alt="XXXOTS ULTRA"
-                      draggable={false}
-                      className="spring-logo absolute h-[162px] w-auto object-contain pointer-events-none"
-                      style={{
-                        opacity: isUltra ? 1 : 0,
-                        filter:
-                          !isUltra && animOn
-                            ? 'blur(9px) drop-shadow(0 4px 8px rgba(0,0,0,0.65))'
-                            : 'drop-shadow(0 4px 8px rgba(0,0,0,0.65))',
-                        transform: isUltra
-                          ? 'translateX(0px) scale(1.14)'
-                          : animOn
-                            ? 'translateX(155px) scale(0.89)'
-                            : 'translateX(0px) scale(1.14)',
-                      }}
+              {renderedSingleMode ? (
+                <SingleServerView
+                  profile={singleProfile}
+                  state={singleState}
+                  running={getRunningBreakdown(runningCounts, singleProfile.id)}
+                  isBusy={progress.isBusy && progress.serverId === singleProfile.id}
+                  isRecentlyCompleted={recentlyCompletedId === singleProfile.id}
+                  progressValue={progress.progressValue}
+                  downloadedBytes={progress.downloadedBytes}
+                  totalBytes={progress.totalBytes}
+                  speedMBps={progress.speedMBps}
+                  statusText={progress.label}
+                  anyOperationBusy={anyOperationBusy}
+                  isAnyChecking={isAnyChecking}
+                  isInstalled={singleIsInstalled}
+                  canUninstall={singleCanUninstall}
+                  animOn={animOn && !showSettings}
+                  enterAnimClass={
+                    layoutTransition?.direction === 'toSingle' &&
+                    layoutTransition.phase === 'entering'
+                      ? 'anim-hero-enter'
+                      : layoutTransition?.direction === 'toDual' &&
+                          layoutTransition.phase === 'dissolving'
+                        ? 'anim-hero-exit'
+                        : layoutTransition?.direction === 'switchToUltra' &&
+                            layoutTransition.phase === 'dissolving'
+                          ? 'anim-sw-out-left-hero'
+                          : layoutTransition?.direction === 'switchToUltra' &&
+                              layoutTransition.phase === 'entering'
+                            ? 'anim-sw-in-right-hero'
+                            : layoutTransition?.direction === 'switchToLong' &&
+                                layoutTransition.phase === 'dissolving'
+                              ? 'anim-sw-out-right-hero'
+                              : layoutTransition?.direction === 'switchToLong' &&
+                                  layoutTransition.phase === 'entering'
+                                ? 'anim-sw-in-left-hero'
+                                : ''
+                  }
+                  centerAnimClass={
+                    layoutTransition?.direction === 'toSingle' &&
+                    layoutTransition.phase === 'entering'
+                      ? 'anim-main-cta-enter'
+                      : layoutTransition?.direction === 'toDual' &&
+                          layoutTransition.phase === 'dissolving'
+                        ? 'anim-main-cta-exit'
+                        : layoutTransition?.direction === 'switchToUltra' &&
+                            layoutTransition.phase === 'dissolving'
+                          ? 'anim-sw-out-left-cta'
+                          : layoutTransition?.direction === 'switchToUltra' &&
+                              layoutTransition.phase === 'entering'
+                            ? 'anim-sw-in-right-cta'
+                            : layoutTransition?.direction === 'switchToLong' &&
+                                layoutTransition.phase === 'dissolving'
+                              ? 'anim-sw-out-right-cta'
+                              : layoutTransition?.direction === 'switchToLong' &&
+                                  layoutTransition.phase === 'entering'
+                                ? 'anim-sw-in-left-cta'
+                                : ''
+                  }
+                  utilsAnimClass={
+                    layoutTransition?.direction === 'toSingle' &&
+                    layoutTransition.phase === 'entering'
+                      ? 'anim-utils-enter'
+                      : layoutTransition?.direction === 'toDual' &&
+                          layoutTransition.phase === 'dissolving'
+                        ? 'anim-utils-exit'
+                        : layoutTransition?.direction === 'switchToUltra' &&
+                            layoutTransition.phase === 'dissolving'
+                          ? 'anim-sw-out-left-utils'
+                          : layoutTransition?.direction === 'switchToUltra' &&
+                              layoutTransition.phase === 'entering'
+                            ? 'anim-sw-in-right-utils'
+                            : layoutTransition?.direction === 'switchToLong' &&
+                                layoutTransition.phase === 'dissolving'
+                              ? 'anim-sw-out-right-utils'
+                              : layoutTransition?.direction === 'switchToLong' &&
+                                  layoutTransition.phase === 'entering'
+                                ? 'anim-sw-in-left-utils'
+                                : ''
+                  }
+                  dockAnimClass={
+                    layoutTransition?.direction === 'toSingle' &&
+                    layoutTransition.phase === 'entering'
+                      ? 'anim-dock-emerge'
+                      : layoutTransition?.direction === 'toDual' &&
+                          layoutTransition.phase === 'dissolving'
+                        ? 'anim-dock-collapse'
+                        : layoutTransition?.direction === 'switchToUltra' &&
+                            layoutTransition.phase === 'dissolving'
+                          ? 'anim-sw-out-left-dock'
+                          : layoutTransition?.direction === 'switchToUltra' &&
+                              layoutTransition.phase === 'entering'
+                            ? 'anim-sw-in-right-dock'
+                            : layoutTransition?.direction === 'switchToLong' &&
+                                layoutTransition.phase === 'dissolving'
+                              ? 'anim-sw-out-right-dock'
+                              : layoutTransition?.direction === 'switchToLong' &&
+                                  layoutTransition.phase === 'entering'
+                                ? 'anim-sw-in-left-dock'
+                                : ''
+                  }
+                  onCancelUpdate={() => launcherApi.cancelUpdate()}
+                  onTapMain={() => {
+                    if (singleState.needsUpdate) {
+                      launcherApi.startUpdate(singleProfile.id);
+                    } else {
+                      launcherApi.launchClient(singleProfile.id, false);
+                    }
+                  }}
+                  onRightTapMain={() => {
+                    if (
+                      !singleState.needsUpdate &&
+                      !progress.isBusy &&
+                      !singleState.isChecking
+                    ) {
+                      launcherApi.launchClient(singleProfile.id, true);
+                    }
+                  }}
+                  onRefresh={() => {
+                    launcherApi.refreshAll();
+                    if (settings.autoCheckLauncherUpdates) {
+                      runLauncherUpdateCheck(true);
+                    }
+                  }}
+                  onOpenFolder={() => launcherApi.openServerFolder(singleProfile.id)}
+                  onRequestUninstall={() => setShowUninstallModal(true)}
+                />
+              ) : (
+                <div className="flex items-center gap-[18px] w-full h-full px-[22px] pt-[16px] pb-[14px]">
+                  {/* Left Server Tile (XXXOTS Long) */}
+                  <div
+                    className={`h-full shrink-0 ${
+                      layoutTransition?.direction === 'toSingle' &&
+                      layoutTransition.phase === 'dissolving'
+                        ? 'anim-dual-exit-left pointer-events-none'
+                        : layoutTransition?.direction === 'toDual' &&
+                            layoutTransition.phase === 'entering'
+                          ? 'anim-dual-enter-left'
+                          : ''
+                    }`}
+                  >
+                    <ServerTile
+                      profile={SERVER_PROFILES[0]}
+                      state={states.long}
+                      running={getRunningBreakdown(runningCounts, 'long')}
+                      isSelected={selectedId === 'long'}
+                      animOn={animOn && !showSettings}
+                      onSelect={() => setSelectedId('long')}
                     />
                   </div>
-                </div>
 
-                {/* Main Action Plate */}
-                <div className="mt-[8px]">
-                  <MainActionButton
-                    profile={selectedProfile}
-                    state={selectedState}
-                    isBusy={progress.isBusy && progress.serverId === selectedProfile.id}
-                    isRecentlyCompleted={recentlyCompletedId === selectedProfile.id}
-                    progressValue={progress.progressValue}
-                    downloadedBytes={progress.downloadedBytes}
-                    totalBytes={progress.totalBytes}
-                    speedMBps={progress.speedMBps}
-                    statusText={progress.label}
-                    runningCount={runCnt}
-                    animOn={animOn && !showSettings}
-                    onCancel={() => launcherApi.cancelUpdate()}
-                    onTap={() => {
-                      if (selectedState.needsUpdate) {
-                        launcherApi.startUpdate(selectedProfile.id);
-                      } else {
-                        launcherApi.launchClient(selectedProfile.id);
-                      }
-                    }}
-                  />
-                </div>
-
-                <div className="flex-1 min-h-[8px]" />
-
-                {/* Center Bottom Utility Controls: Odśwież + Folder / Odinstaluj */}
-                <div className="flex flex-col items-center gap-[7px] pb-[10px]">
-                  <button
-                    type="button"
-                    disabled={progress.isBusy || isAnyChecking}
-                    onClick={() => launcherApi.refreshAll()}
-                    className="spring-btn flex items-center justify-center gap-[5px] min-w-[108px] h-[28px] px-[12px] rounded-[6px] text-white text-[12px] font-semibold cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed whitespace-nowrap"
-                    style={{
-                      backgroundColor: refreshBg,
-                      boxShadow: `0 1px 6px ${refreshBg}66`,
-                    }}
+                  {/* Center Column (each element animates independently with staggered slide+scale+opacity) */}
+                  <div
+                    className={`flex flex-col items-center flex-1 h-full min-w-0 ${
+                      layoutTransition?.direction === 'toSingle' &&
+                      layoutTransition.phase === 'dissolving'
+                        ? 'pointer-events-none'
+                        : ''
+                    }`}
                   >
-                    <RefreshCw
-                      className={`w-[12px] h-[12px] ${
-                        isAnyChecking && animOn ? 'anim-spin-fast' : ''
+                    {/* Sliding / Blurring Central Logo */}
+                    <div
+                      className={`relative w-[280px] h-[162px] mt-[6px] overflow-visible flex items-center justify-center pointer-events-none ${
+                        layoutTransition?.direction === 'toSingle' &&
+                        layoutTransition.phase === 'dissolving'
+                          ? 'anim-dual-logo-exit'
+                          : layoutTransition?.direction === 'toDual' &&
+                              layoutTransition.phase === 'entering'
+                            ? 'anim-dual-logo-enter'
+                            : ''
                       }`}
-                    />
-                    <span>Odśwież</span>
-                  </button>
-
-                  <div className="flex items-center gap-[6px]">
-                    <button
-                      type="button"
-                      onClick={() => launcherApi.openServerFolder(selectedProfile.id)}
-                      className="spring-btn flex items-center justify-center gap-[5px] h-[24px] px-[10px] rounded-[5px] bg-white/[0.11] hover:bg-white/[0.18] border border-white/15 text-[11.5px] font-medium text-white cursor-pointer whitespace-nowrap"
-                      style={{ minWidth: isInstalled ? 76 : 108 }}
                     >
-                      <FolderOpen className="w-[11.5px] h-[11.5px]" />
-                      <span>Folder</span>
-                    </button>
+                      <div className="relative w-[292px] h-[190px] overflow-hidden flex items-center justify-center pointer-events-none">
+                        <img
+                          src="/assets/logo_long.png"
+                          alt="XXXOTS"
+                          draggable={false}
+                          className="spring-logo absolute h-[162px] w-auto object-contain pointer-events-none"
+                          style={{
+                            opacity: isUltra ? 0 : 1,
+                            filter:
+                              isUltra && animOn
+                                ? 'blur(9px) drop-shadow(0 4px 8px rgba(0,0,0,0.65))'
+                                : 'drop-shadow(0 4px 8px rgba(0,0,0,0.65))',
+                            transform:
+                              isUltra && animOn
+                                ? 'translateX(-155px) scale(0.78)'
+                                : 'translateX(0px) scale(1)',
+                          }}
+                        />
+                        <img
+                          src="/assets/icon_ultra.png"
+                          alt="XXXOTS ULTRA"
+                          draggable={false}
+                          className="spring-logo absolute h-[162px] w-auto object-contain pointer-events-none"
+                          style={{
+                            opacity: isUltra ? 1 : 0,
+                            filter:
+                              !isUltra && animOn
+                                ? 'blur(9px) drop-shadow(0 4px 8px rgba(0,0,0,0.65))'
+                                : 'drop-shadow(0 4px 8px rgba(0,0,0,0.65))',
+                            transform: isUltra
+                              ? 'translateX(0px) scale(1.14)'
+                              : animOn
+                                ? 'translateX(155px) scale(0.89)'
+                                : 'translateX(0px) scale(1.14)',
+                          }}
+                        />
+                      </div>
+                    </div>
 
-                    {isInstalled && (
+                    {/* Main Action Plate */}
+                    <div
+                      className={`mt-[8px] ${
+                        layoutTransition?.direction === 'toSingle' &&
+                        layoutTransition.phase === 'dissolving'
+                          ? 'anim-main-cta-exit'
+                          : layoutTransition?.direction === 'toDual' &&
+                              layoutTransition.phase === 'entering'
+                            ? 'anim-main-cta-enter'
+                            : ''
+                      }`}
+                    >
+                      <MainActionButton
+                        profile={selectedProfile}
+                        state={selectedState}
+                        isBusy={progress.isBusy && progress.serverId === selectedProfile.id}
+                        isRecentlyCompleted={recentlyCompletedId === selectedProfile.id}
+                        progressValue={progress.progressValue}
+                        downloadedBytes={progress.downloadedBytes}
+                        totalBytes={progress.totalBytes}
+                        speedMBps={progress.speedMBps}
+                        statusText={progress.label}
+                        runningCount={runCnt}
+                        animOn={animOn && !showSettings}
+                        onCancel={() => launcherApi.cancelUpdate()}
+                        onTap={() => {
+                          if (selectedState.needsUpdate) {
+                            launcherApi.startUpdate(selectedProfile.id);
+                          } else {
+                            launcherApi.launchClient(selectedProfile.id, false);
+                          }
+                        }}
+                        onRightTap={() => {
+                          if (
+                            !selectedState.needsUpdate &&
+                            !progress.isBusy &&
+                            !selectedState.isChecking
+                          ) {
+                            launcherApi.launchClient(selectedProfile.id, true);
+                          }
+                        }}
+                      />
+                    </div>
+
+                    <div className="flex-1 min-h-[8px]" />
+
+                    {/* Center Bottom Utility Controls: Odśwież + Folder / Odinstaluj */}
+                    <div
+                      className={`flex flex-col items-center gap-[7px] pb-[10px] ${
+                        layoutTransition?.direction === 'toSingle' &&
+                        layoutTransition.phase === 'dissolving'
+                          ? 'anim-utils-exit'
+                          : layoutTransition?.direction === 'toDual' &&
+                              layoutTransition.phase === 'entering'
+                            ? 'anim-utils-enter'
+                            : ''
+                      }`}
+                    >
                       <button
                         type="button"
-                        disabled={!canUninstall}
-                        onClick={() => setShowUninstallModal(true)}
-                        title={
-                          runCnt > 0
-                            ? `Zamknij uruchomione okna ${selectedProfile.title}, aby odinstalować klienta`
-                            : `Odinstaluj ${selectedProfile.title} (usuwa folder ${selectedState.folderName})`
-                        }
-                        className="spring-btn flex items-center justify-center gap-[5px] min-w-[88px] h-[24px] px-[10px] rounded-[5px] bg-white/[0.11] hover:bg-red-500/20 border border-white/15 text-[11.5px] font-medium cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed whitespace-nowrap"
+                        disabled={anyOperationBusy || isAnyChecking}
+                        onClick={() => {
+                          launcherApi.refreshAll();
+                          if (settings.autoCheckLauncherUpdates) {
+                            runLauncherUpdateCheck(true);
+                          }
+                        }}
+                        className="spring-btn flex items-center justify-center gap-[5px] min-w-[108px] h-[28px] px-[12px] rounded-[6px] text-white text-[12px] font-semibold cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed whitespace-nowrap"
                         style={{
-                          color: canUninstall ? '#FF7A7A' : 'rgba(255,255,255,0.45)',
+                          backgroundColor: refreshBg,
+                          boxShadow: `0 1px 6px ${refreshBg}66`,
                         }}
                       >
-                        <Trash2 className="w-[11.5px] h-[11.5px]" />
-                        <span>Odinstaluj</span>
+                        <RefreshCw
+                          className={`w-[12px] h-[12px] ${
+                            isAnyChecking && animOn ? 'anim-spin-fast' : ''
+                          }`}
+                        />
+                        <span>Odśwież</span>
                       </button>
-                    )}
+
+                      <div className="flex items-center gap-[6px]">
+                        <button
+                          type="button"
+                          onClick={() => launcherApi.openServerFolder(selectedProfile.id)}
+                          className="spring-btn flex items-center justify-center gap-[5px] h-[24px] px-[10px] rounded-[5px] bg-white/[0.11] hover:bg-white/[0.18] border border-white/15 text-[11.5px] font-medium text-white cursor-pointer whitespace-nowrap"
+                          style={{ minWidth: isInstalled ? 76 : 108 }}
+                        >
+                          <FolderOpen className="w-[11.5px] h-[11.5px]" />
+                          <span>Folder</span>
+                        </button>
+
+                        {isInstalled && (
+                          <button
+                            type="button"
+                            disabled={!canUninstall}
+                            onClick={() => setShowUninstallModal(true)}
+                            title={
+                              runCnt > 0
+                                ? `Zamknij uruchomione okna ${selectedProfile.title}, aby odinstalować klienta`
+                                : `Odinstaluj ${selectedProfile.title} (usuwa folder ${selectedState.folderName})`
+                            }
+                            className="spring-btn flex items-center justify-center gap-[5px] min-w-[88px] h-[24px] px-[10px] rounded-[5px] bg-white/[0.11] hover:bg-red-500/20 border border-white/15 text-[11.5px] font-medium cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed whitespace-nowrap"
+                            style={{
+                              color: canUninstall ? '#FF7A7A' : 'rgba(255,255,255,0.45)',
+                            }}
+                          >
+                            <Trash2 className="w-[11.5px] h-[11.5px]" />
+                            <span>Odinstaluj</span>
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                  </div>
+
+                  {/* Right Server Tile (XXXOTS ULTRA) */}
+                  <div
+                    className={`h-full shrink-0 ${
+                      layoutTransition?.direction === 'toSingle' &&
+                      layoutTransition.phase === 'dissolving'
+                        ? 'anim-dual-exit-right pointer-events-none'
+                        : layoutTransition?.direction === 'toDual' &&
+                            layoutTransition.phase === 'entering'
+                          ? 'anim-dual-enter-right'
+                          : ''
+                    }`}
+                  >
+                    <ServerTile
+                      profile={SERVER_PROFILES[1]}
+                      state={states.ultra}
+                      running={getRunningBreakdown(runningCounts, 'ultra')}
+                      isSelected={selectedId === 'ultra'}
+                      animOn={animOn && !showSettings}
+                      onSelect={() => setSelectedId('ultra')}
+                    />
                   </div>
                 </div>
-              </div>
+              )}
 
-              {/* Right Server Tile (XXXOTS ULTRA) */}
-              <ServerTile
-                profile={SERVER_PROFILES[1]}
-                state={states.ultra}
-                runningCount={runningCounts.ultra}
-                isSelected={selectedId === 'ultra'}
-                animOn={animOn && !showSettings}
-                onSelect={() => setSelectedId('ultra')}
-              />
+              {/* Particle dissolve (2 -> 1) and reverse gather (1 -> 2) FX overlay */}
+              {animOn &&
+                ((layoutTransition?.direction === 'toSingle' &&
+                  (layoutTransition.phase === 'dissolving' ||
+                    layoutTransition.phase === 'entering')) ||
+                  (layoutTransition?.direction === 'toDual' &&
+                    layoutTransition.phase === 'entering')) && (
+                  <LayoutTransitionFX
+                    key={`${layoutTransition.direction}-${layoutTransition.hiddenServerId}`}
+                    hiddenServerId={layoutTransition.hiddenServerId}
+                    mode={layoutTransition.direction === 'toSingle' ? 'dissolve' : 'gather'}
+                    active
+                  />
+                )}
+
+              {/* Directional 1 Long <-> 1 Ultra switch FX overlay */}
+              {animOn &&
+                (layoutTransition?.direction === 'switchToUltra' ||
+                  layoutTransition?.direction === 'switchToLong') && (
+                  <SingleSwitchFX
+                    key={layoutTransition.direction}
+                    fromServerId={
+                      layoutTransition.direction === 'switchToUltra' ? 'long' : 'ultra'
+                    }
+                    toServerId={
+                      layoutTransition.direction === 'switchToUltra' ? 'ultra' : 'long'
+                    }
+                    active
+                  />
+                )}
             </div>
 
             {/* Inline Animated Settings Screen */}
@@ -503,6 +1210,7 @@ export default function App() {
                 protectionDraft={protectionDraft}
                 savedProtection={protectionMeta.local}
                 protectionMeta={protectionMeta}
+                logs={logs}
                 anyClientRunning={totalRunning > 0 || progress.isBusy}
                 animOn={animOn}
                 onChangeDraft={(next) => {
@@ -514,21 +1222,58 @@ export default function App() {
                 onSelectServerTheme={setSettingsThemeId}
                 onChangeProtection={setProtectionDraft}
                 onSave={handleSaveSettings}
+                onClearLogs={handleClearLogs}
                 onOpenProtectionFile={() => launcherApi.openProtectionFile()}
+                onBrowseProtectionPath={(pickFolder) =>
+                  launcherApi.pickProtectionPath(settingsThemeId, pickFolder)
+                }
                 onRequestFullUninstall={() => setShowFullUninstallModal(true)}
+                repairServerTitle={selectedProfile.displayName}
+                canRepairExe={canRepairExe}
+                repairTooltip={repairTooltip}
+                onRepairExe={() => {
+                  setShowSettings(false);
+                  launcherApi.repairExecutable(selectedProfile.id);
+                }}
               />
             </div>
           </div>
 
-          {/* Bottom Bar (Windows-clean: NO Chroń .app, NO Sync C++) */}
+          {/* Bottom Bar (Windows-clean: pulsing Aktualizacja pill on left, only Ustawienia / Wróć on right) */}
           <div className="relative flex items-center justify-between px-[22px] py-[10px] bg-black/62 shrink-0">
-            <div className="flex flex-col leading-tight">
-              <span className="text-[10.5px] font-semibold text-white/76">
-                Windows Native Launcher • v3.0
-              </span>
-              <span className="text-[9.5px] font-medium text-white/45">
-                made by @barbeldesign
-              </span>
+            <div className="flex items-center gap-[9px] min-w-0">
+              <div className="flex flex-col leading-tight">
+                <span className="text-[10.5px] font-semibold text-white/76 whitespace-nowrap">
+                  Windows Native Launcher • v{launcherVersion}
+                </span>
+                <span className="text-[9.5px] font-medium text-white/45 whitespace-nowrap">
+                  made by @barbeldesign
+                </span>
+              </div>
+
+              {showBottomUpdatePill && launcherUpdate && (
+                <button
+                  type="button"
+                  disabled={anyOperationBusy}
+                  onClick={handleReopenLauncherUpdate}
+                  title={`Dostępna nowa wersja launchera v${launcherUpdate.version} — kliknij, aby zaktualizować`}
+                  className={`spring-btn flex items-center gap-[4px] h-[22px] px-[8px] rounded-full text-[10px] font-extrabold cursor-pointer disabled:opacity-45 disabled:pointer-events-none whitespace-nowrap ${
+                    animOn ? 'anim-update-pill-pulse' : ''
+                  }`}
+                  style={
+                    {
+                      backgroundColor: `${themeAccent}26`,
+                      border: `1px solid ${themeAccent}cc`,
+                      color: themeAccent,
+                      '--pill-glow-soft': `${themeAccent}38`,
+                      '--pill-glow-strong': `${themeAccent}88`,
+                    } as React.CSSProperties
+                  }
+                >
+                  <ArrowDownCircle className="w-[10.5px] h-[10.5px] stroke-[2.4] shrink-0" />
+                  <span>Aktualizacja</span>
+                </button>
+              )}
             </div>
 
             {/* Center clickable company logo */}
@@ -546,7 +1291,7 @@ export default function App() {
               />
             </button>
 
-            {/* Right controls: Ustawienia / Wróć + Napraw .exe + Log */}
+            {/* Right controls: Ustawienia / Wróć (Napraw .exe moved to Ustawienia -> Zaawansowane) */}
             <div className="flex items-center gap-[6px]">
               <button
                 type="button"
@@ -571,37 +1316,29 @@ export default function App() {
                 )}
                 <span>{showSettings ? 'Wróć' : 'Ustawienia'}</span>
               </button>
-
-              <button
-                type="button"
-                disabled={progress.isBusy || runCnt > 0}
-                onClick={() => launcherApi.repairExecutable(selectedProfile.id)}
-                title={
-                  runCnt > 0
-                    ? `Zamknij uruchomione okna ${selectedProfile.title}, aby naprawić ${selectedState.executableName}`
-                    : `Weryfikuje SHA-256 i naprawia ${selectedState.executableName} oraz brakujące pliki gry`
-                }
-                className="spring-btn flex items-center gap-[5px] h-[25px] px-[10px] rounded-[5px] bg-white/[0.11] hover:bg-cyan-400/20 border border-white/14 hover:border-cyan-400/50 text-[11px] font-medium text-white disabled:opacity-45 disabled:pointer-events-none cursor-pointer whitespace-nowrap"
-              >
-                <Wrench className="w-[11px] h-[11px]" />
-                <span>Napraw .exe</span>
-              </button>
-
-              <button
-                type="button"
-                onClick={handleToggleLogs}
-                className="spring-btn flex items-center gap-[4px] h-[25px] px-[10px] rounded-[5px] bg-white/[0.11] hover:bg-white/[0.17] border border-white/14 text-[11px] font-medium text-white cursor-pointer whitespace-nowrap"
-              >
-                <span>Log</span>
-                {showLogs ? (
-                  <ChevronUp className="w-[11px] h-[11px]" />
-                ) : (
-                  <ChevronDown className="w-[11px] h-[11px]" />
-                )}
-              </button>
             </div>
           </div>
         </div>
+
+        {/* Full-screen Startup & Self-Updater Overlay (covers entire 880x520 canvas) */}
+        {!isReady && (
+          <SelfUpdateOverlay
+            phase={startupPhase}
+            isUltraTheme={settings.defaultServerId === 'ultra'}
+            launcherVersion={launcherVersion}
+            celebrationVersion={celebrationVersion}
+            updateInfo={launcherUpdate}
+            progress={selfUpdateProgress}
+            canWrite={canSelfUpdateWrite}
+            isRetryingOffline={isRetryingOffline}
+            animOn={animOn}
+            onRetryOffline={() => runStartupCheck(true)}
+            onStartUpdate={handleApplyLauncherUpdate}
+            onCancelUpdate={handleCancelLauncherUpdate}
+            onSkipUpdate={handleSkipLauncherUpdate}
+            onOpenManualRelease={() => launcherApi.openExternalUrl(LAUNCHER_RELEASES_URL)}
+          />
+        )}
 
         {/* Modals inside the 880x520 launcher frame */}
         <ConfirmModal
@@ -627,7 +1364,7 @@ export default function App() {
           onCancel={() => setShowDiscardModal(false)}
           onConfirm={() => {
             setShowDiscardModal(false);
-            setShowSettings(false);
+            finishCloseSettings();
           }}
         />
 
@@ -650,33 +1387,6 @@ export default function App() {
           }}
         />
       </div>
-
-      {/* Collapsible 156px Log Drawer matching main.swift */}
-      {showLogs && (
-        <div className="flex flex-col w-[880px] h-[156px] bg-[#0D0D0F] border-t border-white/14 shrink-0">
-          <div className="flex items-center justify-between px-[18px] pt-[8px] pb-[4px] shrink-0">
-            <div className="flex items-center gap-[5px] text-white/65">
-              <Terminal className="w-[11px] h-[11px]" />
-              <span className="text-[10.5px] font-semibold">Log launchera</span>
-            </div>
-            <span className="font-mono-tabular text-[10px] text-white/40">
-              {logs.length} wpisów
-            </span>
-          </div>
-
-          <div className="flex-1 overflow-y-auto px-[18px] py-[6px] flex flex-col gap-[2px]">
-            {logs.map((line) => (
-              <div
-                key={line.id}
-                className="selectable-text font-mono-tabular text-[10.5px] text-white/90 leading-snug break-all"
-              >
-                {line.text}
-              </div>
-            ))}
-            <div ref={logEndRef} />
-          </div>
-        </div>
-      )}
     </div>
   );
 
