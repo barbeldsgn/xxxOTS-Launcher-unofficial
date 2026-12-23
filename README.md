@@ -15,6 +15,9 @@ macOS (Apple Silicon · SwiftUI/AppKit) &nbsp;·&nbsp; Windows (Tauri v2 · Rust
 [![Windows Release](https://img.shields.io/badge/Windows%20Release-Pobierz-f59e0b?style=for-the-badge&labelColor=1f2937)](https://github.com/barbeldsgn/xxxOTS-Launcher-unofficial/releases/latest)
 [![Windows Changelog](https://img.shields.io/badge/Windows%20Changelog-v1.1.0-10b981?style=for-the-badge&labelColor=1f2937)](CHANGELOGv110.md)
 
+---
+[![Client](https://img.shields.io/badge/Client-xxxOTS--Client--unofficial-0284c7?style=for-the-badge&labelColor=0f172a&logo=github&logoColor=white)](https://github.com/barbeldsgn/xxxOTS-Client-unofficial)
+
 <br>
 
 [📥 Pobierz najnowszą wersję](https://github.com/barbeldsgn/xxxOTS-Launcher-unofficial/releases/latest) &nbsp;·&nbsp; [📋 Pełny Changelog](CHANGELOGv110.md) &nbsp;·&nbsp; [🍎 Architektura macOS](MACOS-Launcher/ARCHITEKTURA_macos.md) &nbsp;·&nbsp; [🪟 Architektura Windows](WINDOWS-Launcher/ARCHITEKTURA_windows.md)
