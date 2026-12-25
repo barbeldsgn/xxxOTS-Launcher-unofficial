@@ -41,18 +41,25 @@ jobs:
     env:
       HOMEBREW_NO_AUTO_UPDATE: '1'
       HOMEBREW_NO_INSTALL_CLEANUP: '1'
-      WORK_DIR: ${{ runner.temp }}/xxxots-work
-      OUT_DIR: ${{ runner.temp }}/xxxots-dist
-      VCPKG_BINCACHE_DIR: ${{ runner.temp }}/vcpkg-bincache
-      CCACHE_DIR: ${{ runner.temp }}/ccache
       CCACHE_MAXSIZE: 2G
       CCACHE_COMPRESS: '1'
       CCACHE_COMPRESSLEVEL: '6'
-      CCACHE_BASEDIR: ${{ runner.temp }}/xxxots-work
       CCACHE_NOHASHDIR: 'true'
       CCACHE_SLOPPINESS: pch_defines,time_macros,include_file_ctime,include_file_mtime
 
     steps:
+      - name: Initialize runner temp paths
+        shell: bash
+        run: |
+          set -euo pipefail
+          {
+            echo "WORK_DIR=${RUNNER_TEMP}/xxxots-work"
+            echo "OUT_DIR=${RUNNER_TEMP}/xxxots-dist"
+            echo "VCPKG_BINCACHE_DIR=${RUNNER_TEMP}/vcpkg-bincache"
+            echo "CCACHE_DIR=${RUNNER_TEMP}/ccache"
+            echo "CCACHE_BASEDIR=${RUNNER_TEMP}/xxxots-work"
+          } >> "$GITHUB_ENV"
+
       - name: Checkout repository
         uses: actions/checkout@v5
 
