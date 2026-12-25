@@ -735,7 +735,9 @@ struct ContentView: View {
                             .zIndex(10)
                         }
                     }
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .frame(maxWidth: .infinity, minHeight: 0, maxHeight: .infinity)
+                    .clipped()
+                    .layoutPriority(1)
                     .animation(animOn ? .spring(response: 0.34, dampingFraction: 0.84) : nil, value: model.showAppOptions)
 
                     // Dolny pasek widoczny wylacznie w fazie .ready
@@ -840,7 +842,8 @@ struct ContentView: View {
                         }
                     }
                     .padding(.horizontal, 22)
-                    .padding(.vertical, 10)
+                    .frame(height: 46)
+                    .frame(maxWidth: .infinity)
                     .background(Color.black.opacity(0.62))
                 }
                 .opacity(isReady ? 1.0 : 0.0)

@@ -22,10 +22,11 @@ jobs:
     outputs:
       build_macos: ${{ steps.ver.outputs.build_macos }}
       macos_version: ${{ steps.ver.outputs.macos_version }}
-      macos_tag: ${{ steps.ver.outputs.macos_tag }}
       build_windows: ${{ steps.ver.outputs.build_windows }}
       win_version: ${{ steps.ver.outputs.win_version }}
-      win_tag: ${{ steps.ver.outputs.win_tag }}
+      release_version: ${{ steps.ver.outputs.release_version }}
+      release_tag: ${{ steps.ver.outputs.release_tag }}
+      release_name: ${{ steps.ver.outputs.release_name }}
 
     steps:
       - name: Checkout repository
@@ -338,11 +339,12 @@ jobs:
           if-no-files-found: error
 
   publish-releases:
-    name: Generate Delta, Carry-Over Manifest, Publish & Update Docs
+    name: Generate Delta, Merge Assets & Publish Unified Release
     needs: [resolve-versions, build-windows, build-macos]
     if: >-
       always() &&
       needs.resolve-versions.result == 'success' &&
+      needs.resolve-versions.outputs.release_tag != '' &&
       (needs.resolve-versions.outputs.build_windows == 'true' || needs.resolve-versions.outputs.build_macos == 'true') &&
       needs.build-windows.result != 'failure' &&
       needs.build-windows.result != 'cancelled' &&
@@ -357,19 +359,22 @@ jobs:
           ref: main
           fetch-depth: 0
 
+      - name: Prepare combined release directory
+        run: rm -rf release-combined && mkdir -p release-combined
+
       - name: Download macOS artifact
         if: needs.resolve-versions.outputs.build_macos == 'true'
         uses: actions/download-artifact@v7
         with:
           name: XXXOTS-Launcher-macOS
-          path: release-macos
+          path: release-combined
 
       - name: Download Windows artifact
         if: needs.resolve-versions.outputs.build_windows == 'true'
         uses: actions/download-artifact@v7
         with:
           name: XXXOTS-Launcher-Windows
-          path: release-windows
+          path: release-combined
 
       - name: Ensure zstd is installed (for Windows delta patch)
         if: needs.resolve-versions.outputs.build_windows == 'true'
@@ -380,16 +385,16 @@ jobs:
           fi
           zstd --version
 
-      - name: Generate Windows delta patch & carry-over launcher-manifest.json
+      - name: Generate Windows delta patch, carry over unchanged platform assets & build launcher-manifest.json
         shell: bash
         env:
           REPO_SLUG: ${{ github.repository }}
           BUILD_MACOS: ${{ needs.resolve-versions.outputs.build_macos }}
           MACOS_VERSION: ${{ needs.resolve-versions.outputs.macos_version }}
-          MACOS_TAG: ${{ needs.resolve-versions.outputs.macos_tag }}
           BUILD_WINDOWS: ${{ needs.resolve-versions.outputs.build_windows }}
           WIN_VERSION: ${{ needs.resolve-versions.outputs.win_version }}
-          WIN_TAG: ${{ needs.resolve-versions.outputs.win_tag }}
+          RELEASE_TAG: ${{ needs.resolve-versions.outputs.release_tag }}
+          RELEASE_VERSION: ${{ needs.resolve-versions.outputs.release_version }}
         run: |
           set -euo pipefail
 
@@ -402,8 +407,8 @@ jobs:
           PATCH_SIZE="0"
 
           if [[ "${BUILD_WINDOWS}" == "true" ]]; then
-            NEW_EXE="release-windows/XXXOTS-Launcher-PORTABLE.exe"
-            PATCH_FILE="release-windows/XXXOTS-Launcher-PORTABLE.exe.zstpatch"
+            NEW_EXE="release-combined/XXXOTS-Launcher-PORTABLE.exe"
+            PATCH_FILE="release-combined/XXXOTS-Launcher-PORTABLE.exe.zstpatch"
             PREV_EXE="/tmp/prev-XXXOTS-Launcher-PORTABLE.exe"
             rm -f "${PREV_EXE}" "${PATCH_FILE}"
 
@@ -440,7 +445,74 @@ jobs:
             fi
           fi
 
-          export PREV_EXE_SHA PATCH_SHA PATCH_SIZE
+          # Carry over unchanged platform assets so the unified GitHub Release always contains both macOS & Windows downloads
+          CARRIED_MAC_TO_RELEASE="false"
+          CARRIED_WIN_TO_RELEASE="false"
+          CARRIED_WIN_PATCH="false"
+
+          if [[ "${BUILD_MACOS}" != "true" && -s "${PREV_MANIFEST}" ]]; then
+            PREV_MAC_ZIP_URL=$(python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); print((d.get("macos") or {}).get("zipUrl") or "")' "${PREV_MANIFEST}" 2>/dev/null || true)
+            PREV_MAC_ZIP_SHA=$(python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); print((d.get("macos") or {}).get("zipSha256") or "")' "${PREV_MANIFEST}" 2>/dev/null || true)
+            PREV_MAC_FILES_URL=$(python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); print((d.get("macos") or {}).get("filesUrl") or "")' "${PREV_MANIFEST}" 2>/dev/null || true)
+            PREV_MAC_FILES_SHA=$(python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); print((d.get("macos") or {}).get("filesSha256") or "")' "${PREV_MANIFEST}" 2>/dev/null || true)
+
+            if [[ -n "${PREV_MAC_ZIP_URL}" && -n "${PREV_MAC_FILES_URL}" ]]; then
+              echo "Carrying over previous macOS release assets into unified release ${RELEASE_TAG}..."
+              if curl -fsSL "${PREV_MAC_ZIP_URL}" -o "release-combined/XXXOTS-Launcher-macOS.zip" \
+                 && curl -fsSL "${PREV_MAC_FILES_URL}" -o "release-combined/launcher-macos.files.gz"; then
+                GOT_ZIP_SHA="$(sha256sum "release-combined/XXXOTS-Launcher-macOS.zip" | awk '{print $1}')"
+                GOT_FILES_SHA="$(sha256sum "release-combined/launcher-macos.files.gz" | awk '{print $1}')"
+                if [[ ( -z "${PREV_MAC_ZIP_SHA}" || "${GOT_ZIP_SHA}" == "${PREV_MAC_ZIP_SHA}" ) && ( -z "${PREV_MAC_FILES_SHA}" || "${GOT_FILES_SHA}" == "${PREV_MAC_FILES_SHA}" ) ]]; then
+                  CARRIED_MAC_TO_RELEASE="true"
+                  echo "Verified carried-over macOS assets."
+                else
+                  echo "WARNING: Carried-over macOS SHA-256 mismatch; keeping previous manifest URLs."
+                  rm -f "release-combined/XXXOTS-Launcher-macOS.zip" "release-combined/launcher-macos.files.gz"
+                fi
+              else
+                rm -f "release-combined/XXXOTS-Launcher-macOS.zip" "release-combined/launcher-macos.files.gz"
+              fi
+            fi
+          fi
+
+          if [[ "${BUILD_WINDOWS}" != "true" && -s "${PREV_MANIFEST}" ]]; then
+            PREV_WIN_EXE_URL=$(python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); print((d.get("windows") or {}).get("exeUrl") or "")' "${PREV_MANIFEST}" 2>/dev/null || true)
+            PREV_WIN_EXE_SHA=$(python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); print((d.get("windows") or {}).get("exeSha256") or "")' "${PREV_MANIFEST}" 2>/dev/null || true)
+            PREV_WIN_PATCH_URL=$(python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); print((d.get("windows") or {}).get("patchUrl") or "")' "${PREV_MANIFEST}" 2>/dev/null || true)
+            PREV_WIN_PATCH_SHA=$(python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); print((d.get("windows") or {}).get("patchSha256") or "")' "${PREV_MANIFEST}" 2>/dev/null || true)
+
+            if [[ -n "${PREV_WIN_EXE_URL}" ]]; then
+              echo "Carrying over previous Windows release assets into unified release ${RELEASE_TAG}..."
+              if curl -fsSL "${PREV_WIN_EXE_URL}" -o "release-combined/XXXOTS-Launcher-PORTABLE.exe"; then
+                GOT_EXE_SHA="$(sha256sum "release-combined/XXXOTS-Launcher-PORTABLE.exe" | awk '{print $1}')"
+                if [[ -z "${PREV_WIN_EXE_SHA}" || "${GOT_EXE_SHA}" == "${PREV_WIN_EXE_SHA}" ]]; then
+                  CARRIED_WIN_TO_RELEASE="true"
+                  PREV_WIN_BASE="${PREV_WIN_EXE_URL%/*}"
+                  curl -fsSL "${PREV_WIN_BASE}/XXXOTS-Launcher.exe" -o "release-combined/XXXOTS-Launcher.exe" || rm -f "release-combined/XXXOTS-Launcher.exe"
+                  if [[ -n "${PREV_WIN_PATCH_URL}" ]]; then
+                    if curl -fsSL "${PREV_WIN_PATCH_URL}" -o "release-combined/XXXOTS-Launcher-PORTABLE.exe.zstpatch"; then
+                      GOT_PATCH_SHA="$(sha256sum "release-combined/XXXOTS-Launcher-PORTABLE.exe.zstpatch" | awk '{print $1}')"
+                      if [[ -z "${PREV_WIN_PATCH_SHA}" || "${GOT_PATCH_SHA}" == "${PREV_WIN_PATCH_SHA}" ]]; then
+                        CARRIED_WIN_PATCH="true"
+                      else
+                        rm -f "release-combined/XXXOTS-Launcher-PORTABLE.exe.zstpatch"
+                      fi
+                    else
+                      rm -f "release-combined/XXXOTS-Launcher-PORTABLE.exe.zstpatch"
+                    fi
+                  fi
+                  echo "Verified carried-over Windows assets."
+                else
+                  echo "WARNING: Carried-over Windows SHA-256 mismatch; keeping previous manifest URLs."
+                  rm -f "release-combined/XXXOTS-Launcher-PORTABLE.exe"
+                fi
+              else
+                rm -f "release-combined/XXXOTS-Launcher-PORTABLE.exe"
+              fi
+            fi
+          fi
+
+          export PREV_EXE_SHA PATCH_SHA PATCH_SIZE CARRIED_MAC_TO_RELEASE CARRIED_WIN_TO_RELEASE CARRIED_WIN_PATCH
           python3 - <<'PY'
           import hashlib, json, os, pathlib, re
 
@@ -456,8 +528,14 @@ jobs:
               return tuple(map(int, m.groups())) if m else (0, 0, 0)
 
           repo_slug = os.environ["REPO_SLUG"]
+          release_tag = os.environ["RELEASE_TAG"]
+          release_ver = os.environ["RELEASE_VERSION"]
           build_mac = os.environ["BUILD_MACOS"] == "true"
           build_win = os.environ["BUILD_WINDOWS"] == "true"
+          carried_mac = os.environ.get("CARRIED_MAC_TO_RELEASE") == "true"
+          carried_win = os.environ.get("CARRIED_WIN_TO_RELEASE") == "true"
+          carried_win_patch = os.environ.get("CARRIED_WIN_PATCH") == "true"
+          base = f"https://github.com/{repo_slug}/releases/download/{release_tag}"
 
           prev = {}
           prev_path = pathlib.Path("/tmp/prev-launcher-manifest.json")
@@ -477,10 +555,8 @@ jobs:
 
           if build_mac:
               mac_ver = os.environ["MACOS_VERSION"]
-              mac_tag = os.environ["MACOS_TAG"]
-              base = f"https://github.com/{repo_slug}/releases/download/{mac_tag}"
-              zip_p = pathlib.Path("release-macos/XXXOTS-Launcher-macOS.zip")
-              idx_p = pathlib.Path("release-macos/launcher-macos.files.gz")
+              zip_p = pathlib.Path("release-combined/XXXOTS-Launcher-macOS.zip")
+              idx_p = pathlib.Path("release-combined/launcher-macos.files.gz")
               mac_block = {
                   "version": mac_ver,
                   "zipUrl": f"{base}/XXXOTS-Launcher-macOS.zip",
@@ -489,12 +565,16 @@ jobs:
                   "filesUrl": f"{base}/launcher-macos.files.gz",
                   "filesSha256": sha256_file(idx_p),
               }
+          elif carried_mac and mac_block is not None:
+              mac_block = {
+                  **mac_block,
+                  "zipUrl": f"{base}/XXXOTS-Launcher-macOS.zip",
+                  "filesUrl": f"{base}/launcher-macos.files.gz",
+              }
 
           if build_win:
               win_ver = os.environ["WIN_VERSION"]
-              win_tag = os.environ["WIN_TAG"]
-              base = f"https://github.com/{repo_slug}/releases/download/{win_tag}"
-              exe_p = pathlib.Path("release-windows/XXXOTS-Launcher-PORTABLE.exe")
+              exe_p = pathlib.Path("release-combined/XXXOTS-Launcher-PORTABLE.exe")
               prev_sha = os.environ.get("PREV_EXE_SHA", "")
               patch_sha = os.environ.get("PATCH_SHA", "")
               patch_size = int(os.environ.get("PATCH_SIZE", "0") or "0")
@@ -509,9 +589,15 @@ jobs:
                   "patchSha256": patch_sha if has_patch else None,
                   "patchSize": patch_size if has_patch else None,
               }
+          elif carried_win and win_block is not None:
+              win_block = {
+                  **win_block,
+                  "exeUrl": f"{base}/XXXOTS-Launcher-PORTABLE.exe",
+                  "patchUrl": f"{base}/XXXOTS-Launcher-PORTABLE.exe.zstpatch" if carried_win_patch else win_block.get("patchUrl"),
+              }
 
           versions = [b["version"] for b in (mac_block, win_block) if b and b.get("version")]
-          top_version = max(versions, key=semver_key) if versions else "1.2.0"
+          top_version = max(versions, key=semver_key) if versions else release_ver
 
           manifest = {
               "version": top_version,
@@ -519,61 +605,34 @@ jobs:
               "windows": win_block,
           }
           rendered = json.dumps(manifest, indent=2, ensure_ascii=False) + "\n"
-          print("Generated merged launcher-manifest.json:")
+          print("Generated unified launcher-manifest.json:")
           print(rendered)
 
-          if build_mac:
-              pathlib.Path("release-macos/launcher-manifest.json").write_text(rendered, encoding="utf-8")
-          if build_win:
-              pathlib.Path("release-windows/launcher-manifest.json").write_text(rendered, encoding="utf-8")
+          pathlib.Path("release-combined/launcher-manifest.json").write_text(rendered, encoding="utf-8")
           PY
 
-      - name: Extract release notes from CHANGELOG.md
-        run: |
-          if [[ "${{ needs.resolve-versions.outputs.build_macos }}" == "true" ]]; then
-            python3 .github/scripts/changelog_tool.py extract \
-              --os macos \
-              --version "${{ needs.resolve-versions.outputs.macos_version }}" \
-              --out /tmp/release_notes_macos.md
-          fi
-          if [[ "${{ needs.resolve-versions.outputs.build_windows }}" == "true" ]]; then
-            python3 .github/scripts/changelog_tool.py extract \
-              --os windows \
-              --version "${{ needs.resolve-versions.outputs.win_version }}" \
-              --out /tmp/release_notes_win.md
-          fi
+          echo "Combined release assets:"
+          ls -lh release-combined/
 
-      - name: Push macOS release tag
-        if: needs.resolve-versions.outputs.build_macos == 'true'
+      - name: Extract unified release notes from CHANGELOG.md
         run: |
-          git tag "${{ needs.resolve-versions.outputs.macos_tag }}"
-          git push origin "${{ needs.resolve-versions.outputs.macos_tag }}"
+          python3 .github/scripts/changelog_tool.py extract-release \
+            --version "${{ needs.resolve-versions.outputs.release_version }}" \
+            --out /tmp/release_notes.md
 
-      - name: Publish macOS GitHub Release
-        if: needs.resolve-versions.outputs.build_macos == 'true'
+      - name: Push unified release tag
+        run: |
+          git tag "${{ needs.resolve-versions.outputs.release_tag }}"
+          git push origin "${{ needs.resolve-versions.outputs.release_tag }}"
+
+      - name: Publish unified GitHub Release (macOS + Windows)
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: ${{ needs.resolve-versions.outputs.macos_tag }}
-          name: "xxxOTS-Launcher-macOS-v${{ needs.resolve-versions.outputs.macos_version }}"
-          body_path: /tmp/release_notes_macos.md
+          tag_name: ${{ needs.resolve-versions.outputs.release_tag }}
+          name: ${{ needs.resolve-versions.outputs.release_name }}
+          body_path: /tmp/release_notes.md
           make_latest: true
-          files: release-macos/*
-
-      - name: Push Windows release tag
-        if: needs.resolve-versions.outputs.build_windows == 'true'
-        run: |
-          git tag "${{ needs.resolve-versions.outputs.win_tag }}"
-          git push origin "${{ needs.resolve-versions.outputs.win_tag }}"
-
-      - name: Publish Windows GitHub Release
-        if: needs.resolve-versions.outputs.build_windows == 'true'
-        uses: softprops/action-gh-release@v2
-        with:
-          tag_name: ${{ needs.resolve-versions.outputs.win_tag }}
-          name: "xxxOTS-Launcher-Windows-v${{ needs.resolve-versions.outputs.win_version }}"
-          body_path: /tmp/release_notes_win.md
-          make_latest: true
-          files: release-windows/*
+          files: release-combined/*
 
       - name: Update README.md
         run: |
@@ -582,7 +641,7 @@ jobs:
             git config user.name "github-actions[bot]"
             git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
             git add README.md
-            git commit -m "Auto-update README (${{ needs.resolve-versions.outputs.macos_tag }} ${{ needs.resolve-versions.outputs.win_tag }})"
+            git commit -m "Auto-update README (${{ needs.resolve-versions.outputs.release_tag }})"
             git pull --rebase origin main
             git push origin HEAD:refs/heads/main
           fi

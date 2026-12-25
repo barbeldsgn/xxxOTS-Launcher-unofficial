@@ -307,7 +307,7 @@ extension LauncherModel {
             checkAndApplyGameAppUpdateIfNeeded(forceRefresh: true, isManual: false)
         }
         if includeLauncherUpdate {
-            checkForLauncherUpdate()
+            checkForLauncherUpdate(showOverlayIfAvailable: true)
         }
         for p in profiles {
             refresh(profile: p)

@@ -6,11 +6,12 @@ import subprocess
 from pathlib import Path
 
 REPO_URL = "https://github.com/barbeldsgn/xxxOTS-Launcher-unofficial"
+RELEASE_NAME_PREFIX = "xxxOTS-Launcher-unofficial"
 
 # Obsługuje opcjonalną kotwicę HTML nad nagłówkiem oraz formaty:
-# ## 🌐 macOS & Windows — `v1.2.0` [2026-12-24]
-# ## 🍎 macOS — `v1.2.1` [2026-12-25]
-# ## 🪟 Windows — `v1.2.1` [2026-12-25]
+# ## 🌐 macOS & Windows — `v1.2.1` [2026-12-25]
+# ## 🍎 macOS — `v1.2.2` [2026-12-26]
+# ## 🪟 Windows — `v1.2.2` [2026-12-26]
 SECTION_RE = re.compile(
     r'^(?:<a\s+id="(?P<anchor>[^"]+)"\s*></a>\s*\n)?'
     r"##\s+(?P<icon>🌐|🍎|🪟)\s+(?P<label>macOS\s*&\s*Windows|macOS|Windows)"
@@ -115,38 +116,58 @@ def cmd_resolve(args: argparse.Namespace) -> None:
     def check_os(os_key: str, os_label: str, prefix: str):
         latest = latest_for_os(sections, os_key)
         if not latest:
-            return False, "", ""
+            return False, ""
         ver_str = latest["version"]
         ver_tuple = latest["semver"]
-        tag = f"{prefix}-v{ver_str}"
         existing = existing_versions_for(all_tags, prefix)
 
-        if ver_tuple in existing or tag in all_tags:
-            msg = f"[{os_label}] Wersja v{ver_str} już istnieje ({existing.get(ver_tuple, tag)}) — pomijam build."
+        if ver_tuple in existing or f"v{ver_str}" in all_tags or f"{prefix}-v{ver_str}" in all_tags:
+            msg = f"[{os_label}] Wersja v{ver_str} już istnieje ({existing.get(ver_tuple, f'v{ver_str}')}) — pomijam build."
             print(f"::notice::{msg}")
-            return False, "", ""
+            return False, ""
 
         max_existing = max(existing) if existing else None
         if max_existing is not None and ver_tuple < max_existing:
             msg = f"[{os_label}] v{ver_str} jest starsze niż {existing[max_existing]} — pomijam build."
             print(f"::warning::{msg}")
-            return False, "", ""
+            return False, ""
 
-        write_summary(f"### 🚀 Zaplanowano build & Release {os_label}: `{tag}`")
-        print(f"[{os_label}] Wykryto nową wersję -> {tag}")
-        return True, ver_str, tag
+        print(f"[{os_label}] Wykryto nową wersję -> v{ver_str}")
+        return True, ver_str
 
-    b_mac, v_mac, t_mac = check_os("macos", "macOS", "macos")
-    b_win, v_win, t_win = check_os("windows", "Windows", "win")
+    b_mac, v_mac = check_os("macos", "macOS", "macos")
+    b_win, v_win = check_os("windows", "Windows", "win")
+
+    planned_versions = [v for b, v in ((b_mac, v_mac), (b_win, v_win)) if b and v]
+    release_version = max(planned_versions, key=parse_semver) if planned_versions else ""
+    release_tag = f"v{release_version}" if release_version else ""
+    release_name = f"{RELEASE_NAME_PREFIX}-v{release_version}" if release_version else ""
+
+    if release_tag and release_tag in all_tags:
+        print(f"::warning::Tag {release_tag} już istnieje w Git — pomijam publikację.")
+        b_mac, v_mac = False, ""
+        b_win, v_win = False, ""
+        release_version, release_tag, release_name = "", "", ""
 
     write_out("build_macos", "true" if b_mac else "false")
     write_out("macos_version", v_mac)
-    write_out("macos_tag", t_mac)
     write_out("build_windows", "true" if b_win else "false")
     write_out("win_version", v_win)
-    write_out("win_tag", t_win)
+    write_out("release_version", release_version)
+    write_out("release_tag", release_tag)
+    write_out("release_name", release_name)
 
-    if not b_mac and not b_win:
+    if release_tag:
+        targets = []
+        if b_mac:
+            targets.append(f"macOS (`v{v_mac}`)")
+        if b_win:
+            targets.append(f"Windows (`v{v_win}`)")
+        write_summary(
+            f"### 🚀 Zaplanowano wspólny Release: `{release_name}` (tag `{release_tag}`)\n\n"
+            f"- Budowane platformy: {', '.join(targets)}"
+        )
+    else:
         write_summary("### ⏭️ Brak nowych wersji do wydania\n\nNajnowsze wersje z `CHANGELOG.md` mają już istniejące tagi w Git.")
 
 
@@ -163,14 +184,25 @@ def cmd_extract(args: argparse.Namespace) -> None:
     print(f"[changelog_tool] Wyodrębniono {args.os} v{ver_clean} -> {args.out}")
 
 
+def cmd_extract_release(args: argparse.Namespace) -> None:
+    sections = parse_sections(Path(args.changelog))
+    ver_clean = args.version.lstrip("v")
+    matched = [s for s in sections if s["version"] == ver_clean]
+    if not matched:
+        raise SystemExit(f"Brak sekcji dla wersji v{ver_clean} w {args.changelog}")
+    combined = "\n\n---\n\n".join(s["body"] for s in matched) + "\n"
+    Path(args.out).write_text(combined, encoding="utf-8")
+    print(f"[changelog_tool] Wyodrębniono wspólne notatki v{ver_clean} ({len(matched)} sekcji) -> {args.out}")
+
+
 def resolve_release_url(all_tags: list[str], prefix: str, ver_str: str) -> str:
-    prefixed = f"{prefix}-v{ver_str}"
-    legacy = f"v{ver_str}"
-    if prefixed in all_tags:
-        return f"{REPO_URL}/releases/tag/{prefixed}"
+    unified = f"v{ver_str}"
+    legacy = f"{prefix}-v{ver_str}"
+    if unified in all_tags:
+        return f"{REPO_URL}/releases/tag/{unified}"
     if legacy in all_tags:
         return f"{REPO_URL}/releases/tag/{legacy}"
-    return f"{REPO_URL}/releases/tag/{prefixed}"
+    return f"{REPO_URL}/releases/tag/{unified}"
 
 
 def cmd_update_readme(args: argparse.Namespace) -> None:
@@ -263,6 +295,12 @@ def main() -> None:
     p_ext.add_argument("--version", required=True)
     p_ext.add_argument("--out", required=True)
     p_ext.set_defaults(func=cmd_extract)
+
+    p_ext_rel = sub.add_parser("extract-release")
+    p_ext_rel.add_argument("--changelog", default="CHANGELOG.md")
+    p_ext_rel.add_argument("--version", required=True)
+    p_ext_rel.add_argument("--out", required=True)
+    p_ext_rel.set_defaults(func=cmd_extract_release)
 
     p_rm = sub.add_parser("update-readme")
     p_rm.add_argument("--changelog", default="CHANGELOG.md")

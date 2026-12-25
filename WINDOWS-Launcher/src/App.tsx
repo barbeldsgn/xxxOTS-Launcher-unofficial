@@ -158,6 +158,7 @@ export default function App() {
   } | null>(null);
 
   const mountedRef = useRef(true);
+  const anyOperationBusyRef = useRef(false);
   const hasStartedInitialRefreshRef = useRef(false);
   const celebrationTimerRef = useRef<number | null>(null);
   const actionErrorTimerRef = useRef<number | null>(null);
@@ -307,20 +308,28 @@ export default function App() {
     });
   }, [reportActionError]);
 
-  const runLauncherUpdateCheck = useCallback(async (enabled: boolean) => {
-    if (!enabled) {
-      setLauncherUpdate(null);
-      return;
-    }
-    try {
-      const info = await launcherApi.checkLauncherUpdate();
-      if (mountedRef.current) {
-        setLauncherUpdate(info);
+  const runLauncherUpdateCheck = useCallback(
+    async (enabled: boolean, showOverlayIfAvailable = false) => {
+      if (!enabled) {
+        setLauncherUpdate(null);
+        return;
       }
-    } catch {
-      // Errors are logged by backend; keep main UI uninterrupted
-    }
-  }, []);
+      try {
+        const info = await launcherApi.checkLauncherUpdate();
+        if (mountedRef.current) {
+          setLauncherUpdate(info);
+          if (showOverlayIfAvailable && info && !anyOperationBusyRef.current) {
+            setShowSettings(false);
+            setSelfUpdateProgress((prev) => ({ ...prev, errorText: null }));
+            setStartupPhase('updateAvailable');
+          }
+        }
+      } catch {
+        // Errors are logged by backend; keep main UI uninterrupted
+      }
+    },
+    []
+  );
 
   const runStartupCheck = useCallback(
     async (isRetry: boolean) => {
@@ -870,6 +879,7 @@ export default function App() {
   const isAnyChecking = states.long.isChecking || states.ultra.isChecking;
   const isInstalled = selectedState.hasClientFiles || selectedState.hasExecutable;
   const anyOperationBusy = progress.isBusy || selfUpdateProgress.isApplying;
+  anyOperationBusyRef.current = anyOperationBusy;
   const repairProfile =
     SERVER_PROFILES.find((p) => p.id === (showSettings ? settingsThemeId : selectedId)) ??
     selectedProfile;
@@ -1152,7 +1162,7 @@ export default function App() {
                       'Nie udało się odświeżyć statusu serwerów.'
                     );
                     if (settings.autoCheckLauncherUpdates) {
-                      runLauncherUpdateCheck(true);
+                      runLauncherUpdateCheck(true, true);
                     }
                   }}
                   onOpenFolder={() =>
@@ -1331,7 +1341,7 @@ export default function App() {
                             'Nie udało się odświeżyć statusu serwerów.'
                           );
                           if (settings.autoCheckLauncherUpdates) {
-                            runLauncherUpdateCheck(true);
+                            runLauncherUpdateCheck(true, true);
                           }
                         }}
                         className="spring-btn flex items-center justify-center gap-[5px] min-w-[108px] h-[28px] px-[12px] rounded-[6px] text-white text-[12px] font-semibold cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed whitespace-nowrap"

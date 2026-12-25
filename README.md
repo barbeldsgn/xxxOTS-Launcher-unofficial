@@ -7,11 +7,11 @@ macOS (Apple Silicon · SwiftUI/AppKit) &nbsp;·&nbsp; Windows (Tauri v2 · Rust
 
 <br>
 
-[![macOS Wersja](https://img.shields.io/badge/macOS-v1.2.0-334155?style=for-the-badge&labelColor=0f172a&logo=apple&logoColor=white)](https://github.com/barbeldsgn/xxxOTS-Launcher-unofficial/releases/tag/macos-v1.2.0)
-[![macOS Release](https://img.shields.io/badge/macOS%20Release-Pobierz-f59e0b?style=for-the-badge&labelColor=1f2937)](https://github.com/barbeldsgn/xxxOTS-Launcher-unofficial/releases/tag/macos-v1.2.0)
+[![macOS Wersja](https://img.shields.io/badge/macOS-v1.2.1-334155?style=for-the-badge&labelColor=0f172a&logo=apple&logoColor=white)](https://github.com/barbeldsgn/xxxOTS-Launcher-unofficial/releases/tag/v1.2.1)
+[![macOS Release](https://img.shields.io/badge/macOS%20Release-Pobierz-f59e0b?style=for-the-badge&labelColor=1f2937)](https://github.com/barbeldsgn/xxxOTS-Launcher-unofficial/releases/tag/v1.2.1)
 
-[![Windows Wersja](https://img.shields.io/badge/Windows-v1.2.0-0284c7?style=for-the-badge&labelColor=0f172a)](https://github.com/barbeldsgn/xxxOTS-Launcher-unofficial/releases/tag/win-v1.2.0)
-[![Windows Release](https://img.shields.io/badge/Windows%20Release-Pobierz-f59e0b?style=for-the-badge&labelColor=1f2937)](https://github.com/barbeldsgn/xxxOTS-Launcher-unofficial/releases/tag/win-v1.2.0)
+[![Windows Wersja](https://img.shields.io/badge/Windows-v1.2.1-0284c7?style=for-the-badge&labelColor=0f172a)](https://github.com/barbeldsgn/xxxOTS-Launcher-unofficial/releases/tag/v1.2.1)
+[![Windows Release](https://img.shields.io/badge/Windows%20Release-Pobierz-f59e0b?style=for-the-badge&labelColor=1f2937)](https://github.com/barbeldsgn/xxxOTS-Launcher-unofficial/releases/tag/v1.2.1)
 
 [![Changelog](https://img.shields.io/badge/📋%20Changelog-Zobacz%20historię%20zmian-10b981?style=for-the-badge&labelColor=1f2937)](CHANGELOG.md)
 
@@ -55,8 +55,8 @@ Pełny parytet **1:1** funkcji, wyglądu i animacji pomiędzy natywną aplikacj�
 
 | Platforma | Wersja | Paczka / Format | Wymagania | Auto-aktualizacja launchera |
 | :--- | :---: | :--- | :--- | :--- |
-| **macOS** | `v1.2.0` | `XXXOTS-Launcher-macOS.zip` *(Portable `.app`)* | Apple Silicon (`arm64`), macOS 14.0+ | Delta HTTP Range + APFS CoW (`launcher-macos.files.gz`) + fallback `.zip` |
-| **Windows** | `v1.2.0` | `XXXOTS-Launcher-PORTABLE.exe` *(Portable)* / `XXXOTS-Launcher.exe` *(Setup)* | Windows 10/11 (`x64`, WebView2) | Delta Zstd (`.zstpatch`) + fallback pełnego `.exe` |
+| **macOS** | `v1.2.1` | `XXXOTS-Launcher-macOS.zip` *(Portable `.app`)* | Apple Silicon (`arm64`), macOS 14.0+ | Delta HTTP Range + APFS CoW (`launcher-macos.files.gz`) + fallback `.zip` |
+| **Windows** | `v1.2.1` | `XXXOTS-Launcher-PORTABLE.exe` *(Portable)* / `XXXOTS-Launcher.exe` *(Setup)* | Windows 10/11 (`x64`, WebView2) | Delta Zstd (`.zstpatch`) + fallback pełnego `.exe` |
 
 ---
 
@@ -120,8 +120,8 @@ Gotowe paczki budowane automatycznie przez GitHub Actions pobierzesz z zakładki
 
 ### 🤖 GitHub Actions *(zalecane — bez potrzeby posiadania obu systemów)*
 Workflow `.github/workflows/release.yml` uruchamia się automatycznie po zmianie pliku `CHANGELOG.md` na gałęzi `main`:
-- Wykrywa niezależnie najnowsze wersje dla **macOS** i **Windows** oraz porównuje je z istniejącymi tagami Git (`macos-v*`, `win-v*`).
-- Buduje wyłącznie system(y) z wyższym numerem wersji (Windows `.exe` + łatkę `.zstpatch` oraz/lub macOS `.app` + `launcher-macos.files.gz`), aktualizuje zbiorczy `launcher-manifest.json`, publikuje **GitHub Release** (`releases/latest`) i odświeża linki w `README.md`.
+- Wykrywa niezależnie najnowsze wersje dla **macOS** i **Windows** w `CHANGELOG.md` oraz porównuje je z istniejącymi tagami Git (`v*`).
+- Buduje wyłącznie system(y) z wyższym numerem wersji (Windows `.exe` + łatkę `.zstpatch` oraz/lub macOS `.app` + `launcher-macos.files.gz`), przenosi niezmienione paczki drugiej platformy, aktualizuje zbiorczy `launcher-manifest.json`, publikuje jeden wspólny **GitHub Release** (`xxxOTS-Launcher-unofficial-vX.Y.Z` → `releases/latest`) i odświeża linki w `README.md`.
 
 Niezależny workflow `.github/workflows/build-macos-game-engine.yml` buduje natywny silnik klienta macOS (`MACOS-Launcher/xxxots-app/`) i publikuje `OTClientTemplate.app.zip` + `mac_client.json` wyłącznie pod stałym tagiem Pre-release **`game-release`** (bez ruszania `releases/latest` ani buildów Windowsa).
 
@@ -156,7 +156,7 @@ Pełna instrukcja znajduje się w [`MACOS-Launcher/ARCHITEKTURA_macos.md`](MACOS
 
 | Dokument | Opis |
 | :--- | :--- |
-| 📋 **[`CHANGELOG.md`](CHANGELOG.md)** | Pełna historia zmian — macOS (**`v1.2.0`**), Windows (**`v1.2.0`**) |
+| 📋 **[`CHANGELOG.md`](CHANGELOG.md)** | Pełna historia zmian — macOS (**`v1.2.1`**), Windows (**`v1.2.1`**) |
 | 🍎 **[`MACOS-Launcher/ARCHITEKTURA_macos.md`](MACOS-Launcher/ARCHITEKTURA_macos.md)** | Dokumentacja techniczna i architektura launchera macOS (SwiftUI/AppKit) |
 | 🪟 **[`WINDOWS-Launcher/ARCHITEKTURA_windows.md`](WINDOWS-Launcher/ARCHITEKTURA_windows.md)** | Dokumentacja techniczna i architektura launchera Windows (Tauri v2 / Rust + React) |
 

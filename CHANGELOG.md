@@ -2,8 +2,37 @@
 
 | System | Najnowsza wersja | Data | Link |
 | :--- | :---: | :---: | :--- |
-| 🍎 **macOS** | `v1.2.0` | 2026-12-25 | [Przejdź do zmian](#v1-2-0) |
-| 🪟 **Windows** | `v1.2.0` | 2026-12-25 | [Przejdź do zmian](#v1-2-0) |
+| 🍎 **macOS** | `v1.2.1` | 2026-12-25 | [Przejdź do zmian](#v1-2-1) |
+| 🪟 **Windows** | `v1.2.1` | 2026-12-25 | [Przejdź do zmian](#v1-2-1) |
+
+---
+
+<a id="v1-2-1"></a>
+## 🌐 macOS & Windows — `v1.2.1` [2026-12-25]
+
+**Ujednolicone wydania GitHub Releases (`xxxOTS-Launcher-unofficial-vX.Y.Z`), spójne wykrywanie aktualizacji pod przyciskiem `Odśwież` (1:1 z restartem) oraz sztywna blokada wysokości okna Ustawień na macOS**
+
+### 🌐 Wspólne zmiany (macOS & Windows)
+
+#### 🔧 Zmieniono i naprawiono
+
+* **Wspólne wydania `xxxOTS-Launcher-unofficial-vX.Y.Z` ze wspólnymi plikami (macOS + Windows):**
+  * Zamiast osobnych wydań per system workflow `.github/workflows/release.yml` publikuje teraz jeden wspólny **GitHub Release** pod tagiem `vX.Y.Z` i nazwą **`xxxOTS-Launcher-unofficial-vX.Y.Z`** z kompletem paczek (`XXXOTS-Launcher-macOS.zip`, `launcher-macos.files.gz`, `XXXOTS-Launcher-PORTABLE.exe`, `XXXOTS-Launcher.exe`, łatką `.zstpatch` oraz zbiorczym `launcher-manifest.json`).
+  * Przy wydaniach jednosystemowych niezmienione paczki drugiej platformy są automatycznie przenoszone do najnowszego wydania (z zachowaniem ich prawdziwych numerów wersji w `launcher-manifest.json`).
+* **Przycisk `Odśwież` daje efekt 1:1 jak ponowne uruchomienie launchera:**
+  * Ręczne kliknięcie **`Odśwież`** (zarówno w trybie 2 serwerów, jak i 1 serwera) przy dostępnej nowszej wersji launchera otwiera teraz pełnoekranowy widok aktualizacji identycznie jak przy starcie aplikacji.
+
+### 🍎 Tylko macOS
+
+* **Zablokowana wysokość okna Ustawień (`880 × 520`) i poprawiona zakładka `Zaawansowane`:**
+  * Zablokowano na sztywno wysokość sekcji głównej oraz dolnego paska stopki, skompaktowano odstępy i wysokości kontrolek w lewej kolumnie **`DODAJ REGUŁĘ I NARZĘDZIA`** oraz dodano bezpieczne przewijanie (`ScrollView`) w kartach **`Zaawansowane`** i **`Aktualizacje`**, całkowicie eliminując wystawanie zawartości poza górną i dolną krawędź okna.
+* **Naprawiony pipeline silnika gry `game.app`:**
+  * Przeniesiono konfigurację źródeł silnika do `MACOS-Launcher/xxxots-app/upstream.conf`, naprawiono obsługę ścieżek roboczych w `.github/workflows/build-macos-game-engine.yml` oraz zaktualizowano akcje CI do Node.js 24.
+
+### 🪟 Tylko Windows
+
+* **Czysta kompilacja CI bez ostrzeżeń:**
+  * Zaktualizowano `vite.config.ts` (`import.meta.dirname`), usunięto nieużywaną stałą z `self_update.rs` oraz zaktualizowano akcje GitHub Actions do Node.js 24.
 
 ---
 
