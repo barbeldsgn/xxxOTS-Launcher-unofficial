@@ -71,8 +71,11 @@ extension LauncherModel {
 
         let hadRunning = previousTotalRunningCount > 0
         previousTotalRunningCount = total
-        if notifyOnAllClosed && hadRunning && total == 0 && currentOptions().reactivateOnClientsClosed {
-            bringLauncherToFrontAndCenter()
+        if notifyOnAllClosed && hadRunning && total == 0 {
+            if currentOptions().reactivateOnClientsClosed {
+                bringLauncherToFrontAndCenter()
+            }
+            applyDeferredGameAppUpdateIfReady()
         }
     }
 
@@ -103,14 +106,20 @@ extension LauncherModel {
         DispatchQueue.global(qos: .userInitiated).async {
             self.writeRuntimeOptionsConfig(for: p)
             self.applyRuntimeClientIcon(for: p)
-            let healthy = self.verifyAppBundleHealth(for: p)
+            let autoGameApp = self.currentOptions().autoUpdateGameApp
+            let appExists = FileManager.default.fileExists(atPath: app.path)
+            let healthy = autoGameApp ? self.verifyAppBundleHealth(for: p) : appExists
             DispatchQueue.main.async {
                 if !healthy {
                     if self.isBusy {
                         self.log("Inna operacja w toku — spróbuj ponownie za chwilę.")
                         return
                     }
-                    self.log("Wykryto brak lub nieaktualne \(p.appName) — automatyczna naprawa...")
+                    if autoGameApp {
+                        self.log("Wykryto brak lub nieaktualne \(p.appName) — automatyczna naprawa...")
+                    } else {
+                        self.log("Brak paczki \(p.appName) — odtwarzam z lokalnego szablonu...")
+                    }
                     self.syncBuild(for: p) {
                         self.writeRuntimeOptionsConfig(for: p)
                         self.openNewInstance(app, label: p.displayName, cleanMode: cleanMode)
@@ -290,7 +299,10 @@ fi
                 meta.lastUpdated.removeValue(forKey: p.id)
                 meta.exeSha256.removeValue(forKey: p.id)
                 meta.installedTemplateSha256.removeValue(forKey: p.id)
+                meta.installedTemplateVersion.removeValue(forKey: p.id)
+                meta.installedTemplateBuildDate.removeValue(forKey: p.id)
             }
+            self.refreshLocalGameAppVersionDisplay()
 
             self.invalidateRefreshGeneration(for: p.id)
 

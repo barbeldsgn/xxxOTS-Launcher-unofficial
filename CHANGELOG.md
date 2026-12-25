@@ -2,15 +2,44 @@
 
 | System | Najnowsza wersja | Data | Link |
 | :--- | :---: | :---: | :--- |
-| 🍎 **macOS** | `v1.2.0` | 2026-12-24 | [Przejdź do zmian](#v1-2-0) |
-| 🪟 **Windows** | `v1.2.0` | 2026-12-24 | [Przejdź do zmian](#v1-2-0) |
+| 🍎 **macOS** | `v1.2.1` | 2026-12-25 | [Przejdź do zmian](#v1-2-1) |
+| 🪟 **Windows** | `v1.2.1` | 2026-12-25 | [Przejdź do zmian](#v1-2-1) |
+
+---
+
+<a id="v1-2-1"></a>
+## 🌐 macOS & Windows — `v1.2.1` [2026-12-25]
+
+**Ujednolicone wydania GitHub Releases (`xxxOTS-Launcher-unofficial-vX.Y.Z`), spójne wykrywanie aktualizacji pod przyciskiem `Odśwież` (1:1 z restartem) oraz sztywna blokada wysokości okna Ustawień na macOS**
+
+### 🌐 Wspólne zmiany (macOS & Windows)
+
+#### 🔧 Zmieniono i naprawiono
+
+* **Wspólne wydania `xxxOTS-Launcher-unofficial-vX.Y.Z` ze wspólnymi plikami (macOS + Windows):**
+  * Zamiast osobnych wydań per system workflow `.github/workflows/release.yml` publikuje teraz jeden wspólny **GitHub Release** pod tagiem `vX.Y.Z` i nazwą **`xxxOTS-Launcher-unofficial-vX.Y.Z`** z kompletem paczek (`XXXOTS-Launcher-macOS.zip`, `launcher-macos.files.gz`, `XXXOTS-Launcher-PORTABLE.exe`, `XXXOTS-Launcher.exe`, łatką `.zstpatch` oraz zbiorczym `launcher-manifest.json`).
+  * Przy wydaniach jednosystemowych niezmienione paczki drugiej platformy są automatycznie przenoszone do najnowszego wydania (z zachowaniem ich prawdziwych numerów wersji w `launcher-manifest.json`).
+* **Przycisk `Odśwież` daje efekt 1:1 jak ponowne uruchomienie launchera:**
+  * Ręczne kliknięcie **`Odśwież`** (zarówno w trybie 2 serwerów, jak i 1 serwera) przy dostępnej nowszej wersji launchera otwiera teraz pełnoekranowy widok aktualizacji identycznie jak przy starcie aplikacji.
+
+### 🍎 Tylko macOS
+
+* **Zablokowana wysokość okna Ustawień (`880 × 520`) i poprawiona zakładka `Zaawansowane`:**
+  * Zablokowano na sztywno wysokość sekcji głównej oraz dolnego paska stopki, skompaktowano odstępy i wysokości kontrolek w lewej kolumnie **`DODAJ REGUŁĘ I NARZĘDZIA`** oraz dodano bezpieczne przewijanie (`ScrollView`) w kartach **`Zaawansowane`** i **`Aktualizacje`**, całkowicie eliminując wystawanie zawartości poza górną i dolną krawędź okna.
+* **Naprawiony pipeline silnika gry `game.app`:**
+  * Przeniesiono konfigurację źródeł silnika do `MACOS-Launcher/xxxots-app/upstream.conf`, naprawiono obsługę ścieżek roboczych w `.github/workflows/build-macos-game-engine.yml` oraz zaktualizowano akcje CI do Node.js 24.
+
+### 🪟 Tylko Windows
+
+* **Czysta kompilacja CI bez ostrzeżeń:**
+  * Zaktualizowano `vite.config.ts` (`import.meta.dirname`), usunięto nieużywaną stałą z `self_update.rs` oraz zaktualizowano akcje GitHub Actions do Node.js 24.
 
 ---
 
 <a id="v1-2-0"></a>
-## 🌐 macOS & Windows — `v1.2.0` [2026-12-24]
+## 🌐 macOS & Windows — `v1.2.0` [2026-12-25]
 
-**Automatyczny aktualizator nakładki BarbelMods (SHA-256), nowa zakładka Ustawienia → Aktualizacje oraz pełna zielona animacja „Zaktualizowano!”**
+**Automatyczny aktualizator nakładki BarbelMods (SHA-256), nowa zakładka Ustawienia → Aktualizacje, natywny silnik macOS `game.app` (`game-release`) z Live-Reload 8/8 oraz pełna zielona animacja „Zaktualizowano!”**
 
 ### 🌐 Wspólne zmiany (macOS & Windows)
 
@@ -39,30 +68,49 @@
 #### 🔒 Bezpieczeństwo i stabilność
 
 * **Walidacja źródeł i ścieżek `mods-manifest.json`:** każdy URL pliku w manifeście nakładki jest weryfikowany względem ścisłej białej listy (`https://raw.githubusercontent.com/barbeldsgn/xxxOTS-Client-unofficial/` oraz `https://github.com/barbeldsgn/xxxOTS-Client-unofficial/`), a ścieżki docelowe są ściśle ograniczone do `mods/xxxotsrc.lua` i `mods/barbel_mods/**` (ochrona przed traversal `..`).
+* **Bezpieczniejsze pełne odinstalowanie (macOS & Windows):** zablokowano możliwość usunięcia katalogów systemowych i współdzielonych katalogów użytkownika (m.in. Pulpit, Pobrane, Dokumenty, katalog główny dysku, OneDrive, AppData); na Windows całkowicie usunięto wywołania `cmd.exe` (zastąpione skryptem PowerShell z `-LiteralPath`, usuwającym wyłącznie znane pliki i foldery XXXOTS).
+* **Atomowy zapis z rollbackiem, limity pobierania i CSP:** zabezpieczono zapisy plików gry, konfiguracji i podmianę paczek `.app` przed utratą danych przy awarii (kopie zapasowe z automatycznym przywracaniem), dodano twarde limity rozmiaru manifestów i plików z ochroną przed bombami dekompresji, ścisłą walidację adresów HTTPS/domen w self-updaterze oraz jawną politykę Content Security Policy (CSP) w aplikacji Windows.
+* **Strumieniowe pobieranie `.zip` i stabilniejsza obsługa błędów:** na Windows pełny fallback `.zip` pobiera się strumieniowo prosto na dysk (eliminując szczyt ~600 MB w RAM); dodano czytelne sygnalizowanie błędów sieciowych BarbelMods (`błąd sieci`) oraz baner błędów akcji w interfejsie zamiast cichych błędów.
 * **Blokada aktualizacji przy uruchomionej grze:** uruchomienie jakiejkolwiek aktualizacji (klienta bazowego lub samego BarbelMods) jest blokowane zarówno w UI (`GRA JEST URUCHOMIONA` / `Zamknij grę`), jak i w logice/backendzie launchera, dopóki dla danego serwera działa otwarte okno klienta.
 * **System ochrony plików `ProtectionRuleSet` v4:** zaktualizowano wbudowane reguły domyślne do schematu `v4` z ochroną `mods/xxxotsrc.lua` i `mods/barbel_mods/**` (z automatycznym przywracaniem reguł przy ponownym włączeniu BarbelMods).
 
 #### 🔧 Zmieniono i uporządkowano
 
-* **Podbicie wersji launchera do `v1.2.0`** w interfejsie (lewy dolny róg stopki oraz zakładka `Aktualizacje`), nagłówkach `User-Agent`, plikach konfiguracji (`Info.plist`, `Cargo.toml`, `tauri.conf.json`, `package.json`) oraz dokumentacji architektury.
-* **Wspólny katalog zasobów `assets/`:** ujednolicono grafiki UI launchera w jednym wspólnym katalogu dla macOS i Windows (z obsługą w `vite.config.ts`).
+* **Dynamiczne wersjonowanie launchera (`v1.2.0`):** usunięto wpisane na sztywno numery wersji z kodu źródłowego obu platform — macOS odczytuje wersję z `Contents/Info.plist`, a Windows z `Cargo.toml` / `package.json`, które workflow wydawniczy `.github/workflows/release.yml` automatycznie uzupełnia na podstawie `CHANGELOG.md`.
+* **Wspólny katalog zasobów `assets/`:** ujednolicono grafiki UI launchera w jednym wspólnym katalogu dla macOS i Windows (z obsługą w `vite.config.ts` i `scripts/build-windows.ps1`).
 * **Niezależne wersjonowanie per-OS w self-updaterze:** zachowano pełną obsługę niezależnych wersji platformowych (`macos.version` / `windows.version`) w manifeście `launcher-manifest.json`.
+* **Poprawki UI i trybu jednego serwera:** naprawiono wskazywanie aktywnego serwera w oknie odinstalowania w trybie jednego serwera oraz przeniesiono okna dialogowe bezpośrednio do głównej ramki launchera (`880 × 520`), eliminując ucinanie przez warstwy animowane.
 
 #### 🗑️ Usunięto
 
-* **Usunięcie starego `mods/game_barbel/`:** całkowicie usunięto z kodu (`main.swift`, `windows_ops.rs`, `protection.rs`) i domyślnych reguł ochrony archiwalny generator szkieletu oraz reguły `mods/game_barbel/**`.
+* **Usunięcie starego `mods/game_barbel/`:** całkowicie usunięto z kodu (`MACOS-Launcher/_mac_launcher_src/`, `windows_ops.rs`, `protection.rs`) i domyślnych reguł ochrony archiwalny generator szkieletu oraz reguły `mods/game_barbel/**`.
 
 ### 🍎 Tylko macOS
 
-* Rozszerzono `MACOS-Launcher/_mac_launcher_src/main.swift` o modele `BarbelModsManifestJSON`, `BarbelModsFileEntry` i `BarbelModsLocalState`, per-serwerowe pola `enableBarbelModsLong` / `enableBarbelModsUltra` (z migracją starszego `enableBarbelMods`), walidację `isAllowedBarbelModsURL` / `normalizeBarbelModsRelPath`, równoległe pobieranie przez `DispatchSemaphore` (max 6 połączeń) z retry/backoff oraz metody `hasBarbelModsLeftovers(for:checkSharedRules:)` i `disableBarbelModsAndCleanup(for:newOptions:newProtection:removeFiles:completion:)`.
-* Zaktualizowano `InlineOptionsView` i `SettingsTabButton` do układu 4 zakładek w jednym rzędzie z zakładką **`Aktualizacje`**, przyciskiem **`Napraw .app (Long)` / `Napraw .app (ULTRA)`**, kartą BarbelMods z dwoma niezależnymi przełącznikami (`XXXOTS Long` / `XXXOTS ULTRA`) i per-serwerowym statusem wersji oraz 3-opcjowym modalem czyszczenia w `ContentView`.
+* Przeprowadzono czysty refaktor monolitycznego `main.swift` na modularną strukturę 27 plików `.swift` w `MACOS-Launcher/_mac_launcher_src/` (`AppEntry.swift`, `Core/`, `Networking/`, `Model/`, `UI/`, `UI/Settings/`) z automatycznym zbieraniem plików podczas kompilacji w CI.
+* Dodano modele `BarbelModsManifestJSON`, `BarbelModsFileEntry` i `BarbelModsLocalState`, per-serwerowe pola `enableBarbelModsLong` / `enableBarbelModsUltra` (z migracją starszego `enableBarbelMods`), dynamiczne źródło wersji `launcherAppVersion`, walidację `isAllowedBarbelModsURL` / `normalizeBarbelModsRelPath`, równoległe pobieranie przez `DispatchSemaphore` (max 6 połączeń) z retry/backoff oraz metody `hasBarbelModsLeftovers(for:checkSharedRules:)` i `disableBarbelModsAndCleanup(for:newOptions:newProtection:removeFiles:completion:)`.
+* Utwardzono warstwę sieciową i plikową: weryfikacja zakresu `RangeHTTPClient` z twardymi limitami `maxBytes` i zwalnianiem sesji (`finishTasksAndInvalidate`), strumieniowe SHA-256, atomowa podmiana paczki `.app` z rollbackiem kopii zapasowej, wątkowo bezpieczne `DateFormatters` oraz ochrona `forbiddenRoots` w `fullUninstall()`.
+* Zaktualizowano `InlineOptionsView` i `SettingsTabButton` do układu 4 zakładek w jednym rzędzie z zakładką **`Aktualizacje`**, przyciskiem **`Napraw .app (Long)` / `Napraw .app (ULTRA)`**, kartą BarbelMods z dwoma niezależnymi przełącznikami (`XXXOTS Long` / `XXXOTS ULTRA`), per-serwerowym statusem wersji / błędów sieciowych oraz 3-opcjowym modalem czyszczenia w `ContentView`.
 * Zaktualizowano `MainActionButtonView` o pełną szmaragdowo-zieloną płytę **`Zaktualizowano!`** z efektem shine i płynnym przejściem w **`Graj`**, etykietę zakresu aktualizacji oraz stan blokady przy uruchomionym kliencie.
 * Usunięto przestarzałą metodę `ensureBarbelModsScaffold` i zaktualizowano `ProtectionRuleSet` do wersji `4` z metodami `ensuringBarbelModsRules()` i `removingBarbelModsRules()`.
+* **Natywny silnik `game.app` w repozytorium (`MACOS-Launcher/xxxots-app/`) i dedykowany workflow CI (`.github/workflows/build-macos-game-engine.yml`):**
+  * Dodano powtarzalny pipeline budowania natywnego klienta OTClient (`arm64`, C++23, macOS 14.0+, `vcpkg` `arm64-osx`) oparty na przypiętym commicie `opentibiabr/otclient` (`upstream.env`) oraz 4 izolowanych łatkach (`01-cocoa-window-and-options.patch`, `02-textedit-mac-focus-and-hotkeys.patch`, `03-client-titlebar-hooks.patch`, `04-xxxots-server-compat.patch`, w tym pełna obsługa protokołu XXXOTS: `rewardChestCollect`, `taskHuntingAction`, `httplogin` i poprawki fontów/grafiki).
+  * Dodano skrypt `build_macos_template.sh` automatycznie budujący podpisany ad-hoc szablon `OTClientTemplate.app.zip` (z weryfikacją `lipo`, `otool -L`, `codesign --verify --strict`, osadzonym `XXXOTSBuildDate` w `Info.plist` i generowaniem `mac_client.json`).
+  * Dodano odizolowany workflow `.github/workflows/build-macos-game-engine.yml` z szybkim etapem Fail-Fast kompilacji Swift (`macos-latest`), cache'owaniem `vcpkg` + `ccache` (limit 2 GB), trybem dry-run (`publish_release: false`) oraz atomową publikacją (`OTClientTemplate.app.zip` → `mac_client.json`) wyłącznie pod stałym, płaskim tagiem Pre-release **`game-release`** (bez dotykania głównego `releases/latest`, `launcher-manifest.json` ani buildów Windowsa).
+* **Live-Reload 8/8 opcji klienta bez restartu gry (Darwin Notification):**
+  * Zapisanie zmian w ustawieniach launchera (`applyAndSaveAppOptions`) aktualizuje `mac_options.cfg` i rozsyła natywną notyfikację Darwin `com.xxxots.launcher.macOptionsChanged` (`CFNotificationCenterGetDarwinNotifyCenter()`, 0% narzutu CPU/GPU, bez pollingu).
+  * Uruchomione okna `game.app` natychmiast przeładowują wszystkie 8 opcji na żywo (ponowne wczytanie `mac_options.cfg`, wywołanie `internalInitKeyMap()` na aktywnym oknie oraz przełączenie strażnika `block_ctrl_arrows` przez SkyLight / `CGEventTap`), a launcher pomija przebudowę paczek `.app`, gdy gra jest uruchomiona.
+* **Kanał `game-release`, przełącznik aktualizacji `.app`, animacja i przypomnienie o Dostępności (Accessibility):**
+  * Podłączono pełny schemat `MacClientManifestJSON` (`version`, `buildDate`, `arch`, `minMacOS`, `otclientCommit`, `patchesSha256`, `templateUrl`, `templateSha256`, `templateSize`) wskazujący na Pre-release `game-release`, z cichą obsługą HTTP 404 (brak opublikowanego jeszcze silnika) oraz opcjonalnym nadpisaniem testowym `XXXOTS_MAC_CLIENT_JSON_URL` (z obsługą loopback `http://127.0.0.1` / `localhost`).
+  * Dodano w **`Ustawienia → Aktualizacje`** przełącznik **`Automatyczne aktualizacje klienta (.app)`** (`autoUpdateGameApp`, domyślnie `true`, zapis w `launcher_mac_options.json` z pełną kompatybilnością wsteczną), status zainstalowanej i dostępnej wersji/daty `game.app` oraz ręczne wywołanie aktualizacji/naprawy.
+  * Dodano 4-etapową, animowaną aktualizację `.app` (`downloading` → `verifying` → `replacing` → `done`) z weryfikacją SHA-256 i automatycznym odroczeniem (`.deferredRunning`), gdy działa okno klienta gry.
+  * Po każdej podmianie lub naprawie binarki `.app` (zmiana podpisu ad-hoc / `CDHash` dla `CGEventTap`) launcher wyświetla dyskretny baner z przyciskiem szybkiego otwarcia **Ustawienia systemowe → Prywatność i ochrona → Dostępność** (`Privacy_Accessibility`) oraz zapisuje przypomnienie w logu.
 
 ### 🪟 Tylko Windows
 
-* Dodano nowy moduł backendu Rust `src-tauri/src/barbel_mods.rs` (pobieranie `mods-manifest.json`, walidacja białej listy URL i ścieżek, niezależny diff SHA-256, semafor max 6 równoległych pobrań z retry/backoff, atomowy zapis, sprzątanie starych plików oraz odinstalowanie z przywróceniem bazowego `mods/xxxotsrc.lua`) oraz komendy Tauri `has_barbel_mods_leftovers` i `disable_barbel_mods_and_cleanup` działające w zakresie wybranego serwera (z zachowaniem wspólnych reguł ochrony, jeśli drugi serwer nadal używa BarbelMods).
-* Dodano moduł `src/utils/barbelMods.ts` wraz z testami jednostkowymi `src/utils/barbelMods.test.ts` (12 testów w `node:test`, w tym migracja `enableBarbelMods` → `enableBarbelModsLong`/`enableBarbelModsUltra`) oraz dev-proxy `/api/barbel-mods-manifest` w `vite.config.ts` dla podglądu przeglądarkowego.
+* Dodano nowy moduł backendu Rust `src-tauri/src/barbel_mods.rs` (pobieranie `mods-manifest.json`, walidacja białej listy URL i ścieżek, niezależny diff SHA-256, semafor max 6 równoległych pobrań z retry/backoff, atomowy zapis, sprzątanie starych plików oraz odinstalowanie z przywróceniem wyłącznie bazowego `mods/xxxotsrc.lua` przez `restore_specific_manifest_entries`) oraz komendy Tauri `has_barbel_mods_leftovers` i `disable_barbel_mods_and_cleanup` działające w zakresie wybranego serwera.
+* Utwardzono backend Rust i wydajność: strumieniowy fallback `.zip` prosto na dysk (`run_full_zip_fallback`), atomowy zapis z rollbackiem (`atomic_write_file_windows`), całkowite usunięcie `cmd.exe` (natywny `tauri-plugin-opener` + bezpieczny skrypt PowerShell z `-LiteralPath` i walidacją katalogu docelowego z testami jednostkowymi), ścisła walidacja URL w `self_update.rs` i `open_external_url`, jawne CSP w `tauri.conf.json`, cache `ProtectionMatcher` po `mtime`, lekkie skanowanie uruchomionych okien gry (`sysinfo`), RAII-blokada `BusyGuard` oraz równoległe odświeżanie BarbelMods przez `tokio::sync::watch`.
+* Dodano moduł `src/utils/barbelMods.ts` wraz z testami jednostkowymi `src/utils/barbelMods.test.ts` (12 testów w `node:test`), globalny zamykalny baner błędów akcji w `App.tsx`, automatyczne sprawdzanie `tsc`, testów frontendu i `cargo test` w zadaniu Windows CI (`.github/workflows/release.yml`) oraz dev-proxy `/api/barbel-mods-manifest` w `vite.config.ts`.
 * Zaktualizowano `InlineSettingsView.tsx`, `MainActionButton.tsx`, `SingleServerView.tsx`, `App.tsx`, `bridge.ts`, `protection.rs` i `models.rs` z zachowaniem pełnego 1:1 parytetu wizualnego i funkcjonalnego względem wersji macOS.
 
 ---

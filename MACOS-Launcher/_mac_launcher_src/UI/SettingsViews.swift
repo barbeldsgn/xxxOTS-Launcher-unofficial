@@ -456,6 +456,20 @@ struct InlineOptionsView: View {
     let barbelModsRemoteVersion: String?
     let barbelModsWikiDate: String?
     let barbelModsError: String?
+    let localGameAppVersion: String?
+    let localGameAppBuildDate: String?
+    let remoteGameAppManifest: MacClientManifestJSON?
+    let gameAppUpdateStage: GameAppUpdateStage
+    let gameAppUpdateProgress: Double
+    let gameAppUpdateStatusText: String
+    let gameAppUpdateBytesDone: Int64
+    let gameAppUpdateBytesTotal: Int64
+    let canCheckGameAppUpdate: Bool
+    let onCheckGameAppUpdate: () -> Void
+    let showAccessibilityReminder: Bool
+    let accessibilityReminderApps: [String]
+    let onOpenAccessibilitySettings: () -> Void
+    let onDismissAccessibilityReminder: () -> Void
     let saveAckToken: Int
     let onRequestFullUninstall: () -> Void
     let onSave: () -> Void
@@ -672,8 +686,8 @@ struct InlineOptionsView: View {
                         .cornerRadius(4)
                 }
             }
-            .padding(.horizontal, 13)
-            .padding(.vertical, 7.5)
+            .padding(.horizontal, 12)
+            .padding(.vertical, 6.5)
             .background(
                 LinearGradient(
                     colors: [accentColor.opacity(0.08), Color.white.opacity(0.025)],
@@ -687,10 +701,11 @@ struct InlineOptionsView: View {
                 .frame(height: 1)
 
             content()
-                .padding(.horizontal, 13)
-                .padding(.vertical, 8)
+                .frame(maxWidth: .infinity, minHeight: 0, maxHeight: .infinity, alignment: .topLeading)
+                .padding(.horizontal, 12)
+                .padding(.vertical, 7)
         }
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        .frame(maxWidth: .infinity, minHeight: 0, maxHeight: .infinity, alignment: .topLeading)
         .background(
             RoundedRectangle(cornerRadius: 10)
                 .fill(Color.black.opacity(0.64))
@@ -704,7 +719,7 @@ struct InlineOptionsView: View {
     }
 
     var body: some View {
-        VStack(spacing: 8.5) {
+        VStack(spacing: 7) {
             // Wyrozniony gorny naglowek Hero + wybor domyslnego serwera
             HStack(spacing: 12) {
                 HStack(spacing: 11) {
@@ -746,7 +761,7 @@ struct InlineOptionsView: View {
 
                 Spacer(minLength: 8)
 
-                VStack(alignment: .trailing, spacing: 5) {
+                VStack(alignment: .trailing, spacing: 4) {
                     HStack(spacing: 7) {
                         Text("Domyślny serwer:")
                             .font(.system(size: 10.5, weight: .semibold))
@@ -831,7 +846,7 @@ struct InlineOptionsView: View {
                 }
             }
             .padding(.horizontal, 14)
-            .padding(.vertical, 6.5)
+            .padding(.vertical, 5.5)
             .background(
                 ZStack {
                     RoundedRectangle(cornerRadius: 11)
@@ -920,7 +935,8 @@ struct InlineOptionsView: View {
                     logTabContent(animOn: animOn)
                 }
             }
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .frame(maxWidth: .infinity, minHeight: 0, maxHeight: .infinity)
+            .layoutPriority(1)
             .clipped()
             .zIndex(1)
             .animation(animOn ? .spring(response: 0.28, dampingFraction: 0.80) : nil, value: activeTab)
@@ -982,10 +998,12 @@ struct InlineOptionsView: View {
                         Button {
                             if activeTab == 0 {
                                 let keepAutoUpd = draft.autoCheckLauncherUpdates
+                                let keepAutoGameApp = draft.autoUpdateGameApp
                                 let keepBarbelLong = draft.enableBarbelModsLong
                                 let keepBarbelUltra = draft.enableBarbelModsUltra
                                 var defaults = AppPatchOptions()
                                 defaults.autoCheckLauncherUpdates = keepAutoUpd
+                                defaults.autoUpdateGameApp = keepAutoGameApp
                                 defaults.enableBarbelModsLong = keepBarbelLong
                                 defaults.enableBarbelModsUltra = keepBarbelUltra
                                 if animOn {
@@ -1000,11 +1018,13 @@ struct InlineOptionsView: View {
                                 if animOn {
                                     withAnimation(.spring(response: 0.28, dampingFraction: 0.78)) {
                                         draft.autoCheckLauncherUpdates = true
+                                        draft.autoUpdateGameApp = true
                                         draft.enableBarbelModsLong = true
                                         draft.enableBarbelModsUltra = false
                                     }
                                 } else {
                                     draft.autoCheckLauncherUpdates = true
+                                    draft.autoUpdateGameApp = true
                                     draft.enableBarbelModsLong = true
                                     draft.enableBarbelModsUltra = false
                                 }
@@ -1104,12 +1124,13 @@ struct InlineOptionsView: View {
                     onTap: triggerSaveInPlace
                 )
             }
-            .frame(height: 38)
+            .frame(height: 34)
             .animation(animOn ? .easeInOut(duration: 0.22) : nil, value: isUltraTheme)
         }
-        .padding(.horizontal, 22)
-        .padding(.top, 9)
-        .padding(.bottom, 8)
+        .padding(.horizontal, 20)
+        .padding(.top, 8)
+        .padding(.bottom, 6)
+        .frame(maxWidth: .infinity, minHeight: 0, maxHeight: .infinity, alignment: .top)
         .onChange(of: saveAckToken) { _, newToken in
             if newToken > 0 {
                 showSavedCelebration()

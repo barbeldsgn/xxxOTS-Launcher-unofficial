@@ -5,19 +5,102 @@ extension LauncherModel {
     // MARK: - Rozwiazywanie szablonu klienta macOS (zdalny manifest + cache + lokalny fallback)
 
     private enum ResolvedTemplateSource {
-        case zip(url: URL, sha256: String?, label: String)
-        case appBundle(url: URL, label: String)
+        case zip(url: URL, sha256: String?, version: String?, buildDate: String?, label: String)
+        case appBundle(url: URL, version: String?, buildDate: String?, label: String)
 
         var sha256: String? {
             switch self {
-            case .zip(_, let sha, _): return sha
+            case .zip(_, let sha, _, _, _): return sha
             case .appBundle: return nil
+            }
+        }
+
+        var version: String? {
+            switch self {
+            case .zip(_, _, let v, _, _): return v
+            case .appBundle(_, let v, _, _): return v
+            }
+        }
+
+        var buildDate: String? {
+            switch self {
+            case .zip(_, _, _, let d, _): return d
+            case .appBundle(_, _, let d, _): return d
             }
         }
     }
 
-    func fetchRemoteClientManifest(forceRefresh: Bool = false, allowWhenCancelled: Bool = false) -> MacClientManifestJSON? {
-        let rawURL = Tuning.macClientManifestURL.trimmingCharacters(in: .whitespacesAndNewlines)
+    func isAnyGameRunning(for targetProfiles: [ServerProfile]? = nil) -> Bool {
+        let list = targetProfiles ?? profiles
+        for p in list {
+            if !NSRunningApplication.runningApplications(withBundleIdentifier: p.bundleId).isEmpty {
+                return true
+            }
+        }
+        return false
+    }
+
+    private func readBundleVersionAndBuildDate(at appURL: URL) -> (version: String?, buildDate: String?) {
+        let plistURL = appURL.appendingPathComponent("Contents/Info.plist")
+        guard let data = try? Data(contentsOf: plistURL),
+              let dict = try? PropertyListSerialization.propertyList(from: data, options: [], format: nil) as? [String: Any] else {
+            return (nil, nil)
+        }
+        let ver = (dict["CFBundleShortVersionString"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let buildDate = (dict["XXXOTSBuildDate"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+        return (ver?.isEmpty == false ? ver : nil, buildDate?.isEmpty == false ? buildDate : nil)
+    }
+
+    func refreshLocalGameAppVersionDisplay() {
+        let meta = readMacMeta()
+        let fm = FileManager.default
+        let preferredId = currentOptions().defaultServerId
+        let orderedProfiles = profiles.sorted { ($0.id == preferredId ? 0 : 1) < ($1.id == preferredId ? 0 : 1) }
+
+        var resolvedVersion: String? = nil
+        var resolvedBuildDate: String? = nil
+
+        for p in orderedProfiles {
+            let app = appURL(for: p)
+            if fm.fileExists(atPath: app.path) {
+                let metaVer = meta.installedTemplateVersion[p.id]?.trimmingCharacters(in: .whitespacesAndNewlines)
+                let metaDate = meta.installedTemplateBuildDate[p.id]?.trimmingCharacters(in: .whitespacesAndNewlines)
+                let plistInfo = readBundleVersionAndBuildDate(at: app)
+                if let v = (metaVer?.isEmpty == false ? metaVer : plistInfo.version) {
+                    resolvedVersion = v
+                }
+                if let d = (metaDate?.isEmpty == false ? metaDate : plistInfo.buildDate) {
+                    resolvedBuildDate = d
+                }
+                if resolvedVersion != nil {
+                    break
+                }
+            }
+        }
+
+        if resolvedVersion == nil, let cachedV = meta.cachedTemplateVersion, !cachedV.isEmpty {
+            resolvedVersion = cachedV
+            if resolvedBuildDate == nil {
+                resolvedBuildDate = meta.cachedTemplateBuildDate
+            }
+        }
+
+        DispatchQueue.main.async {
+            self.localGameAppVersion = resolvedVersion
+            self.localGameAppBuildDate = resolvedBuildDate
+        }
+    }
+
+    func fetchRemoteClientManifest(
+        forceRefresh: Bool = false,
+        allowWhenCancelled: Bool = false,
+        ignoreAutoUpdateToggle: Bool = false
+    ) -> MacClientManifestJSON? {
+        guard ignoreAutoUpdateToggle || currentOptions().autoUpdateGameApp else {
+            return nil
+        }
+
+        let rawURL = Tuning.activeMacClientManifestURL.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !rawURL.isEmpty else { return nil }
 
         if !forceRefresh {
@@ -30,7 +113,7 @@ extension LauncherModel {
         }
 
         do {
-            let url = try validatedHTTPSURL(rawURL)
+            let url = try validatedMacClientURL(rawURL)
             let data = try fetchWithRetry(url: url, maxBytes: 1_048_576, allowWhenCancelled: allowWhenCancelled)
             let decoded = try JSONDecoder().decode(MacClientManifestJSON.self, from: data)
             let arch = decoded.arch.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
@@ -43,17 +126,47 @@ extension LauncherModel {
                 log("OSTRZEŻENIE: Zdalny manifest klienta nie zawiera templateSha256.")
                 return nil
             }
-            _ = try validatedHTTPSURL(decoded.templateUrl)
+            _ = try validatedMacClientURL(decoded.templateUrl)
 
             templateManifestLock.lock()
             cachedRemoteTemplateManifest = decoded
+            hasLoggedGameRelease404 = false
             templateManifestLock.unlock()
+
+            DispatchQueue.main.async {
+                self.remoteGameAppManifest = decoded
+                if self.gameAppUpdateStage == .unavailable {
+                    self.gameAppUpdateStage = .idle
+                    self.gameAppUpdateStatusText = ""
+                }
+            }
             return decoded
         } catch {
             if !allowWhenCancelled && isCancelled() {
                 return nil
             }
-            log("OSTRZEŻENIE: Nie udało się pobrać zdalnego manifestu klienta macOS (\(error.localizedDescription)) — używam lokalnego fallbacku.")
+            let ns = error as NSError
+            if ns.domain == "HTTP" && ns.code == 404 {
+                templateManifestLock.lock()
+                let shouldLog = !hasLoggedGameRelease404
+                hasLoggedGameRelease404 = true
+                cachedRemoteTemplateManifest = nil
+                templateManifestLock.unlock()
+
+                if shouldLog {
+                    log("Kanał \(Tuning.gameReleaseTag): brak opublikowanego mac_client.json (HTTP 404) — używam lokalnego szablonu.")
+                }
+                DispatchQueue.main.async {
+                    self.remoteGameAppManifest = nil
+                    if !self.gameAppUpdateStage.isActive && self.gameAppUpdateStage != .done {
+                        self.gameAppUpdateStage = .unavailable
+                        self.gameAppUpdateStatusText = "Kanał \(Tuning.gameReleaseTag) oczekuje na publikację"
+                    }
+                }
+                return nil
+            }
+
+            log("OSTRZEŻENIE: Nie udało się pobrać mac_client.json (\(error.localizedDescription)) — używam lokalnego fallbacku.")
             templateManifestLock.lock()
             let existing = cachedRemoteTemplateManifest
             templateManifestLock.unlock()
@@ -63,7 +176,9 @@ extension LauncherModel {
 
     private func ensureRemoteTemplateDownloaded(
         manifest: MacClientManifestJSON,
-        allowWhenCancelled: Bool = false
+        allowWhenCancelled: Bool = false,
+        onDownloadProgress: ((Int64, Int64) -> Void)? = nil,
+        onBeforeVerify: (() -> Void)? = nil
     ) throws -> URL {
         let fm = FileManager.default
         let expectedSha = manifest.templateSha256.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
@@ -71,22 +186,45 @@ extension LauncherModel {
         if fm.fileExists(atPath: cachedTemplateZipURL.path),
            let localSha = try? sha256File(at: cachedTemplateZipURL),
            localSha.lowercased() == expectedSha {
+            let attrs = try? fm.attributesOfItem(atPath: cachedTemplateZipURL.path)
+            let fileSize = (attrs?[.size] as? NSNumber)?.int64Value ?? (manifest.templateSize ?? 0)
+            onDownloadProgress?(fileSize, fileSize)
+            onBeforeVerify?()
+            updateMeta { meta in
+                meta.cachedTemplateVersion = manifest.version
+                meta.cachedTemplateBuildDate = manifest.buildDate
+                meta.cachedTemplateSha256 = expectedSha
+            }
             return cachedTemplateZipURL
         }
 
-        let templateURL = try validatedHTTPSURL(manifest.templateUrl)
+        let templateURL = try validatedMacClientURL(manifest.templateUrl)
         try fm.createDirectory(at: templateCacheDirURL, withIntermediateDirectories: true)
 
-        log("Pobieranie zdalnego szablonu klienta macOS v\(manifest.version) (arm64)...")
+        let expectedTotal: Int64 = max(0, manifest.templateSize ?? 0)
+        var bytesDone: Int64 = 0
+        let progressLock = NSLock()
+
+        log("Pobieranie zdalnego szablonu klienta macOS v\(manifest.version) (\(manifest.arch))...")
         let data = try fetchWithRetry(
             url: templateURL,
             maxBytes: Tuning.maxTemplateZipSize,
-            allowWhenCancelled: allowWhenCancelled
+            allowWhenCancelled: allowWhenCancelled,
+            onBytesReceived: onDownloadProgress == nil ? nil : { delta in
+                progressLock.lock()
+                bytesDone = max(0, bytesDone + delta)
+                let cur = bytesDone
+                progressLock.unlock()
+                onDownloadProgress?(cur, max(expectedTotal, cur))
+            }
         )
 
         if !allowWhenCancelled && isCancelled() {
             throw URLError(.cancelled)
         }
+
+        onDownloadProgress?(Int64(data.count), max(expectedTotal, Int64(data.count)))
+        onBeforeVerify?()
 
         let actualSha = sha256Data(data).lowercased()
         guard actualSha == expectedSha else {
@@ -110,26 +248,41 @@ extension LauncherModel {
         }
         let _ = runShell(["/usr/bin/xattr", "-cr", cachedTemplateZipURL.path])
 
+        updateMeta { meta in
+            meta.cachedTemplateVersion = manifest.version
+            meta.cachedTemplateBuildDate = manifest.buildDate
+            meta.cachedTemplateSha256 = expectedSha
+        }
+
         log("Zapisano zweryfikowany szablon w .mac_template_cache/OTClientTemplate.app.zip (v\(manifest.version)).")
         return cachedTemplateZipURL
     }
 
     private func resolveLocalFallbackTemplate() -> ResolvedTemplateSource? {
         let fm = FileManager.default
+        let meta = readMacMeta()
         if fm.fileExists(atPath: cachedTemplateZipURL.path) {
             let sha = try? sha256File(at: cachedTemplateZipURL).lowercased()
-            return .zip(url: cachedTemplateZipURL, sha256: sha, label: ".mac_template_cache/OTClientTemplate.app.zip")
+            let matchesMeta = (sha != nil && meta.cachedTemplateSha256?.lowercased() == sha)
+            return .zip(
+                url: cachedTemplateZipURL,
+                sha256: sha,
+                version: matchesMeta ? meta.cachedTemplateVersion : nil,
+                buildDate: matchesMeta ? meta.cachedTemplateBuildDate : nil,
+                label: ".mac_template_cache/OTClientTemplate.app.zip"
+            )
         }
         if fm.fileExists(atPath: baseDirTemplateZipURL.path) {
             let sha = try? sha256File(at: baseDirTemplateZipURL).lowercased()
-            return .zip(url: baseDirTemplateZipURL, sha256: sha, label: "OTClientTemplate.app.zip (katalog launchera)")
+            return .zip(url: baseDirTemplateZipURL, sha256: sha, version: nil, buildDate: nil, label: "OTClientTemplate.app.zip (katalog launchera)")
         }
         if let zipURL = embeddedZipURL {
             let sha = try? sha256File(at: zipURL).lowercased()
-            return .zip(url: zipURL, sha256: sha, label: "wbudowany OTClientTemplate.app.zip")
+            return .zip(url: zipURL, sha256: sha, version: nil, buildDate: nil, label: "wbudowany OTClientTemplate.app.zip")
         }
         if let embApp = embeddedAppURL {
-            return .appBundle(url: embApp, label: "wbudowany OTClientTemplate.app")
+            let info = readBundleVersionAndBuildDate(at: embApp)
+            return .appBundle(url: embApp, version: info.version, buildDate: info.buildDate, label: "wbudowany OTClientTemplate.app")
         }
         return nil
     }
@@ -137,21 +290,68 @@ extension LauncherModel {
     private func resolveActiveTemplate(
         allowNetworkDownload: Bool,
         forceRefreshManifest: Bool = false,
-        allowWhenCancelled: Bool = false
+        allowWhenCancelled: Bool = false,
+        explicitManifest: MacClientManifestJSON? = nil
     ) -> ResolvedTemplateSource? {
-        let rawManifestURL = Tuning.macClientManifestURL.trimmingCharacters(in: .whitespacesAndNewlines)
-        if !rawManifestURL.isEmpty,
+        if let explicit = explicitManifest {
+            let expectedSha = explicit.templateSha256.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            if FileManager.default.fileExists(atPath: cachedTemplateZipURL.path),
+               let localSha = try? sha256File(at: cachedTemplateZipURL),
+               localSha.lowercased() == expectedSha {
+                return .zip(
+                    url: cachedTemplateZipURL,
+                    sha256: expectedSha,
+                    version: explicit.version,
+                    buildDate: explicit.buildDate,
+                    label: "zweryfikowany szablon v\(explicit.version)"
+                )
+            }
+            if allowNetworkDownload {
+                do {
+                    let cachedURL = try ensureRemoteTemplateDownloaded(manifest: explicit, allowWhenCancelled: allowWhenCancelled)
+                    return .zip(
+                        url: cachedURL,
+                        sha256: expectedSha,
+                        version: explicit.version,
+                        buildDate: explicit.buildDate,
+                        label: "zdalny manifest v\(explicit.version)"
+                    )
+                } catch {
+                    if !allowWhenCancelled && isCancelled() {
+                        return nil
+                    }
+                    log("OSTRZEŻENIE: Pobieranie zdalnego szablonu nie powiodło się (\(error.localizedDescription)) — próbuję lokalnego fallbacku.")
+                }
+            }
+        }
+
+        let autoEnabled = currentOptions().autoUpdateGameApp
+        let rawManifestURL = Tuning.activeMacClientManifestURL.trimmingCharacters(in: .whitespacesAndNewlines)
+        if autoEnabled,
+           !rawManifestURL.isEmpty,
            let manifest = fetchRemoteClientManifest(forceRefresh: forceRefreshManifest, allowWhenCancelled: allowWhenCancelled) {
             let expectedSha = manifest.templateSha256.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
             if FileManager.default.fileExists(atPath: cachedTemplateZipURL.path),
                let localSha = try? sha256File(at: cachedTemplateZipURL),
                localSha.lowercased() == expectedSha {
-                return .zip(url: cachedTemplateZipURL, sha256: expectedSha, label: "zdalny cache v\(manifest.version)")
+                return .zip(
+                    url: cachedTemplateZipURL,
+                    sha256: expectedSha,
+                    version: manifest.version,
+                    buildDate: manifest.buildDate,
+                    label: "zdalny cache v\(manifest.version)"
+                )
             }
             if allowNetworkDownload {
                 do {
                     let cachedURL = try ensureRemoteTemplateDownloaded(manifest: manifest, allowWhenCancelled: allowWhenCancelled)
-                    return .zip(url: cachedURL, sha256: expectedSha, label: "zdalny manifest v\(manifest.version)")
+                    return .zip(
+                        url: cachedURL,
+                        sha256: expectedSha,
+                        version: manifest.version,
+                        buildDate: manifest.buildDate,
+                        label: "zdalny manifest v\(manifest.version)"
+                    )
                 } catch {
                     if !allowWhenCancelled && isCancelled() {
                         return nil
@@ -164,8 +364,10 @@ extension LauncherModel {
     }
 
     func resolveExpectedTemplateInfo(allowWhenCancelled: Bool = true) -> (sha256: String?, zipURL: URL?, fromRemote: Bool) {
-        let rawManifestURL = Tuning.macClientManifestURL.trimmingCharacters(in: .whitespacesAndNewlines)
-        if !rawManifestURL.isEmpty,
+        let autoEnabled = currentOptions().autoUpdateGameApp
+        let rawManifestURL = Tuning.activeMacClientManifestURL.trimmingCharacters(in: .whitespacesAndNewlines)
+        if autoEnabled,
+           !rawManifestURL.isEmpty,
            let manifest = fetchRemoteClientManifest(forceRefresh: false, allowWhenCancelled: allowWhenCancelled) {
             let expectedSha = manifest.templateSha256.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
             let zipOpt = FileManager.default.fileExists(atPath: cachedTemplateZipURL.path) ? cachedTemplateZipURL : nil
@@ -173,13 +375,336 @@ extension LauncherModel {
         }
         if let local = resolveLocalFallbackTemplate() {
             switch local {
-            case .zip(let url, let sha, _):
+            case .zip(let url, let sha, _, _, _):
                 return (sha, url, false)
             case .appBundle:
                 return (nil, nil, false)
             }
         }
         return (nil, nil, false)
+    }
+
+    // MARK: - Bezpieczna animowana aktualizacja silnika game.app (game-release)
+
+    func installedProfilesNeedingTemplateUpdate(for manifest: MacClientManifestJSON) -> [ServerProfile] {
+        let fm = FileManager.default
+        let meta = readMacMeta()
+        let expectedSha = manifest.templateSha256.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard !expectedSha.isEmpty else { return [] }
+
+        var targets: [ServerProfile] = []
+        for p in profiles {
+            let dir = folderURL(for: p)
+            let app = appURL(for: p)
+            let hasFiles = fm.fileExists(atPath: dir.appendingPathComponent("init.lua").path)
+            let hasApp = fm.fileExists(atPath: app.path)
+            guard hasFiles || hasApp else { continue }
+
+            let installedSha = meta.installedTemplateSha256[p.id]?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() ?? ""
+            if installedSha != expectedSha || !hasApp {
+                targets.append(p)
+            }
+        }
+        return targets
+    }
+
+    var hasRemoteGameAppUpdateAvailable: Bool {
+        guard appOptions.autoUpdateGameApp, let manifest = remoteGameAppManifest else { return false }
+        return !installedProfilesNeedingTemplateUpdate(for: manifest).isEmpty
+    }
+
+    func checkAndApplyGameAppUpdateIfNeeded(forceRefresh: Bool = true, isManual: Bool = false) {
+        guard currentOptions().autoUpdateGameApp else {
+            return
+        }
+
+        DispatchQueue.global(qos: .utility).async {
+            if isManual {
+                DispatchQueue.main.async {
+                    if !self.gameAppUpdateStage.isActive {
+                        self.gameAppUpdateStage = .checking
+                        self.gameAppUpdateProgress = 0
+                        self.gameAppUpdateStatusText = "Sprawdzanie kanału \(Tuning.gameReleaseTag)..."
+                    }
+                }
+            }
+
+            guard let manifest = self.fetchRemoteClientManifest(forceRefresh: forceRefresh, allowWhenCancelled: true) else {
+                if isManual {
+                    DispatchQueue.main.async {
+                        if self.gameAppUpdateStage == .checking {
+                            self.gameAppUpdateStage = .unavailable
+                            self.gameAppUpdateStatusText = "Kanał \(Tuning.gameReleaseTag) oczekuje na publikację"
+                        }
+                    }
+                }
+                return
+            }
+
+            let targets = self.installedProfilesNeedingTemplateUpdate(for: manifest)
+            if targets.isEmpty {
+                self.gameAppUpdateLock.lock()
+                self.deferredGameAppManifest = nil
+                self.gameAppUpdateLock.unlock()
+
+                DispatchQueue.main.async {
+                    if self.gameAppUpdateStage == .checking || self.gameAppUpdateStage == .deferredRunning || self.gameAppUpdateStage == .unavailable {
+                        self.gameAppUpdateStage = .idle
+                        self.gameAppUpdateProgress = 0
+                        self.gameAppUpdateStatusText = ""
+                    }
+                }
+                if isManual {
+                    self.log("Silnik game.app jest aktualny (v\(manifest.version)\(manifest.buildDate.map { " • \($0)" } ?? "")).")
+                }
+                return
+            }
+
+            self.performAnimatedGameAppUpdate(manifest: manifest, targetProfiles: targets)
+        }
+    }
+
+    func applyDeferredGameAppUpdateIfReady() {
+        guard currentOptions().autoUpdateGameApp else { return }
+        gameAppUpdateLock.lock()
+        let pending = deferredGameAppManifest
+        gameAppUpdateLock.unlock()
+        guard let manifest = pending else { return }
+        guard !isAnyGameRunning() else { return }
+
+        DispatchQueue.global(qos: .userInitiated).async {
+            let targets = self.installedProfilesNeedingTemplateUpdate(for: manifest)
+            guard !targets.isEmpty else {
+                self.gameAppUpdateLock.lock()
+                self.deferredGameAppManifest = nil
+                self.gameAppUpdateLock.unlock()
+                DispatchQueue.main.async {
+                    if self.gameAppUpdateStage == .deferredRunning {
+                        self.gameAppUpdateStage = .idle
+                        self.gameAppUpdateStatusText = ""
+                    }
+                }
+                return
+            }
+            self.log("Wszystkie okna gry zamknięte — uruchamiam odroczoną aktualizację silnika game.app v\(manifest.version)...")
+            self.performAnimatedGameAppUpdate(manifest: manifest, targetProfiles: targets)
+        }
+    }
+
+    private func performAnimatedGameAppUpdate(manifest: MacClientManifestJSON, targetProfiles: [ServerProfile]) {
+        guard currentOptions().autoUpdateGameApp else { return }
+        guard !targetProfiles.isEmpty else { return }
+
+        guard isBaseDirWritable() else {
+            log("OSTRZEŻENIE: Brak praw zapisu w katalogu launchera — nie można zaktualizować silnika game.app.")
+            return
+        }
+
+        if isAnyGameRunning(for: targetProfiles) {
+            gameAppUpdateLock.lock()
+            let alreadyDeferredSame = (deferredGameAppManifest?.templateSha256.lowercased() == manifest.templateSha256.lowercased())
+            deferredGameAppManifest = manifest
+            gameAppUpdateLock.unlock()
+
+            if !alreadyDeferredSame {
+                log("Wykryto aktualizację silnika game.app v\(manifest.version) — gra jest uruchomiona, podmiana .app nastąpi automatycznie po zamknięciu okien gry.")
+            }
+            DispatchQueue.main.async {
+                self.gameAppUpdateStage = .deferredRunning
+                self.gameAppUpdateProgress = 0
+                self.gameAppUpdateBytesDone = 0
+                self.gameAppUpdateBytesTotal = manifest.templateSize ?? 0
+                self.gameAppUpdateStatusText = "Aktualizacja v\(manifest.version) czeka na zamknięcie okien gry"
+            }
+            return
+        }
+
+        gameAppUpdateLock.lock()
+        if isUpdatingGameApp {
+            gameAppUpdateLock.unlock()
+            return
+        }
+        isUpdatingGameApp = true
+        gameAppUpdateLock.unlock()
+
+        if isBusyNow() {
+            gameAppUpdateLock.lock()
+            isUpdatingGameApp = false
+            deferredGameAppManifest = manifest
+            gameAppUpdateLock.unlock()
+            return
+        }
+
+        resetCancelState()
+        let stageMin = Tuning.minGameAppUpdateStageDuration
+
+        DispatchQueue.main.async {
+            self.isBusy = true
+            self.gameAppUpdateStage = .downloading
+            self.gameAppUpdateProgress = 0.05
+            self.gameAppUpdateBytesDone = 0
+            self.gameAppUpdateBytesTotal = manifest.templateSize ?? 0
+            self.gameAppUpdateStatusText = "Pobieranie szablonu v\(manifest.version)..."
+        }
+
+        defer {
+            gameAppUpdateLock.lock()
+            isUpdatingGameApp = false
+            gameAppUpdateLock.unlock()
+            resetCancelState()
+            DispatchQueue.main.async {
+                self.isBusy = false
+            }
+        }
+
+        let downloadStageStart = Date()
+        do {
+            _ = try ensureRemoteTemplateDownloaded(
+                manifest: manifest,
+                allowWhenCancelled: false,
+                onDownloadProgress: { done, total in
+                    let frac: Double
+                    if total > 0 {
+                        frac = 0.05 + 0.53 * min(1.0, Double(done) / Double(total))
+                    } else {
+                        frac = 0.30
+                    }
+                    DispatchQueue.main.async {
+                        self.gameAppUpdateBytesDone = done
+                        self.gameAppUpdateBytesTotal = total
+                        self.gameAppUpdateProgress = frac
+                    }
+                },
+                onBeforeVerify: {
+                    let elapsed = Date().timeIntervalSince(downloadStageStart)
+                    if elapsed < stageMin {
+                        Thread.sleep(forTimeInterval: stageMin - elapsed)
+                    }
+                    DispatchQueue.main.async {
+                        self.gameAppUpdateStage = .verifying
+                        self.gameAppUpdateProgress = 0.64
+                        self.gameAppUpdateStatusText = "Weryfikacja SHA-256 szablonu..."
+                    }
+                }
+            )
+        } catch {
+            if isCancelled() {
+                log("Anulowano aktualizację silnika game.app.")
+                DispatchQueue.main.async {
+                    self.gameAppUpdateStage = .idle
+                    self.gameAppUpdateProgress = 0
+                    self.gameAppUpdateStatusText = ""
+                }
+                return
+            }
+            log("BŁĄD aktualizacji silnika game.app v\(manifest.version): \(error.localizedDescription)")
+            DispatchQueue.main.async {
+                self.gameAppUpdateStage = .failed(error.localizedDescription)
+                self.gameAppUpdateProgress = 0
+                self.gameAppUpdateStatusText = "Błąd weryfikacji/pobierania: \(error.localizedDescription)"
+            }
+            return
+        }
+
+        Thread.sleep(forTimeInterval: stageMin)
+
+        // Ponowna weryfikacja, czy użytkownik nie uruchomił gry w trakcie pobierania
+        if isAnyGameRunning(for: targetProfiles) {
+            gameAppUpdateLock.lock()
+            deferredGameAppManifest = manifest
+            gameAppUpdateLock.unlock()
+            log("Szablon v\(manifest.version) został zweryfikowany i zapisany w cache — podmiana .app nastąpi po zamknięciu okien gry.")
+            DispatchQueue.main.async {
+                self.gameAppUpdateStage = .deferredRunning
+                self.gameAppUpdateProgress = 0
+                self.gameAppUpdateStatusText = "Szablon v\(manifest.version) gotowy — czeka na zamknięcie okien gry"
+            }
+            return
+        }
+
+        DispatchQueue.main.async {
+            self.gameAppUpdateStage = .replacing
+            self.gameAppUpdateProgress = 0.78
+            self.gameAppUpdateStatusText = "Podmiana paczek .app i podpisywanie ad-hoc..."
+        }
+
+        let replaceStageStart = Date()
+        var replacedApps: [String] = []
+        var anyFailed = false
+
+        for (idx, p) in targetProfiles.enumerated() {
+            if isCancelled() { break }
+            if !NSRunningApplication.runningApplications(withBundleIdentifier: p.bundleId).isEmpty {
+                gameAppUpdateLock.lock()
+                deferredGameAppManifest = manifest
+                gameAppUpdateLock.unlock()
+                log("Pominięto podmianę \(p.appName) — okno gry zostało uruchomione.")
+                anyFailed = true
+                continue
+            }
+
+            let stepProgress = 0.78 + 0.18 * (Double(idx) / Double(max(1, targetProfiles.count)))
+            DispatchQueue.main.async {
+                self.gameAppUpdateProgress = stepProgress
+                self.gameAppUpdateStatusText = "Podmiana \(p.appName)..."
+            }
+
+            let ok = syncBuildBlocking(
+                for: p,
+                allowNetworkDownload: false,
+                explicitManifest: manifest,
+                suppressAccessibilityLog: true
+            )
+            if ok {
+                replacedApps.append(p.appName)
+                DispatchQueue.main.async {
+                    self.states[p.id]?.hasAppBundle = true
+                }
+            } else {
+                anyFailed = true
+            }
+        }
+
+        let replaceElapsed = Date().timeIntervalSince(replaceStageStart)
+        if replaceElapsed < stageMin {
+            Thread.sleep(forTimeInterval: stageMin - replaceElapsed)
+        }
+
+        refreshLocalGameAppVersionDisplay()
+
+        if !replacedApps.isEmpty {
+            markAccessibilityReminderNeeded(for: replacedApps)
+        }
+
+        if !anyFailed && !replacedApps.isEmpty {
+            gameAppUpdateLock.lock()
+            deferredGameAppManifest = nil
+            gameAppUpdateLock.unlock()
+            log("SUKCES: Zaktualizowano silnik game.app do v\(manifest.version) (\(replacedApps.joined(separator: ", "))).")
+            DispatchQueue.main.async {
+                self.gameAppUpdateStage = .done
+                self.gameAppUpdateProgress = 1.0
+                self.gameAppUpdateStatusText = "Gotowe — silnik v\(manifest.version)"
+            }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 5.0) { [weak self] in
+                guard let self = self, self.gameAppUpdateStage == .done else { return }
+                self.gameAppUpdateStage = .idle
+                self.gameAppUpdateProgress = 0
+                self.gameAppUpdateStatusText = ""
+            }
+        } else if isAnyGameRunning(for: targetProfiles) {
+            DispatchQueue.main.async {
+                self.gameAppUpdateStage = .deferredRunning
+                self.gameAppUpdateProgress = 0
+                self.gameAppUpdateStatusText = "Aktualizacja v\(manifest.version) czeka na zamknięcie okien gry"
+            }
+        } else {
+            DispatchQueue.main.async {
+                self.gameAppUpdateStage = .failed("Nie udało się podmienić wszystkich paczek .app")
+                self.gameAppUpdateProgress = 0
+                self.gameAppUpdateStatusText = "Nie udało się podmienić wszystkich paczek .app"
+            }
+        }
     }
 
     // MARK: - Weryfikacja integralnosci .app (Self-Heal)
@@ -306,7 +831,12 @@ extension LauncherModel {
     }
 
     @discardableResult
-    func syncBuildBlocking(for p: ServerProfile) -> Bool {
+    func syncBuildBlocking(
+        for p: ServerProfile,
+        allowNetworkDownload: Bool = true,
+        explicitManifest: MacClientManifestJSON? = nil,
+        suppressAccessibilityLog: Bool = false
+    ) -> Bool {
         buildLock.lock()
         defer { buildLock.unlock() }
 
@@ -321,7 +851,13 @@ extension LauncherModel {
             return false
         }
 
-        guard let templateSource = resolveActiveTemplate(allowNetworkDownload: true, forceRefreshManifest: true, allowWhenCancelled: false) else {
+        let effectiveAllowNetwork = allowNetworkDownload && currentOptions().autoUpdateGameApp
+        guard let templateSource = resolveActiveTemplate(
+            allowNetworkDownload: effectiveAllowNetwork,
+            forceRefreshManifest: effectiveAllowNetwork,
+            allowWhenCancelled: false,
+            explicitManifest: explicitManifest
+        ) else {
             log("BŁĄD: Brak szablonu OTClientTemplate.app.zip (sprawdź .mac_template_cache, katalog launchera lub paczkę launchera)!")
             return false
         }
@@ -353,7 +889,7 @@ extension LauncherModel {
         var stagedApp = stageDir.appendingPathComponent("OTClient.app")
 
         switch templateSource {
-        case .zip(let zipURL, _, let label):
+        case .zip(let zipURL, _, _, _, let label):
             log("Odtwarzanie \(p.appName) ze źródła: \(label)...")
             let (uCode, uOut) = runShell(
                 ["/usr/bin/ditto", "-x", "-k", zipURL.path, stageDir.path],
@@ -372,7 +908,7 @@ extension LauncherModel {
                 log("BŁĄD rozpakowania OTClientTemplate.app.zip: brak paczki .app w archiwum.")
                 return false
             }
-        case .appBundle(let embApp, let label):
+        case .appBundle(let embApp, _, _, let label):
             log("Odtwarzanie \(p.appName) ze źródła: \(label)...")
             let (cpCode, cpOut) = runShell(
                 ["/bin/cp", "-R", embApp.path, stagedApp.path],
@@ -415,6 +951,8 @@ extension LauncherModel {
         }
 
         let plistURL = stagedApp.appendingPathComponent("Contents/Info.plist")
+        var resolvedInstalledVersion: String? = templateSource.version
+        var resolvedInstalledBuildDate: String? = templateSource.buildDate
         do {
             let plistData = try Data(contentsOf: plistURL)
             var plistFormat = PropertyListSerialization.PropertyListFormat.xml
@@ -427,9 +965,26 @@ extension LauncherModel {
                 return false
             }
 
+            if resolvedInstalledVersion == nil,
+               let existingVer = (plistDict["CFBundleShortVersionString"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
+               !existingVer.isEmpty {
+                resolvedInstalledVersion = existingVer
+            }
+            if resolvedInstalledBuildDate == nil,
+               let existingDate = (plistDict["XXXOTSBuildDate"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
+               !existingDate.isEmpty {
+                resolvedInstalledBuildDate = existingDate
+            }
+
             plistDict["CFBundleIdentifier"] = p.bundleId
             plistDict["CFBundleDisplayName"] = p.displayName
             plistDict["CFBundleName"] = p.displayName
+            if let v = resolvedInstalledVersion, !v.isEmpty {
+                plistDict["CFBundleShortVersionString"] = v
+            }
+            if let d = resolvedInstalledBuildDate, !d.isEmpty {
+                plistDict["XXXOTSBuildDate"] = d
+            }
             plistDict["LSApplicationCategoryType"] = "public.app-category.role-playing-games"
             plistDict["LSSupportsGameMode"] = true
             plistDict["GCSupportsGameMode"] = true
@@ -539,16 +1094,26 @@ extension LauncherModel {
             log("OSTRZEŻENIE lsregister: \(lsOut)")
         }
 
-        if let sha = templateSource.sha256, !sha.isEmpty {
-            updateMeta { meta in
+        updateMeta { meta in
+            if let sha = templateSource.sha256, !sha.isEmpty {
                 meta.installedTemplateSha256[p.id] = sha.lowercased()
+            }
+            if let ver = resolvedInstalledVersion, !ver.isEmpty {
+                meta.installedTemplateVersion[p.id] = ver
+            }
+            if let buildDate = resolvedInstalledBuildDate, !buildDate.isEmpty {
+                meta.installedTemplateBuildDate[p.id] = buildDate
             }
         }
 
         writeRuntimeOptionsConfig(for: p)
         applyRuntimeClientIcon(for: p)
+        refreshLocalGameAppVersionDisplay()
 
         log("OK: Gotowe \(p.displayName) (\(p.appName) • Game Mode ON • podpisano)")
+        if !suppressAccessibilityLog {
+            markAccessibilityReminderNeeded(for: [p.appName])
+        }
         return true
     }
 

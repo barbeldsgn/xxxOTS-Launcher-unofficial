@@ -7,11 +7,11 @@ macOS (Apple Silicon · SwiftUI/AppKit) &nbsp;·&nbsp; Windows (Tauri v2 · Rust
 
 <br>
 
-[![macOS Wersja](https://img.shields.io/badge/macOS-v1.2.0-334155?style=for-the-badge&labelColor=0f172a&logo=apple&logoColor=white)](https://github.com/barbeldsgn/xxxOTS-Launcher-unofficial/releases/tag/macos-v1.2.0)
-[![macOS Release](https://img.shields.io/badge/macOS%20Release-Pobierz-f59e0b?style=for-the-badge&labelColor=1f2937)](https://github.com/barbeldsgn/xxxOTS-Launcher-unofficial/releases/tag/macos-v1.2.0)
+[![macOS Wersja](https://img.shields.io/badge/macOS-v1.2.1-334155?style=for-the-badge&labelColor=0f172a&logo=apple&logoColor=white)](https://github.com/barbeldsgn/xxxOTS-Launcher-unofficial/releases/tag/v1.2.1)
+[![macOS Release](https://img.shields.io/badge/macOS%20Release-Pobierz-f59e0b?style=for-the-badge&labelColor=1f2937)](https://github.com/barbeldsgn/xxxOTS-Launcher-unofficial/releases/tag/v1.2.1)
 
-[![Windows Wersja](https://img.shields.io/badge/Windows-v1.2.0-0284c7?style=for-the-badge&labelColor=0f172a)](https://github.com/barbeldsgn/xxxOTS-Launcher-unofficial/releases/tag/win-v1.2.0)
-[![Windows Release](https://img.shields.io/badge/Windows%20Release-Pobierz-f59e0b?style=for-the-badge&labelColor=1f2937)](https://github.com/barbeldsgn/xxxOTS-Launcher-unofficial/releases/tag/win-v1.2.0)
+[![Windows Wersja](https://img.shields.io/badge/Windows-v1.2.1-0284c7?style=for-the-badge&labelColor=0f172a)](https://github.com/barbeldsgn/xxxOTS-Launcher-unofficial/releases/tag/v1.2.1)
+[![Windows Release](https://img.shields.io/badge/Windows%20Release-Pobierz-f59e0b?style=for-the-badge&labelColor=1f2937)](https://github.com/barbeldsgn/xxxOTS-Launcher-unofficial/releases/tag/v1.2.1)
 
 [![Changelog](https://img.shields.io/badge/📋%20Changelog-Zobacz%20historię%20zmian-10b981?style=for-the-badge&labelColor=1f2937)](CHANGELOG.md)
 
@@ -34,14 +34,29 @@ macOS (Apple Silicon · SwiftUI/AppKit) &nbsp;·&nbsp; Windows (Tauri v2 · Rust
 
 ---
 
+## 🍎 Natywna gra na macOS (Apple Silicon) — własny klient `game.app` z poprawkami
+
+> [!TIP]
+> **Graj w XXXOTS natywnie na Macu — bez Wine, CrossOvera, Parallels ani emulacji!**  
+> Launcher automatycznie pobiera i konfiguruje natywną aplikację klienta macOS (**`XXXOTS Long.app` / `XXXOTS ULTRA.app`**, `arm64`, macOS 14.0+), skompilowaną specjalnie pod serwery XXXOTS, która **naprawia liczne błędy klienta na macOS** — a **każdą z poprawek możesz dowolnie włączać i wyłączać** w `Ustawienia → Ogólne` **na żywo, bez restartowania otwartej gry (Live-Reload 8/8)**.
+
+- 🖱️ **Naprawione skalowanie myszy na ekranach Retina / HiDPI** — precyzyjne klikanie i kursor bez przesunięcia (`fix_mouse_scaling`).
+- ⌨️ **Wygodne sterowanie `Ctrl` ↔ `Cmd` i natywne skróty tekstowe** — hotkeye jak na Windowsie przy zachowaniu normalnego kopiowania, wklejania i zaznaczania (`⌘C`/`⌘V`/`⌘X`/`⌘A`), także na ekranie logowania (`swap_ctrl_cmd`, `keep_cmd_text_shortcuts`).
+- 🧭 **Blokada systemowych skrótów `Control + Strzałki` (tryb MC-safe)** — obracanie postaci w grze nie przełącza już biurek Mission Control w macOS (`block_ctrl_arrows`).
+- 🪟 **Dynamiczny tytuł okna i czyste zamykanie Multi-Client** — nazwa/poziom postaci na pasku okna oraz natychmiastowe zamykanie instancji bez zwieszek (`custom_mc_force_exit`).
+- ⚡ **Przełączanie poprawek na żywo (Live-Reload 8/8)** — każdą opcję klienta włączasz i wyłączasz jednym kliknięciem w Ustawieniach launchera, a otwarte okna gry stosują zmiany natychmiast (0% obciążenia CPU/GPU).
+- 🔄 **Opcjonalne auto-aktualizacje silnika `.app`** — nowe poprawki klienta pobierają się automatycznie z kanału Pre-release **[`game-release`](https://github.com/barbeldsgn/xxxOTS-Launcher-unofficial/releases/tag/game-release)** z weryfikacją SHA-256 (przełącznik ON/OFF w `Ustawienia → Aktualizacje`, bezpieczne odroczenie przy uruchomionej grze).
+
+---
+
 ## 💻 Obsługiwane platformy
 
 Pełny parytet **1:1** funkcji, wyglądu i animacji pomiędzy natywną aplikacją na macOS a lekkim buildem Tauri v2 na Windows.
 
 | Platforma | Wersja | Paczka / Format | Wymagania | Auto-aktualizacja launchera |
 | :--- | :---: | :--- | :--- | :--- |
-| **macOS** | `v1.2.0` | `XXXOTS-Launcher-macOS.zip` *(Portable `.app`)* | Apple Silicon (`arm64`), macOS 14.0+ | Delta HTTP Range + APFS CoW (`launcher-macos.files.gz`) + fallback `.zip` |
-| **Windows** | `v1.2.0` | `XXXOTS-Launcher-PORTABLE.exe` *(Portable)* / `XXXOTS-Launcher.exe` *(Setup)* | Windows 10/11 (`x64`, WebView2) | Delta Zstd (`.zstpatch`) + fallback pełnego `.exe` |
+| **macOS** | `v1.2.1` | `XXXOTS-Launcher-macOS.zip` *(Portable `.app`)* | Apple Silicon (`arm64`), macOS 14.0+ | Delta HTTP Range + APFS CoW (`launcher-macos.files.gz`) + fallback `.zip` |
+| **Windows** | `v1.2.1` | `XXXOTS-Launcher-PORTABLE.exe` *(Portable)* / `XXXOTS-Launcher.exe` *(Setup)* | Windows 10/11 (`x64`, WebView2) | Delta Zstd (`.zstpatch`) + fallback pełnego `.exe` |
 
 ---
 
@@ -52,7 +67,7 @@ Wbudowany system różnicowych (delta) aktualizacji dba o najnowszą wersję apl
 - **Ekran startowy i tryb offline** — przy uruchomieniu launcher sprawdza sieć i `launcher-manifest.json` z GitHub Releases. Przy braku połączenia wyświetla ekran offline z przyciskiem **`Sprawdź teraz`** i automatycznym ponawianiem co 4 sekundy.
 - **Minimalny transfer + SHA-256** — pobiera wyłącznie zmienione bajty (HTTP Range + APFS Copy-on-Write na macOS, łatki Zstd `.zstpatch` na Windows), weryfikuje sumy kontrolne **SHA-256** (z bezpiecznym fallbackiem do pełnej paczki) i restartuje się z ekranem potwierdzenia.
 - **100% bezpieczeństwa danych gracza** — podmienia **wyłącznie plik launchera** (`XXXOTS Launcher for MacOS.app` / `XXXOTS-Launcher.exe`). Nigdy nie rusza folderów klientów (`XXXOTS-OTClient/`, `XXXOTSULTRA-OTClient/`), minimapy, hotkeyów, ustawień ani `protection_rules.local.json`.
-- **Pełna kontrola** — aktualizację można pominąć lub anulować (w dolnym pasku pojawi się wtedy pulsująca pigułka **`Aktualizacja`**) lub wyłączyć automatyczne sprawdzanie w `Ustawienia → Ogólne → Automatyczne aktualizacje launchera`.
+- **Pełna kontrola** — aktualizację można pominąć lub anulować (w dolnym pasku pojawi się wtedy pulsująca pigułka **`Aktualizacja`**) lub wyłączyć automatyczne sprawdzanie w `Ustawienia → Aktualizacje → Automatyczne aktualizacje launchera`.
 
 ---
 
@@ -75,8 +90,8 @@ Wbudowany system różnicowych (delta) aktualizacji dba o najnowszą wersję apl
 - **Automatyczny aktualizator BarbelMods (SHA-256)** — niezależnie od aktualizacji klienta admina pobiera i synchronizuje nakładkę (`mods/xxxotsrc.lua`, `mods/barbel_mods/**`) z repozytorium `barbeldsgn/xxxOTS-Client-unofficial`, z pełną walidacją URL i SHA-256 oraz opcjonalnym czyszczeniem i przywróceniem plików bazowych po wyłączeniu.
 - **System ochrony plików (`protection_rules.local.json`)** — chroni minimapę, hotkeye, ustawienia, `mods/xxxotsrc.lua`, `mods/barbel_mods/**` oraz własne reguły użytkownika (z automatyczną migracją starszych konfiguracji). W zakładce **`Zaawansowane → LISTA OCHRONY`** dostępna jest wyróżniona ochrona `.app` (macOS) oraz opcjonalna ochrona `*.exe` (Windows).
 - **Wbudowane Ustawienia (`Ogólne` · `Aktualizacje` · `Zaawansowane` · `Log`):**
-  - **Aktualizacje:** automatyczne aktualizacje launchera, przełącznik nakładki **BarbelMods** (z uwagą o zgodności Long/ULTRA) oraz przycisk naprawy **`Napraw .app (Long/ULTRA)`** (macOS) / **`Napraw .exe (Long/ULTRA)`** (Windows).
-  - **macOS:** edycja `mac_options.cfg` (skalowanie myszy, skróty `⌘/⌃`, blokada `Control + Strzałki` w trybie MC-safe) oraz zdalny manifest szablonu `mac_client.json` z lokalnym fallbackiem.
+  - **Aktualizacje:** automatyczne aktualizacje launchera, przełącznik **`Automatyczne aktualizacje klienta (.app)`** (macOS, kanał `game-release`), niezależne przełączniki nakładki **BarbelMods** dla Long i ULTRA (z uwagą o zgodności) oraz przycisk naprawy **`Napraw .app (Long/ULTRA)`** (macOS) / **`Napraw .exe (Long/ULTRA)`** (Windows).
+  - **macOS:** włączanie i wyłączanie wszystkich 8 poprawek `mac_options.cfg` na żywo (**Live-Reload 8/8** bez restartu gry: skalowanie myszy, skróty `⌘/⌃`, blokada `Control + Strzałki` w trybie MC-safe, zamykanie MC) oraz zdalny manifest silnika `mac_client.json` (`game-release`) z lokalnym fallbackiem.
   - **Windows:** pełnoszerokościowa sekcja zachowania launchera i pobieranie w 100% oryginalnego `.exe` z weryfikacją SHA-256. Dynamiczny tytuł okna obsługiwany jest wyłącznie po stronie klienta gry.
 - **Pełne odinstalowanie i tryb portable** — cały folder gry można dowolnie przenosić bez psucia konfiguracji.
 
@@ -105,8 +120,10 @@ Gotowe paczki budowane automatycznie przez GitHub Actions pobierzesz z zakładki
 
 ### 🤖 GitHub Actions *(zalecane — bez potrzeby posiadania obu systemów)*
 Workflow `.github/workflows/release.yml` uruchamia się automatycznie po zmianie pliku `CHANGELOG.md` na gałęzi `main`:
-- Wykrywa niezależnie najnowsze wersje dla **macOS** i **Windows** oraz porównuje je z istniejącymi tagami Git (`macos-v*`, `win-v*`).
-- Buduje wyłącznie system(y) z wyższym numerem wersji (Windows `.exe` + łatkę `.zstpatch` oraz/lub macOS `.app` + `launcher-macos.files.gz`), aktualizuje zbiorczy `launcher-manifest.json`, publikuje **GitHub Release** i odświeża linki w `README.md`.
+- Wykrywa niezależnie najnowsze wersje dla **macOS** i **Windows** w `CHANGELOG.md` oraz porównuje je z istniejącymi tagami Git (`v*`).
+- Buduje wyłącznie system(y) z wyższym numerem wersji (Windows `.exe` + łatkę `.zstpatch` oraz/lub macOS `.app` + `launcher-macos.files.gz`), przenosi niezmienione paczki drugiej platformy, aktualizuje zbiorczy `launcher-manifest.json`, publikuje jeden wspólny **GitHub Release** (`xxxOTS-Launcher-unofficial-vX.Y.Z` → `releases/latest`) i odświeża linki w `README.md`.
+
+Niezależny workflow `.github/workflows/build-macos-game-engine.yml` buduje natywny silnik klienta macOS (`MACOS-Launcher/xxxots-app/`) i publikuje `OTClientTemplate.app.zip` + `mac_client.json` wyłącznie pod stałym tagiem Pre-release **`game-release`** (bez ruszania `releases/latest` ani buildów Windowsa).
 
 <details>
 <summary><strong>🪟 Budowanie lokalne na Windows</strong></summary>
@@ -139,7 +156,7 @@ Pełna instrukcja znajduje się w [`MACOS-Launcher/ARCHITEKTURA_macos.md`](MACOS
 
 | Dokument | Opis |
 | :--- | :--- |
-| 📋 **[`CHANGELOG.md`](CHANGELOG.md)** | Pełna historia zmian — macOS (**`v1.2.0`**), Windows (**`v1.2.0`**) |
+| 📋 **[`CHANGELOG.md`](CHANGELOG.md)** | Pełna historia zmian — macOS (**`v1.2.1`**), Windows (**`v1.2.1`**) |
 | 🍎 **[`MACOS-Launcher/ARCHITEKTURA_macos.md`](MACOS-Launcher/ARCHITEKTURA_macos.md)** | Dokumentacja techniczna i architektura launchera macOS (SwiftUI/AppKit) |
 | 🪟 **[`WINDOWS-Launcher/ARCHITEKTURA_windows.md`](WINDOWS-Launcher/ARCHITEKTURA_windows.md)** | Dokumentacja techniczna i architektura launchera Windows (Tauri v2 / Rust + React) |
 

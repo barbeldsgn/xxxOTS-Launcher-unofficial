@@ -358,7 +358,12 @@ extension LauncherModel {
                         self.progressValue = 0.92
                         self.progressLabel = "Weryfikacja i przygotowanie \(p.appName)..."
                     }
-                    _ = self.ensureHealthyApp(for: p, rebuildLog: "Przebudowa i podpis \(p.appName) po aktualizacji...")
+                    let appAlreadyExists = FileManager.default.fileExists(atPath: self.appURL(for: p).path)
+                    if self.currentOptions().autoUpdateGameApp {
+                        _ = self.ensureHealthyApp(for: p, rebuildLog: "Przebudowa i podpis \(p.appName) po aktualizacji...")
+                    } else if !appAlreadyExists {
+                        _ = self.syncBuildBlocking(for: p, allowNetworkDownload: false)
+                    }
 
                     if self.isCancelled() {
                         self.log("Aktualizacja \(p.title) została anulowana.")

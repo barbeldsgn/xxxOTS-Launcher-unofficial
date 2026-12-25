@@ -532,17 +532,95 @@ struct ContentView: View {
                                 .zIndex(30)
                             }
 
-                            if st.cppExeChangedWarning {
-                                Text("⚠️ Watchdog C++: Admin zaktualizował .exe dla \(p.title) — sprawdź ewentualne nowe funkcje C++!")
-                                    .font(.system(size: 11, weight: .bold))
-                                    .foregroundColor(.yellow)
+                            VStack(spacing: 6) {
+                                if model.gameAppUpdateStage.isActive {
+                                    HStack(spacing: 8) {
+                                        SpinningSymbolView(systemName: "arrow.triangle.2.circlepath", size: 11)
+                                            .foregroundColor(themeAccent)
+                                        Text(model.gameAppUpdateStatusText.isEmpty ? "Aktualizacja silnika .app..." : model.gameAppUpdateStatusText)
+                                            .font(.system(size: 10.6, weight: .bold))
+                                            .foregroundColor(.white)
+                                        if model.gameAppUpdateProgress > 0 {
+                                            Text("\(Int((min(max(model.gameAppUpdateProgress, 0), 1) * 100).rounded()))%")
+                                                .font(.system(size: 10.2, weight: .heavy, design: .monospaced))
+                                                .foregroundColor(themeAccent)
+                                        }
+                                    }
                                     .padding(.horizontal, 12)
                                     .padding(.vertical, 5)
                                     .background(Color.black.opacity(0.88))
-                                    .overlay(RoundedRectangle(cornerRadius: 6).stroke(Color.orange, lineWidth: 1))
+                                    .overlay(RoundedRectangle(cornerRadius: 6).stroke(themeAccent.opacity(0.65), lineWidth: 1))
                                     .cornerRadius(6)
-                                    .padding(.bottom, renderedSingleMode ? 76 : 10)
+                                } else if model.gameAppUpdateStage == .deferredRunning {
+                                    HStack(spacing: 6) {
+                                        Image(systemName: "clock.arrow.circlepath")
+                                            .font(.system(size: 10.5, weight: .bold))
+                                            .foregroundColor(Color(red: 1.0, green: 0.80, blue: 0.34))
+                                        Text(model.gameAppUpdateStatusText.isEmpty ? "Aktualizacja silnika .app czeka na zamknięcie okien gry" : model.gameAppUpdateStatusText)
+                                            .font(.system(size: 10.4, weight: .semibold))
+                                            .foregroundColor(Color(red: 1.0, green: 0.86, blue: 0.50))
+                                    }
+                                    .padding(.horizontal, 12)
+                                    .padding(.vertical, 5)
+                                    .background(Color.black.opacity(0.88))
+                                    .overlay(RoundedRectangle(cornerRadius: 6).stroke(Color.orange.opacity(0.65), lineWidth: 1))
+                                    .cornerRadius(6)
+                                }
+
+                                if model.showAccessibilityReminder {
+                                    HStack(spacing: 8) {
+                                        Image(systemName: "hand.raised.fill")
+                                            .font(.system(size: 11, weight: .bold))
+                                            .foregroundColor(Color(red: 1.0, green: 0.80, blue: 0.32))
+                                        Text("Podmieniono .app (nowy CDHash) — odznacz i zaznacz ponownie grę w Dostępności (dla Ctrl+Strzałki / CGEventTap).")
+                                            .font(.system(size: 10.2, weight: .semibold))
+                                            .foregroundColor(.white.opacity(0.92))
+                                            .lineLimit(2)
+                                        Button {
+                                            model.openAccessibilitySettings()
+                                        } label: {
+                                            Text("Otwórz Dostępność")
+                                                .font(.system(size: 9.8, weight: .bold))
+                                                .foregroundColor(.black)
+                                                .padding(.horizontal, 8)
+                                                .padding(.vertical, 3.5)
+                                                .background(Color(red: 1.0, green: 0.80, blue: 0.32))
+                                                .cornerRadius(5)
+                                        }
+                                        .buttonStyle(.plain)
+                                        .launcherHover(.orange)
+
+                                        Button {
+                                            model.dismissAccessibilityReminder()
+                                        } label: {
+                                            Image(systemName: "xmark")
+                                                .font(.system(size: 9.5, weight: .bold))
+                                                .foregroundColor(.white.opacity(0.72))
+                                                .padding(4)
+                                        }
+                                        .buttonStyle(.plain)
+                                        .help("Zamknij przypomnienie")
+                                    }
+                                    .padding(.horizontal, 12)
+                                    .padding(.vertical, 6)
+                                    .background(Color(red: 0.14, green: 0.10, blue: 0.04).opacity(0.94))
+                                    .overlay(RoundedRectangle(cornerRadius: 7).stroke(Color(red: 1.0, green: 0.76, blue: 0.24).opacity(0.72), lineWidth: 1.1))
+                                    .cornerRadius(7)
+                                }
+
+                                if st.cppExeChangedWarning {
+                                    Text("⚠️ Watchdog C++: Admin zaktualizował .exe dla \(p.title) — sprawdź ewentualne nowe funkcje C++!")
+                                        .font(.system(size: 11, weight: .bold))
+                                        .foregroundColor(.yellow)
+                                        .padding(.horizontal, 12)
+                                        .padding(.vertical, 5)
+                                        .background(Color.black.opacity(0.88))
+                                        .overlay(RoundedRectangle(cornerRadius: 6).stroke(Color.orange, lineWidth: 1))
+                                        .cornerRadius(6)
+                                }
                             }
+                            .padding(.horizontal, 22)
+                            .padding(.bottom, renderedSingleMode ? 76 : 10)
                         }
                         .opacity(model.showAppOptions ? 0.0 : 1.0)
                         .scaleEffect(model.showAppOptions && animOn ? 0.955 : 1.0)
@@ -591,6 +669,26 @@ struct ContentView: View {
                                 barbelModsRemoteVersion: model.states["long"]?.barbelModsRemoteVersion ?? model.states["ultra"]?.barbelModsRemoteVersion,
                                 barbelModsWikiDate: model.states["long"]?.barbelModsWikiDate ?? model.states["ultra"]?.barbelModsWikiDate,
                                 barbelModsError: model.states["long"]?.barbelModsError ?? model.states["ultra"]?.barbelModsError,
+                                localGameAppVersion: model.localGameAppVersion,
+                                localGameAppBuildDate: model.localGameAppBuildDate,
+                                remoteGameAppManifest: model.remoteGameAppManifest,
+                                gameAppUpdateStage: model.gameAppUpdateStage,
+                                gameAppUpdateProgress: model.gameAppUpdateProgress,
+                                gameAppUpdateStatusText: model.gameAppUpdateStatusText,
+                                gameAppUpdateBytesDone: model.gameAppUpdateBytesDone,
+                                gameAppUpdateBytesTotal: model.gameAppUpdateBytesTotal,
+                                canCheckGameAppUpdate: !model.isBusy && !model.gameAppUpdateStage.isActive,
+                                onCheckGameAppUpdate: {
+                                    model.checkAndApplyGameAppUpdateIfNeeded(forceRefresh: true, isManual: true)
+                                },
+                                showAccessibilityReminder: model.showAccessibilityReminder,
+                                accessibilityReminderApps: model.accessibilityReminderApps,
+                                onOpenAccessibilitySettings: {
+                                    model.openAccessibilitySettings()
+                                },
+                                onDismissAccessibilityReminder: {
+                                    model.dismissAccessibilityReminder()
+                                },
                                 saveAckToken: settingsSaveAckToken,
                                 onRequestFullUninstall: {
                                     showFullUninstallConfirm = true
@@ -637,7 +735,9 @@ struct ContentView: View {
                             .zIndex(10)
                         }
                     }
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .frame(maxWidth: .infinity, minHeight: 0, maxHeight: .infinity)
+                    .clipped()
+                    .layoutPriority(1)
                     .animation(animOn ? .spring(response: 0.34, dampingFraction: 0.84) : nil, value: model.showAppOptions)
 
                     // Dolny pasek widoczny wylacznie w fazie .ready
@@ -742,7 +842,8 @@ struct ContentView: View {
                         }
                     }
                     .padding(.horizontal, 22)
-                    .padding(.vertical, 10)
+                    .frame(height: 46)
+                    .frame(maxWidth: .infinity)
                     .background(Color.black.opacity(0.62))
                 }
                 .opacity(isReady ? 1.0 : 0.0)
