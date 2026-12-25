@@ -1,0 +1,149 @@
+# 📋 Changelog — XXXOTS Launcher
+
+| System | Najnowsza wersja | Data | Link |
+| :--- | :---: | :---: | :--- |
+| 🍎 **macOS** | `v1.2.0` | 2026-12-24 | [Przejdź do zmian](#v1-2-0) |
+| 🪟 **Windows** | `v1.2.0` | 2026-12-24 | [Przejdź do zmian](#v1-2-0) |
+
+---
+
+<a id="v1-2-0"></a>
+## 🌐 macOS & Windows — `v1.2.0` [2026-12-24]
+
+**Automatyczny aktualizator nakładki BarbelMods (SHA-256), nowa zakładka Ustawienia → Aktualizacje oraz pełna zielona animacja „Zaktualizowano!”**
+
+### 🌐 Wspólne zmiany (macOS & Windows)
+
+#### ✨ Dodano
+
+* **Automatyczny aktualizator nakładki BarbelMods (SHA-256) z osobnymi przełącznikami per serwer:**
+  * Dwa niezależne przełączniki: **XXXOTS Long** domyślnie włączony (`enableBarbelModsLong = true`) oraz **XXXOTS ULTRA** domyślnie wyłączony (`enableBarbelModsUltra = false`), wraz z automatyczną migracją starszego ustawienia `enableBarbelMods` i wyraźnym ostrzeżeniem o kompatybilności (nakładka powstaje głównie pod **XXXOTS Long**, więc na **XXXOTS ULTRA** część funkcji może nie działać lub być niepożądana).
+  * Pobiera manifest `mods-manifest.json` z repozytorium `barbeldsgn/xxxOTS-Client-unofficial` i niezależnie wylicza diff SHA-256 plików nakładki (`mods/xxxotsrc.lua` oraz `mods/barbel_mods/**`) dla włączonych serwerów — nawet wtedy, gdy bazowy klient admina (Naroxx) jest już w najnowszej wersji.
+  * Pobiera wyłącznie brakujące lub zmienione pliki nakładki równolegle (maksymalnie 6 połączeń z retry/backoff i obsługą anulowania), weryfikuje ich sumy SHA-256, zapisuje atomowo, usuwa przestarzałe pliki nakładki i zapisuje stan lokalny w `barbel_mods_state_<server>.json`.
+  * Podstawowy aktualizator klienta admina (Naroxx) działa jak dotąd i nie usuwa ani nie nadpisuje plików BarbelMods dzięki automatycznym regułom ochrony.
+
+* **3-opcjowe czyszczenie pozostałości per serwer po wyłączeniu BarbelMods:**
+  * Wyłączenie BarbelMods dla wybranego serwera (Long, ULTRA lub obu) i zapisanie ustawień, gdy wykryte zostaną pozostałości, wyświetla okno wyboru wskazujące dokładnie wyłączany serwer:
+    * **`Tak, usuń i przywróć`** — usuwa `mods/barbel_mods/`, `mods/xxxotsrc.lua` i plik stanu tylko dla wyłączanego serwera oraz przywraca oryginalny plik serwera z manifestu admina (wspólne reguły ochrony usuwane są wyłącznie wtedy, gdy BarbelMods jest wyłączone na obu serwerach; akcja zablokowana, gdy działa otwarte okno gry danego serwera).
+    * **`Nie, zostaw pliki`** — wyłącza wyłącznie automatyczne pobieranie aktualizacji nakładki dla tego serwera bez ruszania plików na dysku.
+    * **`Anuluj`** — cofa zapis bez zmian.
+
+* **Nowa zakładka `Aktualizacje` w Ustawieniach (4 zakładki w jednym rzędzie):**
+  * Przeniesiono opcję **`Automatyczne aktualizacje launchera`** (z zakładki `Ogólne`) oraz przycisk naprawy klienta (z zakładki `Zaawansowane`) do nowej zakładki **`Aktualizacje`** (`Ogólne` · `Aktualizacje` · `Zaawansowane` · `Log`) obok karty zarządzania nakładką **BarbelMods**.
+  * Przycisk naprawy wyświetla teraz wyraźnie nazwę naprawianego serwera (**`Napraw .app / .exe (Long)`** oraz **`Napraw .app / .exe (ULTRA)`**), zmieniając się dynamicznie wraz z wyborem serwera w nagłówku Ustawień.
+
+* **Zakres aktualizacji i zielona animacja `Zaktualizowano!` na głównym przycisku:**
+  * Pod głównym przyciskiem aktualizacji wyświetla się teraz czytelny opis zakresu aktualizacji (`Klient gry + BarbelMods vX`, `BarbelMods vX` lub `Klient gry`) bez zmiany wyglądu i animacji przycisków.
+  * Po zakończeniu pobierania i instalacji aktualizacji główny przycisk (w tym w trybie jednego serwera) zamienia się w pełną, szmaragdowo-zieloną płytę **`Zaktualizowano!`** (spójną z przyciskiem `Zapisano!`), po czym płynnie przechodzi z powrotem w standardowy przycisk **`Graj`** w kolorze serwera.
+
+#### 🔒 Bezpieczeństwo i stabilność
+
+* **Walidacja źródeł i ścieżek `mods-manifest.json`:** każdy URL pliku w manifeście nakładki jest weryfikowany względem ścisłej białej listy (`https://raw.githubusercontent.com/barbeldsgn/xxxOTS-Client-unofficial/` oraz `https://github.com/barbeldsgn/xxxOTS-Client-unofficial/`), a ścieżki docelowe są ściśle ograniczone do `mods/xxxotsrc.lua` i `mods/barbel_mods/**` (ochrona przed traversal `..`).
+* **Blokada aktualizacji przy uruchomionej grze:** uruchomienie jakiejkolwiek aktualizacji (klienta bazowego lub samego BarbelMods) jest blokowane zarówno w UI (`GRA JEST URUCHOMIONA` / `Zamknij grę`), jak i w logice/backendzie launchera, dopóki dla danego serwera działa otwarte okno klienta.
+* **System ochrony plików `ProtectionRuleSet` v4:** zaktualizowano wbudowane reguły domyślne do schematu `v4` z ochroną `mods/xxxotsrc.lua` i `mods/barbel_mods/**` (z automatycznym przywracaniem reguł przy ponownym włączeniu BarbelMods).
+
+#### 🔧 Zmieniono i uporządkowano
+
+* **Podbicie wersji launchera do `v1.2.0`** w interfejsie (lewy dolny róg stopki oraz zakładka `Aktualizacje`), nagłówkach `User-Agent`, plikach konfiguracji (`Info.plist`, `Cargo.toml`, `tauri.conf.json`, `package.json`) oraz dokumentacji architektury.
+* **Wspólny katalog zasobów `assets/`:** ujednolicono grafiki UI launchera w jednym wspólnym katalogu dla macOS i Windows (z obsługą w `vite.config.ts`).
+* **Niezależne wersjonowanie per-OS w self-updaterze:** zachowano pełną obsługę niezależnych wersji platformowych (`macos.version` / `windows.version`) w manifeście `launcher-manifest.json`.
+
+#### 🗑️ Usunięto
+
+* **Usunięcie starego `mods/game_barbel/`:** całkowicie usunięto z kodu (`main.swift`, `windows_ops.rs`, `protection.rs`) i domyślnych reguł ochrony archiwalny generator szkieletu oraz reguły `mods/game_barbel/**`.
+
+### 🍎 Tylko macOS
+
+* Rozszerzono `MACOS-Launcher/_mac_launcher_src/main.swift` o modele `BarbelModsManifestJSON`, `BarbelModsFileEntry` i `BarbelModsLocalState`, per-serwerowe pola `enableBarbelModsLong` / `enableBarbelModsUltra` (z migracją starszego `enableBarbelMods`), walidację `isAllowedBarbelModsURL` / `normalizeBarbelModsRelPath`, równoległe pobieranie przez `DispatchSemaphore` (max 6 połączeń) z retry/backoff oraz metody `hasBarbelModsLeftovers(for:checkSharedRules:)` i `disableBarbelModsAndCleanup(for:newOptions:newProtection:removeFiles:completion:)`.
+* Zaktualizowano `InlineOptionsView` i `SettingsTabButton` do układu 4 zakładek w jednym rzędzie z zakładką **`Aktualizacje`**, przyciskiem **`Napraw .app (Long)` / `Napraw .app (ULTRA)`**, kartą BarbelMods z dwoma niezależnymi przełącznikami (`XXXOTS Long` / `XXXOTS ULTRA`) i per-serwerowym statusem wersji oraz 3-opcjowym modalem czyszczenia w `ContentView`.
+* Zaktualizowano `MainActionButtonView` o pełną szmaragdowo-zieloną płytę **`Zaktualizowano!`** z efektem shine i płynnym przejściem w **`Graj`**, etykietę zakresu aktualizacji oraz stan blokady przy uruchomionym kliencie.
+* Usunięto przestarzałą metodę `ensureBarbelModsScaffold` i zaktualizowano `ProtectionRuleSet` do wersji `4` z metodami `ensuringBarbelModsRules()` i `removingBarbelModsRules()`.
+
+### 🪟 Tylko Windows
+
+* Dodano nowy moduł backendu Rust `src-tauri/src/barbel_mods.rs` (pobieranie `mods-manifest.json`, walidacja białej listy URL i ścieżek, niezależny diff SHA-256, semafor max 6 równoległych pobrań z retry/backoff, atomowy zapis, sprzątanie starych plików oraz odinstalowanie z przywróceniem bazowego `mods/xxxotsrc.lua`) oraz komendy Tauri `has_barbel_mods_leftovers` i `disable_barbel_mods_and_cleanup` działające w zakresie wybranego serwera (z zachowaniem wspólnych reguł ochrony, jeśli drugi serwer nadal używa BarbelMods).
+* Dodano moduł `src/utils/barbelMods.ts` wraz z testami jednostkowymi `src/utils/barbelMods.test.ts` (12 testów w `node:test`, w tym migracja `enableBarbelMods` → `enableBarbelModsLong`/`enableBarbelModsUltra`) oraz dev-proxy `/api/barbel-mods-manifest` w `vite.config.ts` dla podglądu przeglądarkowego.
+* Zaktualizowano `InlineSettingsView.tsx`, `MainActionButton.tsx`, `SingleServerView.tsx`, `App.tsx`, `bridge.ts`, `protection.rs` i `models.rs` z zachowaniem pełnego 1:1 parytetu wizualnego i funkcjonalnego względem wersji macOS.
+
+---
+
+<a id="v1-1-0"></a>
+## 🌐 macOS & Windows — `v1.1.0` [2026-12-21]
+
+**Tryb LPM/PPM (Czysty klient), Delta Self-Updater, widok jednego serwera, licznik graczy Online oraz pełny parytet 1:1 macOS i Windows**
+
+### 🌐 Wspólne zmiany (macOS & Windows)
+
+#### ✨ Dodano
+
+* **Tryb normalny (LPM) vs Czysty klient (PPM) na przycisku „Graj”:**
+  * **LPM** uruchamia klienta gry standardowo z modami **BarbelMods** (`XXXOTS_CLEAN=0`).
+  * **PPM** (aktywny w trybie gotowości do gry) uruchamia **czystego klienta** bez ładowania BarbelMods (`XXXOTS_CLEAN=1`) — bez przenoszenia, usuwania ani zmieniania nazw plików na dysku.
+  * Oba tryby mogą działać równolegle jako osobne instancje Multi-Client (MC), a tryb uruchomienia (`normal / LPM` lub `clean / PPM`) jest zapisywany w logu launchera.
+
+* **Nowe animacje kliknięcia przycisku „Graj”:**
+  * **LPM:** serwerowa fala uderzeniowa (bursztynowa dla **XXXOTS Long**, zielona dla **XXXOTS ULTRA**).
+  * **PPM (Czysty klient):** całkowicie odbarwiona, monochromatyczna biało-srebrna animacja całego przycisku i ramki (zero koloru serwera), rozbłysk bieli, szersza podwójna biało-srebrna fala uderzeniowa oraz chwilowy podpis **`Czysty klient`**.
+
+* **Automatyczny szkielet BarbelMods (bez nadpisywania):**
+  * Po aktualizacji plików oraz przed uruchomieniem gry launcher sprawdza, czy w folderze klienta istnieje `init.lua`, i tworzy brakującą bazę (`mods/game_barbel/`, `mods/xxxotsrc.lua`, `mods/game_barbel/loader.lua`). Istniejących plików użytkownika nigdy nie nadpisuje.
+
+* **Ochrona plików `ProtectionRuleSet` v3:**
+  * Domyślna ochrona `mods/game_barbel/**` dodana do `do_not_modify` z opisem i oznaczeniem jako reguła podstawowa.
+  * Automatyczna migracja istniejących plików `protection_rules.local.json` z wersji `v2` do `v3` bez utraty własnych reguł użytkownika.
+
+* **Rozdzielenie licznika `Otwarte MC`:**
+  * Kafelki serwerów rozróżniają uruchomione instancje gry na klientów **z modami** oraz **czystych** (`Mody` / `Czysty`).
+
+* **Nowa zakładka `Log` w Ustawieniach:**
+  * Cała konsola zdarzeń launchera została przeniesiona z dolnej wysuwanej szuflady do osobnej zakładki **`Log`** obok `Ogólne` i `Zaawansowane`.
+
+* **Wyróżniona ochrona binarek klienta (`.app` / `.exe`) w zakładce `Zaawansowane`:**
+  * Reguły ochrony plików uruchamialnych klienta są przypięte i wyróżnione na samej górze sekcji **`AKTYWNA LISTA OCHRONY`**.
+
+* **Wzmianka o trybie LPM/PPM w zakładce `Zaawansowane`:**
+  * Krótka podpowiedź o uruchamianiu z modami (LPM) i czystego klienta (PPM) zamiast tooltipa na głównym przycisku „Graj”.
+
+* **Automatyczne wydania GitHub Actions (macOS + Windows):**
+  * Workflow `.github/workflows/build.yml` buduje automatycznie `XXXOTS-Launcher.exe` (+ instalator NSIS) na `windows-latest` oraz `XXXOTS-Launcher-macOS-arm64.zip` na `macos-latest` i dołącza oba pliki do GitHub Release przy wypchnięciu taga `v*`.
+
+* **Delta auto-aktualizator launchera z pełnoekranowym flow startowym:**
+  * Pełnoekranowa maszyna stanów przy uruchomieniu (`celebration` → `checking` → `offline` / `updateAvailable` → `updating` → `ready`) bez mignięcia głównego ekranu przed zakończeniem sprawdzania.
+  * Tryb `offline` z ręcznym przyciskiem **`Sprawdź teraz`** oraz automatycznym ponawianiem co 4 s; opcja **`Automatyczne aktualizacje launchera`** (`autoCheckLauncherUpdates`, domyślnie włączona).
+  * Różnicowe aktualizacje samego launchera (`.files.gz` / HTTP Range + APFS CoW na macOS, łatki Zstd `.zstpatch` na Windows z fallbackiem do pełnej binarki), weryfikacja SHA-256, możliwość pominięcia/anulowania oraz ekran celebracji po restarcie nowej wersji — nigdy nie modyfikuje folderów klientów ani konfiguracji gracza.
+  * Po pominięciu lub anulowaniu aktualizacji w dolnym pasku obok wersji pojawia się kompaktowa, pulsująca pigułka **`Aktualizacja`**; wyjście z gry (`--from-game-exit`) nie wymusza ponownie pełnego ekranu aktualizacji dla pominiętej wersji.
+
+* **Tryb jednego serwera („Ukryj drugi serwer”):**
+  * Nowy przełącznik **`Ukryj drugi serwer`** (`singleServerMode`) w nagłówku Ustawień oraz przeprojektowany, symetryczny widok jednego serwera: wyśrodkowane logo z aurą, tytuł, podtytuł, kapsuła `Online:`, centralny przycisk akcji, pojedynczy rząd `Odśwież / Folder / Odinstaluj` i dolny 5-kolumnowy pasek telemetrii (`Status`, `Wersja`, `Rozmiar klienta` / `Patch`, `Ostatni update`, `Klient`).
+  * Symetryczna, płynna dwuetapowa animacja przejścia **2 serwery ↔ 1 serwer** z efektem 38 iskier rozpadu i składania ukrywanej karty (działająca po wyjściu z Ustawień oraz jednorazowo po restarcie launchera przez `pendingLayoutTransition`, z pełnym poszanowaniem ustawienia `enableAnimations`).
+
+* **Licznik graczy `Online:` na żywo:**
+  * Zastępuje napis `Klient OTClient (LONG / ULTRA)` na kafelkach w trybie 2 serwerów oraz wyświetla się w kapsule Hero w trybie 1 serwera.
+  * Pobierany asynchronicznie w tle z `https://xxxots.pl/landing-status.php` (z parametrem anty-cache `?_t=` i fallbackiem HTML `/online`) przy starcie oraz kliknięciu **`Odśwież`**, z pulsującym wskaźnikiem (zielony dla `> 0`, czerwony dla `0`, szary `Online: —` przy błędzie sieci).
+
+#### 🔧 Zmieniono i uporządkowano
+
+* **Ujednolicenie wersji do `v1.1.0`** w obu launcherach (`Info.plist`, `main.swift`, `package.json`, `Cargo.toml`, `tauri.conf.json`, nagłówki User-Agent i stopki UI).
+
+* **Dolny pasek okna głównego:**
+  * Przycisk **`Napraw .app`** / **`Napraw .exe`** wyświetla się wyłącznie wtedy, gdy wybrany serwer jest zainstalowany (w przeciwnym razie jest całkowicie ukryty).
+  * Przycisk **`Ustawienia` / `Wróć`** został zakotwiczony na stałe najbardziej po prawej stronie, dzięki czemu nie przesuwa się przy przełączaniu serwerów.
+
+* **Przebudowa zakładki `Ustawienia → Zaawansowane` i przeniesienie `Napraw .app` / `Napraw .exe`:**
+  * Przycisk **`Napraw .app`** (macOS) / **`Napraw .exe`** (Windows) przeniesiono z dolnej stopki okna głównego do lewej kolumny zakładki **`Ustawienia → Zaawansowane`** obok **`Otwórz reguły`** (`protection_rules.json`) w jednym wyższym, dwukolumnowym rzędzie — cała lewa kolumna mieści się bez przewijania.
+  * Nagłówek prawej kolumny zmieniono na **`LISTA OCHRONY`** i przeniesiono obok niego pigułkę z podsumowaniem liczby reguł (`X reguł · Y nie zmieniaj · Z nie usuwaj`).
+
+### 🍎 Tylko macOS
+
+* Rozszerzono `NonDraggableClickNSView` oraz `NativeClickOverlay` o pełną obsługę `rightMouseDown` / `rightMouseDragged` / `rightMouseUp` (`onRightClick` i `onRightPressChange`) z blokadą systemowego menu kontekstowego.
+* Usunięto starszy wskaźnik **`Chroń .app`** z dolnego paska okna — ochrona paczek `*.app` / `*.app/**` jest teraz czytelnie przypięta i opisana na górze aktywnej listy w zakładce **Zaawansowane**.
+* Zaktualizowano wywołania `.onChange(of:)` w `main.swift` do składni macOS 14+ (eliminacja wszystkich ostrzeżeń kompilatora Swift).
+* Rozdzielono dokumentację architektury na wersję publiczną bez ścieżek dyskowych (`MACOS/ARCHITEKTURA_macos.md`) oraz ignorowaną przez Git notatkę lokalną (`MACOS/ARCHITEKTURA_macos.local.md`).
+* Dodano natywne widoki SwiftUI: `LauncherSelfUpdateOverlayView`, `SingleServerMainView`, `SingleServerTelemetryDockView`, `OnlinePlayersBadgeView` oraz `LayoutDissolveParticlesView` (38 iskier rozpadu i składania w `Canvas` 60 FPS) oraz wstecznie kompatybilne pola w `launcher_mac_options.json` i `launcher_mac_meta.json` (`decodeIfPresent`).
+
+### 🪟 Tylko Windows
+
+* Wprowadzono pełny **1:1 parytet UI, animacji i funkcji** względem wersji macOS w Tauri v2 (Rust + React): tryb LPM/PPM (`XXXOTS_CLEAN`), wyblakła animacja PPM, automatyczny szkielet BarbelMods, migracja ochrony `v3`, rozbicie MC (`Mody` / `Czysty`), zakładka `Log` w Ustawieniach oraz uporządkowany dolny pasek.
+* Okno launchera ma teraz stały wymiar `880 × 552` (usunięto rozszerzanie okna dla dolnej szuflady logów).
+* Na górze listy **`AKTYWNA LISTA OCHRONY`** w zakładce **Zaawansowane** dodano przypięty wiersz statusu `*.exe` z możliwością włączenia ochrony jednym kliknięciem (**`Chroń *.exe`**) lub pozostawienia trybu automatycznej aktualizacji pliku `.exe` z serwera.
+* Dodano komponenty `SelfUpdateOverlay.tsx`, `SingleServerView.tsx`, `OnlineBadge.tsx`, `LayoutTransitionFX.tsx` oraz moduły backendu Rust `self_update.rs` i `online.rs` (z pełną kompatybilnością wsteczną `#[serde(default)]`); w podglądzie przeglądarkowym dodano lokalny dev-proxy `/api/online-status` w `vite.config.ts` pobierający realne dane graczy online bez błędów CORS.

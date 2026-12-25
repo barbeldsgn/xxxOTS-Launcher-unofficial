@@ -1,0 +1,420 @@
+import Foundation
+import AppKit
+import Darwin
+
+extension LauncherModel {
+    // MARK: - Obserwatory procesow i okna klienta
+
+    func setupRunningObservers() {
+        let wsnc = NSWorkspace.shared.notificationCenter
+        let scheduleCheck: (Notification) -> Void = { [weak self] _ in
+            DispatchQueue.main.async {
+                guard let self = self else { return }
+                self.pendingRunningWorkItem?.cancel()
+                let item = DispatchWorkItem { [weak self] in
+                    self?.updateRunningCounts()
+                }
+                self.pendingRunningWorkItem = item
+                DispatchQueue.main.asyncAfter(deadline: .now() + Tuning.runningDebounceDelay, execute: item)
+            }
+        }
+        workspaceTokens.append(wsnc.addObserver(forName: NSWorkspace.didLaunchApplicationNotification, object: nil, queue: nil, using: scheduleCheck))
+        workspaceTokens.append(wsnc.addObserver(forName: NSWorkspace.didTerminateApplicationNotification, object: nil, queue: nil, using: scheduleCheck))
+
+        let timer = Timer.scheduledTimer(withTimeInterval: Tuning.runningFallbackInterval, repeats: true) { [weak self] _ in
+            self?.updateRunningCounts()
+        }
+        timer.tolerance = Tuning.runningFallbackTolerance
+        runningFallbackTimer = timer
+    }
+
+    func updateRunningCounts(notifyOnAllClosed: Bool = true) {
+        var total = 0
+        var activePids = Set<pid_t>()
+
+        for p in profiles {
+            let apps = NSRunningApplication.runningApplications(withBundleIdentifier: p.bundleId)
+            var breakdown = RunningClientBreakdown()
+
+            for app in apps {
+                let pid = app.processIdentifier
+                activePids.insert(pid)
+
+                let isClean: Bool
+                if let cached = knownPidCleanMode[pid] {
+                    isClean = cached
+                } else {
+                    let detected = readProcessCleanModeEnv(pid: pid) ?? false
+                    knownPidCleanMode[pid] = detected
+                    isClean = detected
+                }
+
+                if isClean {
+                    breakdown.clean += 1
+                } else {
+                    breakdown.modded += 1
+                }
+            }
+
+            total += breakdown.total
+            if runningCounts[p.id] != breakdown.total {
+                runningCounts[p.id] = breakdown.total
+            }
+            if runningBreakdowns[p.id] != breakdown {
+                runningBreakdowns[p.id] = breakdown
+            }
+        }
+
+        if !knownPidCleanMode.isEmpty {
+            knownPidCleanMode = knownPidCleanMode.filter { activePids.contains($0.key) }
+        }
+
+        let hadRunning = previousTotalRunningCount > 0
+        previousTotalRunningCount = total
+        if notifyOnAllClosed && hadRunning && total == 0 && currentOptions().reactivateOnClientsClosed {
+            bringLauncherToFrontAndCenter()
+        }
+    }
+
+    func bringLauncherToFrontAndCenter() {
+        DispatchQueue.main.async {
+            NSApp.unhide(nil)
+            let targetWin = NSApp.windows.first(where: { $0.title == "XXXOTS Launcher for MacOS" })
+                ?? NSApp.windows.first(where: { $0.canBecomeKey })
+                ?? NSApp.windows.first
+            if let win = targetWin {
+                if win.isMiniaturized {
+                    win.deminiaturize(nil)
+                }
+                WindowConfigurator.centerOnMouseScreen(win)
+                win.makeKeyAndOrderFront(nil)
+                win.orderFrontRegardless()
+            }
+            NSApp.activate()
+            NSRunningApplication.current.activate()
+        }
+    }
+
+    // MARK: - Uruchamianie (MC + aktywne okno nad launcherem) i odinstalowywanie
+
+    func launchClient(for p: ServerProfile, cleanMode: Bool = false) {
+        let app = appURL(for: p)
+
+        DispatchQueue.global(qos: .userInitiated).async {
+            self.writeRuntimeOptionsConfig(for: p)
+            self.applyRuntimeClientIcon(for: p)
+            let healthy = self.verifyAppBundleHealth(for: p)
+            DispatchQueue.main.async {
+                if !healthy {
+                    if self.isBusy {
+                        self.log("Inna operacja w toku — spróbuj ponownie za chwilę.")
+                        return
+                    }
+                    self.log("Wykryto brak lub nieaktualne \(p.appName) — automatyczna naprawa...")
+                    self.syncBuild(for: p) {
+                        self.writeRuntimeOptionsConfig(for: p)
+                        self.openNewInstance(app, label: p.displayName, cleanMode: cleanMode)
+                    }
+                } else {
+                    self.openNewInstance(app, label: p.displayName, cleanMode: cleanMode)
+                }
+            }
+        }
+    }
+
+    private func openNewInstance(_ url: URL, label: String, cleanMode: Bool = false) {
+        let cfg = NSWorkspace.OpenConfiguration()
+        cfg.createsNewApplicationInstance = true
+        cfg.activates = true
+        cfg.environment["XXXOTS_CLEAN"] = cleanMode ? "1" : "0"
+        let modeLabel = cleanMode ? "clean / PPM" : "normal / LPM"
+        NSWorkspace.shared.openApplication(at: url, configuration: cfg) { runningApp, error in
+            if let error = error {
+                self.log("BŁĄD uruchomienia \(label) [tryb: \(modeLabel)]: \(error.localizedDescription)")
+            } else {
+                self.log("Uruchomiono \(label) [tryb: \(modeLabel)] (przenoszenie okna gry na wierzch)")
+                DispatchQueue.main.async {
+                    if let app = runningApp {
+                        self.knownPidCleanMode[app.processIdentifier] = cleanMode
+                        self.updateRunningCounts(notifyOnAllClosed: false)
+                        NSApp.yieldActivation(to: app)
+                        app.activate()
+                    }
+                    NSApp.windows.forEach { $0.orderBack(nil) }
+
+                    DispatchQueue.main.asyncAfter(deadline: .now() + Tuning.launchActivateDelay) {
+                        runningApp?.activate()
+                        self.updateRunningCounts()
+                        if self.appOptions.autoCloseOnPlay {
+                            if self.appOptions.relaunchOnClientsClosed {
+                                self.spawnRelaunchWatcher()
+                            }
+                            NSApp.terminate(nil)
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private func spawnRelaunchWatcher() {
+        let launcherAppPath = Bundle.main.bundleURL.standardizedFileURL.path
+        let launcherBinPath = Bundle.main.executableURL?.standardizedFileURL.path ?? ""
+        let clientBins = profiles.map {
+            appURL(for: $0).appendingPathComponent("Contents/MacOS/OTClient").standardizedFileURL.path
+        }
+        guard !clientBins.isEmpty else { return }
+
+        let script = #"""
+trap '' HUP
+LAUNCHER_APP="$1"
+LAUNCHER_BIN="$2"
+shift 2
+
+i=0
+while [ "$i" -lt 20 ]; do
+  found=0
+  for bin in "$@"; do
+    if /bin/ps -ww -axo comm= | /usr/bin/grep -Fxq -- "$bin"; then
+      found=1
+      break
+    fi
+  done
+  if [ "$found" -eq 1 ]; then break; fi
+  /bin/sleep 0.5
+  i=$((i + 1))
+done
+
+while :; do
+  found=0
+  for bin in "$@"; do
+    if /bin/ps -ww -axo comm= | /usr/bin/grep -Fxq -- "$bin"; then
+      found=1
+      break
+    fi
+  done
+  if [ "$found" -eq 0 ]; then break; fi
+  /bin/sleep 1.2
+done
+
+if [ -z "$LAUNCHER_BIN" ] || ! /bin/ps -ww -axo comm= | /usr/bin/grep -Fxq -- "$LAUNCHER_BIN"; then
+  /usr/bin/open -a "$LAUNCHER_APP" --args --from-game-exit
+fi
+"""#
+
+        let task = Process()
+        task.executableURL = URL(fileURLWithPath: "/bin/sh")
+        task.arguments = ["-c", script, "xxxots_relaunch_watcher", launcherAppPath, launcherBinPath] + clientBins
+        task.standardInput = FileHandle.nullDevice
+        task.standardOutput = FileHandle.nullDevice
+        task.standardError = FileHandle.nullDevice
+        try? task.run()
+    }
+
+    func uninstallClient(for p: ServerProfile) {
+        guard !isBusy else {
+            log("Inna operacja w toku — spróbuj ponownie za chwilę.")
+            return
+        }
+        guard isBaseDirWritable() else {
+            log("BŁĄD: Brak praw zapisu w katalogu launchera (\(baseDir)).")
+            return
+        }
+        if !NSRunningApplication.runningApplications(withBundleIdentifier: p.bundleId).isEmpty {
+            log("Nie można odinstalować \(p.title) — najpierw zamknij wszystkie otwarte okna gry.")
+            return
+        }
+
+        isBusy = true
+        activeBusyProfileId = p.id
+        recentlyCompletedId = nil
+        progressValue = 0.5
+        downloadBytesDone = 0
+        downloadBytesTotal = 0
+        downloadSpeedMBps = 0
+        progressLabel = "Odinstalowywanie \(p.title)..."
+
+        let cachedManifest = states[p.id]?.remoteManifest
+        DispatchQueue.global(qos: .userInitiated).async {
+            self.buildLock.lock()
+            defer {
+                self.buildLock.unlock()
+                DispatchQueue.main.async {
+                    self.isBusy = false
+                    self.activeBusyProfileId = nil
+                    self.progressValue = 0
+                    self.progressLabel = ""
+                }
+            }
+
+            let fm = FileManager.default
+            let baseURL = URL(fileURLWithPath: self.baseDir)
+            let dir = self.folderURL(for: p)
+
+            guard isInside(dir, root: baseURL) else {
+                self.log("BŁĄD: Nieprawidłowa ścieżka odinstalowania dla \(p.title).")
+                return
+            }
+
+            if !NSRunningApplication.runningApplications(withBundleIdentifier: p.bundleId).isEmpty {
+                self.log("Nie można odinstalować \(p.title) — gra jest nadal uruchomiona.")
+                return
+            }
+
+            var removedAny = false
+            if fm.fileExists(atPath: dir.path) {
+                do {
+                    try fm.removeItem(at: dir)
+                    removedAny = true
+                } catch {
+                    self.log("BŁĄD usuwania folderu \(dir.lastPathComponent): \(error.localizedDescription)")
+                    return
+                }
+            }
+
+            let stateURL = self.stateFileURL(for: p)
+            if fm.fileExists(atPath: stateURL.path) {
+                do {
+                    try fm.removeItem(at: stateURL)
+                } catch {
+                    self.log("OSTRZEŻENIE: nie udało się usunąć \(p.stateFileName): \(error.localizedDescription)")
+                }
+            }
+
+            let bmStateURL = self.barbelModsStateURL(for: p)
+            if fm.fileExists(atPath: bmStateURL.path) {
+                try? fm.removeItem(at: bmStateURL)
+            }
+
+            self.updateMeta { meta in
+                meta.lastUpdated.removeValue(forKey: p.id)
+                meta.exeSha256.removeValue(forKey: p.id)
+                meta.installedTemplateSha256.removeValue(forKey: p.id)
+            }
+
+            self.invalidateRefreshGeneration(for: p.id)
+
+            var deltaCount = 0
+            var deltaBytes: Int64 = 0
+            if let m = cachedManifest {
+                let allNonExe = m.files.filter { !self.shouldSkipEntry($0, destRoot: dir) }
+                deltaCount = allNonExe.count
+                deltaBytes = allNonExe.reduce(0) { $0 + Int64($1.c) }
+            }
+
+            DispatchQueue.main.async {
+                var st = self.states[p.id] ?? ServerRuntimeState()
+                st.localVersion = "brak"
+                st.lastUpdatedText = "—"
+                st.hasClientFiles = false
+                st.hasAppBundle = false
+                st.deltaFilesCount = deltaCount
+                st.deltaDownloadBytes = deltaBytes
+                st.officialDeltaFilesCount = deltaCount
+                st.officialDeltaDownloadBytes = deltaBytes
+                st.barbelModsDeltaFilesCount = 0
+                st.barbelModsDeltaDownloadBytes = 0
+                st.barbelModsStaleCount = 0
+                st.barbelModsInstalledVersion = nil
+                st.cppExeChangedWarning = false
+                st.errorText = nil
+                self.states[p.id] = st
+            }
+
+            if removedAny {
+                self.log("Odinstalowano \(p.title) (usunięto \(dir.lastPathComponent)).")
+            } else {
+                self.log("Wyczyszczono stan \(p.title) (folder był już pusty).")
+            }
+        }
+    }
+
+    func fullUninstall() {
+        guard !isBusy else {
+            log("Inna operacja w toku — nie można rozpocząć pełnego odinstalowania.")
+            return
+        }
+        for p in profiles {
+            if !NSRunningApplication.runningApplications(withBundleIdentifier: p.bundleId).isEmpty {
+                log("Nie można odinstalować — najpierw zamknij wszystkie otwarte okna \(p.title).")
+                return
+            }
+        }
+
+        let fm = FileManager.default
+        let baseURL = URL(fileURLWithPath: baseDir).standardizedFileURL
+        let homeURL = URL(fileURLWithPath: NSHomeDirectory()).standardizedFileURL
+        let bundleURL = Bundle.main.bundleURL.standardizedFileURL
+
+        let forbiddenRoots: Set<String> = [
+            "/",
+            "/Applications",
+            "/Users",
+            homeURL.path,
+            homeURL.appendingPathComponent("Desktop").path,
+            homeURL.appendingPathComponent("Downloads").path,
+            homeURL.appendingPathComponent("Documents").path,
+            homeURL.appendingPathComponent("Applications").path
+        ]
+
+        var targetsToRemove: [String] = []
+        let isDedicatedBaseDir = !forbiddenRoots.contains(baseURL.path) && baseURL.pathComponents.count >= 3
+
+        if isDedicatedBaseDir {
+            targetsToRemove.append(baseURL.path)
+            if bundleURL.pathExtension.lowercased() == "app" && !isInside(bundleURL, root: baseURL) {
+                targetsToRemove.append(bundleURL.path)
+            }
+        } else {
+            for p in profiles {
+                let dir = folderURL(for: p)
+                if fm.fileExists(atPath: dir.path) {
+                    targetsToRemove.append(dir.path)
+                }
+                let st = stateFileURL(for: p)
+                if fm.fileExists(atPath: st.path) {
+                    targetsToRemove.append(st.path)
+                }
+                let bmSt = barbelModsStateURL(for: p)
+                if fm.fileExists(atPath: bmSt.path) {
+                    targetsToRemove.append(bmSt.path)
+                }
+            }
+            for extra in [
+                "launcher_mac_options.json",
+                "protection_rules.local.json",
+                "launcher_mac_meta.json",
+                "launcher_update.log",
+                ".mac_template_cache"
+            ] {
+                let u = baseURL.appendingPathComponent(extra)
+                if fm.fileExists(atPath: u.path) {
+                    targetsToRemove.append(u.path)
+                }
+            }
+            if bundleURL.pathExtension.lowercased() == "app" {
+                targetsToRemove.append(bundleURL.path)
+            }
+        }
+
+        guard !targetsToRemove.isEmpty else {
+            log("Brak plików do usunięcia.")
+            return
+        }
+
+        let task = Process()
+        task.executableURL = URL(fileURLWithPath: "/bin/sh")
+        task.arguments = ["-c", "sleep 2; for p in \"$@\"; do rm -rf \"$p\"; done", "_"] + targetsToRemove
+        task.standardOutput = FileHandle.nullDevice
+        task.standardError = FileHandle.nullDevice
+        do {
+            try task.run()
+            log("Rozpoczęto pełne odinstalowanie XXXOTS Launcher — zamykanie aplikacji...")
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) {
+                NSApp.terminate(nil)
+            }
+        } catch {
+            log("BŁĄD pełnego odinstalowania: \(error.localizedDescription)")
+        }
+    }
+}

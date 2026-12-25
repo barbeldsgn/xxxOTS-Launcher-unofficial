@@ -1,10 +1,13 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
+  AlertTriangle,
   ArrowDownCircle,
   ChevronLeft,
   FolderOpen,
   Minus,
+  Package,
   RefreshCw,
+  RotateCcw,
   Settings,
   Trash2,
   X,
@@ -27,10 +30,20 @@ import {
   StartupPhase,
   UpdateProgressPayload,
   getRunningBreakdown,
+  isBarbelModsEnabledForServer,
+  normalizeProtectionPattern,
   protectionEqual,
   settingsEqual,
 } from './types/launcher';
 import { isTauriRuntime, launcherApi, subscribeLauncherEvents } from './services/bridge';
+import {
+  CURRENT_PROTECTION_RULES_VERSION,
+  canStartUpdateForServer,
+  ensureBarbelModsProtectionRules,
+  formatBarbelModsServerList,
+  getBarbelModsToggleChanges,
+  shouldRemoveSharedBarbelModsProtection,
+} from './utils/barbelMods';
 import { ServerTile } from './components/ServerTile';
 import { MainActionButton } from './components/MainActionButton';
 import { SingleServerView } from './components/SingleServerView';
@@ -52,6 +65,15 @@ const EMPTY_SERVER_STATE = (id: ServerId): ServerRuntimeState => {
     hasExecutable: false,
     deltaFilesCount: 0,
     deltaDownloadBytes: 0,
+    officialDeltaFilesCount: 0,
+    officialDeltaDownloadBytes: 0,
+    barbelModsDeltaFilesCount: 0,
+    barbelModsDeltaDownloadBytes: 0,
+    barbelModsStaleCount: 0,
+    barbelModsInstalledVersion: null,
+    barbelModsRemoteVersion: null,
+    barbelModsWikiDate: null,
+    barbelModsError: null,
     isChecking: true,
     errorText: null,
     needsUpdate: true,
@@ -98,7 +120,7 @@ export default function App() {
   const [showSettings, setShowSettings] = useState(false);
   const [logs, setLogs] = useState<LogLine[]>([]);
 
-  const [launcherVersion, setLauncherVersion] = useState<string>('1.1.0');
+  const [launcherVersion, setLauncherVersion] = useState<string>(__APP_VERSION__);
   const [isWritable, setIsWritable] = useState<boolean>(true);
   const [startupPhase, setStartupPhase] = useState<StartupPhase>('checking');
   const [celebrationVersion, setCelebrationVersion] = useState<string>('');
@@ -118,6 +140,14 @@ export default function App() {
   const [showUninstallModal, setShowUninstallModal] = useState(false);
   const [showFullUninstallModal, setShowFullUninstallModal] = useState(false);
   const [showDiscardModal, setShowDiscardModal] = useState(false);
+  const [showRestoreProtectionModal, setShowRestoreProtectionModal] = useState(false);
+  const [pendingBarbelModsDisableServers, setPendingBarbelModsDisableServers] = useState<
+    ServerId[]
+  >([]);
+  const [isApplyingBarbelModsCleanup, setIsApplyingBarbelModsCleanup] = useState(false);
+  const [saveAckToken, setSaveAckToken] = useState(0);
+  const [actionError, setActionError] = useState<string | null>(null);
+  const showBarbelModsCleanupModal = pendingBarbelModsDisableServers.length > 0;
 
   const [renderedSingleMode, setRenderedSingleMode] = useState<boolean>(false);
   const [renderedSingleServerId, setRenderedSingleServerId] = useState<ServerId>('long');
@@ -130,7 +160,7 @@ export default function App() {
   const mountedRef = useRef(true);
   const hasStartedInitialRefreshRef = useRef(false);
   const celebrationTimerRef = useRef<number | null>(null);
-  const launcherUpdateRef = useRef<LauncherUpdateInfo | null>(null);
+  const actionErrorTimerRef = useRef<number | null>(null);
   const startupCheckInFlightRef = useRef(false);
   const pendingInSessionTransitionRef = useRef<LayoutTransitionDirection | null>(null);
   const startupPendingTransitionRef = useRef<{
@@ -231,15 +261,51 @@ export default function App() {
     [clearLayoutTimers]
   );
 
-  useEffect(() => {
-    launcherUpdateRef.current = launcherUpdate;
-  }, [launcherUpdate]);
+  const clearActionError = useCallback(() => {
+    if (actionErrorTimerRef.current !== null) {
+      window.clearTimeout(actionErrorTimerRef.current);
+      actionErrorTimerRef.current = null;
+    }
+    setActionError(null);
+  }, []);
+
+  const reportActionError = useCallback((err: unknown, fallback: string) => {
+    if (!mountedRef.current) return;
+    const raw =
+      typeof err === 'string'
+        ? err
+        : err instanceof Error
+          ? err.message
+          : typeof err === 'object' && err !== null && 'message' in err
+            ? String((err as { message?: unknown }).message ?? '')
+            : '';
+    const msg = raw.trim() || fallback;
+    setActionError(msg);
+    if (actionErrorTimerRef.current !== null) {
+      window.clearTimeout(actionErrorTimerRef.current);
+    }
+    actionErrorTimerRef.current = window.setTimeout(() => {
+      actionErrorTimerRef.current = null;
+      if (mountedRef.current) {
+        setActionError(null);
+      }
+    }, 6500);
+  }, []);
+
+  const runSafeAction = useCallback(
+    (action: Promise<unknown>, fallback: string) => {
+      action.catch((err) => reportActionError(err, fallback));
+    },
+    [reportActionError]
+  );
 
   const triggerInitialServerRefresh = useCallback(() => {
     if (hasStartedInitialRefreshRef.current) return;
     hasStartedInitialRefreshRef.current = true;
-    launcherApi.refreshAll();
-  }, []);
+    launcherApi.refreshAll().catch((err) => {
+      reportActionError(err, 'Nie udało się odświeżyć statusu serwerów.');
+    });
+  }, [reportActionError]);
 
   const runLauncherUpdateCheck = useCallback(async (enabled: boolean) => {
     if (!enabled) {
@@ -348,7 +414,7 @@ export default function App() {
           window.setTimeout(() => {
             if (!mountedRef.current) return;
             setRecentlyCompletedId((cur) => (cur === serverId ? null : cur));
-          }, 1400);
+          }, 2150);
         },
       });
 
@@ -423,6 +489,10 @@ export default function App() {
         window.clearTimeout(celebrationTimerRef.current);
         celebrationTimerRef.current = null;
       }
+      if (actionErrorTimerRef.current !== null) {
+        window.clearTimeout(actionErrorTimerRef.current);
+        actionErrorTimerRef.current = null;
+      }
       unlisten?.();
     };
   }, [runStartupCheck, triggerInitialServerRefresh, clearLayoutTimers]);
@@ -461,6 +531,7 @@ export default function App() {
   }, [settings, protectionMeta.local, selectedId]);
 
   const finishCloseSettings = useCallback(() => {
+    setShowRestoreProtectionModal(false);
     setShowSettings(false);
     const targetServer = settings.defaultServerId;
     const enableAnim = settings.enableAnimations;
@@ -510,7 +581,11 @@ export default function App() {
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
         if (startupPhase !== 'ready') return;
-        if (showFullUninstallModal) {
+        if (showBarbelModsCleanupModal && !isApplyingBarbelModsCleanup) {
+          setPendingBarbelModsDisableServers([]);
+        } else if (showRestoreProtectionModal) {
+          setShowRestoreProtectionModal(false);
+        } else if (showFullUninstallModal) {
           setShowFullUninstallModal(false);
         } else if (showUninstallModal) {
           setShowUninstallModal(false);
@@ -529,37 +604,75 @@ export default function App() {
     showDiscardModal,
     showUninstallModal,
     showFullUninstallModal,
+    showRestoreProtectionModal,
+    showBarbelModsCleanupModal,
+    isApplyingBarbelModsCleanup,
     attemptCloseSettings,
   ]);
 
   const handleClearLogs = async () => {
     setLogs([]);
-    await launcherApi.clearLogs();
+    try {
+      await launcherApi.clearLogs();
+    } catch (err) {
+      reportActionError(err, 'Nie udało się wyczyścić logów.');
+    }
   };
 
-  const handleSaveSettings = async () => {
-    const prevSingle = settings.singleServerMode;
-    const prevDefault = settings.defaultServerId;
-    await launcherApi.saveSettings(settingsDraft);
-    const updatedProtection = await launcherApi.saveLocalProtection(protectionDraft);
-    setSettings(settingsDraft);
-    setProtectionMeta(updatedProtection);
-    setProtectionDraft(updatedProtection.local);
-    if (settingsDraft.singleServerMode) {
-      setSelectedId(settingsDraft.defaultServerId);
+  const restoreProtectionKeepCustom = () => {
+    const seenMod = new Set<string>();
+    const nextMod: string[] = [];
+    for (const raw of [...protectionDraft.doNotModify, ...protectionMeta.defaults.doNotModify]) {
+      const clean = normalizeProtectionPattern(raw);
+      const key = clean.toLowerCase();
+      if (clean && !seenMod.has(key)) {
+        seenMod.add(key);
+        nextMod.push(clean);
+      }
     }
-    if (prevSingle !== settingsDraft.singleServerMode) {
-      pendingInSessionTransitionRef.current = settingsDraft.singleServerMode
+    const seenDel = new Set<string>();
+    const nextDel: string[] = [];
+    for (const raw of [...protectionDraft.doNotDelete, ...protectionMeta.defaults.doNotDelete]) {
+      const clean = normalizeProtectionPattern(raw);
+      const key = clean.toLowerCase();
+      if (clean && !seenMod.has(key) && !seenDel.has(key)) {
+        seenDel.add(key);
+        nextDel.push(clean);
+      }
+    }
+    setProtectionDraft({
+      version: CURRENT_PROTECTION_RULES_VERSION,
+      doNotModify: nextMod,
+      doNotDelete: nextDel,
+    });
+    setShowRestoreProtectionModal(false);
+  };
+
+  const restoreProtectionClearCustom = () => {
+    setProtectionDraft({
+      version: CURRENT_PROTECTION_RULES_VERSION,
+      doNotModify: [...protectionMeta.defaults.doNotModify],
+      doNotDelete: [...protectionMeta.defaults.doNotDelete],
+    });
+    setShowRestoreProtectionModal(false);
+  };
+
+  const applyPostSaveEffects = (prevSettings: LauncherSettings, nextSettings: LauncherSettings) => {
+    if (nextSettings.singleServerMode) {
+      setSelectedId(nextSettings.defaultServerId);
+    }
+    if (prevSettings.singleServerMode !== nextSettings.singleServerMode) {
+      pendingInSessionTransitionRef.current = nextSettings.singleServerMode
         ? 'toSingle'
         : 'toDual';
     } else if (
-      settingsDraft.singleServerMode &&
-      prevDefault !== settingsDraft.defaultServerId
+      nextSettings.singleServerMode &&
+      prevSettings.defaultServerId !== nextSettings.defaultServerId
     ) {
       pendingInSessionTransitionRef.current =
-        settingsDraft.defaultServerId === 'ultra' ? 'switchToUltra' : 'switchToLong';
+        nextSettings.defaultServerId === 'ultra' ? 'switchToUltra' : 'switchToLong';
     }
-    if (!settingsDraft.autoCheckLauncherUpdates) {
+    if (!nextSettings.autoCheckLauncherUpdates) {
       setLauncherUpdate(null);
       setSelfUpdateProgress({
         isApplying: false,
@@ -571,6 +684,82 @@ export default function App() {
         label: '',
         errorText: null,
       });
+    }
+  };
+
+  const handleSaveSettings = async (): Promise<boolean> => {
+    try {
+      const prevSettings = settings;
+      const toggleChanges = getBarbelModsToggleChanges(prevSettings, settingsDraft);
+
+      if (toggleChanges.disabledServers.length > 0) {
+        const checkSharedRules = shouldRemoveSharedBarbelModsProtection(settingsDraft);
+        const hasLeftovers = await launcherApi.hasBarbelModsLeftovers(
+          toggleChanges.disabledServers,
+          checkSharedRules
+        );
+        if (hasLeftovers) {
+          setPendingBarbelModsDisableServers(toggleChanges.disabledServers);
+          return false;
+        }
+      }
+
+      const effectiveProtection =
+        toggleChanges.enabledServers.length > 0
+          ? ensureBarbelModsProtectionRules(protectionDraft)
+          : protectionDraft;
+
+      await launcherApi.saveSettings(settingsDraft);
+      const updatedProtection = await launcherApi.saveLocalProtection(effectiveProtection);
+      setSettings(settingsDraft);
+      setProtectionMeta(updatedProtection);
+      setProtectionDraft(updatedProtection.local);
+      applyPostSaveEffects(prevSettings, settingsDraft);
+
+      if (toggleChanges.enabledServers.length > 0 || toggleChanges.disabledServers.length > 0) {
+        runSafeAction(
+          launcherApi.refreshAll(),
+          'Nie udało się odświeżyć stanu po zapisaniu ustawień.'
+        );
+      }
+      return true;
+    } catch (err) {
+      reportActionError(err, 'Nie udało się zapisać ustawień launchera.');
+      return false;
+    }
+  };
+
+  const handleConfirmBarbelModsDisable = async (removeFiles: boolean) => {
+    if (isApplyingBarbelModsCleanup || pendingBarbelModsDisableServers.length === 0) return;
+    setIsApplyingBarbelModsCleanup(true);
+    try {
+      const prevSettings = settings;
+      const targetServers = [...pendingBarbelModsDisableServers];
+      const toggleChanges = getBarbelModsToggleChanges(prevSettings, settingsDraft);
+      const nextDraft: LauncherSettings = { ...settingsDraft };
+      const effectiveProtection =
+        toggleChanges.enabledServers.length > 0
+          ? ensureBarbelModsProtectionRules(protectionDraft)
+          : protectionDraft;
+
+      await launcherApi.saveSettings(nextDraft);
+      await launcherApi.saveLocalProtection(effectiveProtection);
+      const res = await launcherApi.disableBarbelModsAndCleanup(targetServers, removeFiles);
+      setSettings(nextDraft);
+      setSettingsDraft(nextDraft);
+      setProtectionMeta(res.protection);
+      setProtectionDraft(res.protection.local);
+      applyPostSaveEffects(prevSettings, nextDraft);
+      setPendingBarbelModsDisableServers([]);
+      setSaveAckToken((t) => t + 1);
+      runSafeAction(
+        launcherApi.refreshAll(),
+        'Nie udało się odświeżyć stanu po wyłączeniu BarbelMods.'
+      );
+    } catch (err) {
+      reportActionError(err, 'Nie udało się wyłączyć i wyczyścić BarbelMods.');
+    } finally {
+      setIsApplyingBarbelModsCleanup(false);
     }
   };
 
@@ -626,7 +815,11 @@ export default function App() {
 
   const handleSkipLauncherUpdate = async () => {
     if (launcherUpdate) {
-      await launcherApi.skipLauncherUpdate(launcherUpdate.version);
+      try {
+        await launcherApi.skipLauncherUpdate(launcherUpdate.version);
+      } catch (err) {
+        reportActionError(err, 'Nie udało się zapisać pominięcia aktualizacji.');
+      }
     }
     setSelfUpdateProgress({
       isApplying: false,
@@ -643,7 +836,11 @@ export default function App() {
   };
 
   const handleCancelLauncherUpdate = async () => {
-    await launcherApi.cancelLauncherUpdate();
+    try {
+      await launcherApi.cancelLauncherUpdate();
+    } catch (err) {
+      reportActionError(err, 'Nie udało się anulować aktualizacji launchera.');
+    }
   };
 
   const handleReopenLauncherUpdate = () => {
@@ -673,14 +870,22 @@ export default function App() {
   const isAnyChecking = states.long.isChecking || states.ultra.isChecking;
   const isInstalled = selectedState.hasClientFiles || selectedState.hasExecutable;
   const anyOperationBusy = progress.isBusy || selfUpdateProgress.isApplying;
+  const repairProfile =
+    SERVER_PROFILES.find((p) => p.id === (showSettings ? settingsThemeId : selectedId)) ??
+    selectedProfile;
+  const repairState = states[repairProfile.id];
+  const repairRunCnt = runningCounts[repairProfile.id];
+  const repairIsInstalled = repairState.hasClientFiles || repairState.hasExecutable;
+  const uninstallProfile = renderedSingleMode ? singleProfile : selectedProfile;
+  const uninstallState = renderedSingleMode ? singleState : selectedState;
   const canUninstall = isInstalled && !anyOperationBusy && runCnt === 0;
   const singleCanUninstall = singleIsInstalled && !anyOperationBusy && singleRunCnt === 0;
-  const canRepairExe = isInstalled && !anyOperationBusy && runCnt === 0;
-  const repairTooltip = !isInstalled
-    ? `Najpierw pobierz klienta ${selectedProfile.displayName}, aby móc go naprawić`
-    : runCnt > 0
-      ? `Zamknij uruchomione okna ${selectedProfile.title}, aby naprawić ${selectedState.executableName}`
-      : `Weryfikuje SHA-256 i naprawia ${selectedState.executableName} oraz brakujące pliki gry`;
+  const canRepairExe = repairIsInstalled && !anyOperationBusy && repairRunCnt === 0;
+  const repairTooltip = !repairIsInstalled
+    ? `Najpierw pobierz klienta ${repairProfile.displayName}, aby móc go naprawić`
+    : repairRunCnt > 0
+      ? `Zamknij uruchomione okna ${repairProfile.title}, aby naprawić ${repairState.executableName}`
+      : `Weryfikuje SHA-256 i naprawia ${repairState.executableName} oraz brakujące pliki gry`;
   const themeAccent = displayIsUltra ? '#7DF040' : '#F0B847';
   const refreshBg = isUltra ? '#22A83B' : '#EA7C14';
   const canSelfUpdateWrite = isWritable && (launcherUpdate?.canWrite ?? true);
@@ -724,7 +929,7 @@ export default function App() {
         <div className="flex items-center gap-[2px] z-10">
           <button
             type="button"
-            onClick={() => launcherApi.minimizeWindow()}
+            onClick={() => launcherApi.minimizeWindow().catch(() => {})}
             title="Minimalizuj"
             className="flex items-center justify-center w-[32px] h-[24px] rounded-[4px] text-white/65 hover:text-white hover:bg-white/10 cursor-pointer transition-colors"
           >
@@ -732,7 +937,7 @@ export default function App() {
           </button>
           <button
             type="button"
-            onClick={() => launcherApi.closeWindow()}
+            onClick={() => launcherApi.closeWindow().catch(() => {})}
             title="Zamknij"
             className="flex items-center justify-center w-[32px] h-[24px] rounded-[4px] text-white/65 hover:text-white hover:bg-red-600/85 cursor-pointer transition-colors"
           >
@@ -810,6 +1015,7 @@ export default function App() {
                 <SingleServerView
                   profile={singleProfile}
                   state={singleState}
+                  enableBarbelMods={isBarbelModsEnabledForServer(settings, singleProfile.id)}
                   running={getRunningBreakdown(runningCounts, singleProfile.id)}
                   isBusy={progress.isBusy && progress.serverId === singleProfile.id}
                   isRecentlyCompleted={recentlyCompletedId === singleProfile.id}
@@ -907,12 +1113,25 @@ export default function App() {
                                 ? 'anim-sw-in-left-dock'
                                 : ''
                   }
-                  onCancelUpdate={() => launcherApi.cancelUpdate()}
+                  onCancelUpdate={() =>
+                    runSafeAction(
+                      launcherApi.cancelUpdate(),
+                      'Nie udało się anulować aktualizacji.'
+                    )
+                  }
                   onTapMain={() => {
                     if (singleState.needsUpdate) {
-                      launcherApi.startUpdate(singleProfile.id);
+                      if (canStartUpdateForServer(singleRunCnt, progress.isBusy).allowed) {
+                        runSafeAction(
+                          launcherApi.startUpdate(singleProfile.id),
+                          `Nie udało się rozpocząć aktualizacji ${singleProfile.title}.`
+                        );
+                      }
                     } else {
-                      launcherApi.launchClient(singleProfile.id, false);
+                      runSafeAction(
+                        launcherApi.launchClient(singleProfile.id, false),
+                        `Nie udało się uruchomić klienta ${singleProfile.title}.`
+                      );
                     }
                   }}
                   onRightTapMain={() => {
@@ -921,16 +1140,27 @@ export default function App() {
                       !progress.isBusy &&
                       !singleState.isChecking
                     ) {
-                      launcherApi.launchClient(singleProfile.id, true);
+                      runSafeAction(
+                        launcherApi.launchClient(singleProfile.id, true),
+                        `Nie udało się uruchomić czystego klienta ${singleProfile.title}.`
+                      );
                     }
                   }}
                   onRefresh={() => {
-                    launcherApi.refreshAll();
+                    runSafeAction(
+                      launcherApi.refreshAll(),
+                      'Nie udało się odświeżyć statusu serwerów.'
+                    );
                     if (settings.autoCheckLauncherUpdates) {
                       runLauncherUpdateCheck(true);
                     }
                   }}
-                  onOpenFolder={() => launcherApi.openServerFolder(singleProfile.id)}
+                  onOpenFolder={() =>
+                    runSafeAction(
+                      launcherApi.openServerFolder(singleProfile.id),
+                      `Nie udało się otworzyć folderu ${singleProfile.title}.`
+                    )
+                  }
                   onRequestUninstall={() => setShowUninstallModal(true)}
                 />
               ) : (
@@ -1032,6 +1262,7 @@ export default function App() {
                       <MainActionButton
                         profile={selectedProfile}
                         state={selectedState}
+                        enableBarbelMods={isBarbelModsEnabledForServer(settings, selectedProfile.id)}
                         isBusy={progress.isBusy && progress.serverId === selectedProfile.id}
                         isRecentlyCompleted={recentlyCompletedId === selectedProfile.id}
                         progressValue={progress.progressValue}
@@ -1041,12 +1272,25 @@ export default function App() {
                         statusText={progress.label}
                         runningCount={runCnt}
                         animOn={animOn && !showSettings}
-                        onCancel={() => launcherApi.cancelUpdate()}
+                        onCancel={() =>
+                          runSafeAction(
+                            launcherApi.cancelUpdate(),
+                            'Nie udało się anulować aktualizacji.'
+                          )
+                        }
                         onTap={() => {
                           if (selectedState.needsUpdate) {
-                            launcherApi.startUpdate(selectedProfile.id);
+                            if (canStartUpdateForServer(runCnt, progress.isBusy).allowed) {
+                              runSafeAction(
+                                launcherApi.startUpdate(selectedProfile.id),
+                                `Nie udało się rozpocząć aktualizacji ${selectedProfile.title}.`
+                              );
+                            }
                           } else {
-                            launcherApi.launchClient(selectedProfile.id, false);
+                            runSafeAction(
+                              launcherApi.launchClient(selectedProfile.id, false),
+                              `Nie udało się uruchomić klienta ${selectedProfile.title}.`
+                            );
                           }
                         }}
                         onRightTap={() => {
@@ -1055,7 +1299,10 @@ export default function App() {
                             !progress.isBusy &&
                             !selectedState.isChecking
                           ) {
-                            launcherApi.launchClient(selectedProfile.id, true);
+                            runSafeAction(
+                              launcherApi.launchClient(selectedProfile.id, true),
+                              `Nie udało się uruchomić czystego klienta ${selectedProfile.title}.`
+                            );
                           }
                         }}
                       />
@@ -1079,7 +1326,10 @@ export default function App() {
                         type="button"
                         disabled={anyOperationBusy || isAnyChecking}
                         onClick={() => {
-                          launcherApi.refreshAll();
+                          runSafeAction(
+                            launcherApi.refreshAll(),
+                            'Nie udało się odświeżyć statusu serwerów.'
+                          );
                           if (settings.autoCheckLauncherUpdates) {
                             runLauncherUpdateCheck(true);
                           }
@@ -1101,7 +1351,12 @@ export default function App() {
                       <div className="flex items-center gap-[6px]">
                         <button
                           type="button"
-                          onClick={() => launcherApi.openServerFolder(selectedProfile.id)}
+                          onClick={() =>
+                            runSafeAction(
+                              launcherApi.openServerFolder(selectedProfile.id),
+                              `Nie udało się otworzyć folderu ${selectedProfile.title}.`
+                            )
+                          }
                           className="spring-btn flex items-center justify-center gap-[5px] h-[24px] px-[10px] rounded-[5px] bg-white/[0.11] hover:bg-white/[0.18] border border-white/15 text-[11.5px] font-medium text-white cursor-pointer whitespace-nowrap"
                           style={{ minWidth: isInstalled ? 76 : 108 }}
                         >
@@ -1205,6 +1460,7 @@ export default function App() {
               <InlineSettingsView
                 isOpen={showSettings}
                 isUltraTheme={displayIsUltra}
+                launcherVersion={launcherVersion}
                 draft={settingsDraft}
                 savedSettings={settings}
                 protectionDraft={protectionDraft}
@@ -1213,6 +1469,18 @@ export default function App() {
                 logs={logs}
                 anyClientRunning={totalRunning > 0 || progress.isBusy}
                 animOn={animOn}
+                saveAckToken={saveAckToken}
+                barbelModsLongInstalledVersion={states.long.barbelModsInstalledVersion}
+                barbelModsUltraInstalledVersion={states.ultra.barbelModsInstalledVersion}
+                barbelModsRemoteVersion={
+                  states.long.barbelModsRemoteVersion ?? states.ultra.barbelModsRemoteVersion
+                }
+                barbelModsWikiDate={
+                  states.long.barbelModsWikiDate ?? states.ultra.barbelModsWikiDate
+                }
+                barbelModsError={
+                  states.long.barbelModsError ?? states.ultra.barbelModsError ?? null
+                }
                 onChangeDraft={(next) => {
                   if (next.defaultServerId !== settingsDraft.defaultServerId) {
                     setSettingsThemeId(next.defaultServerId);
@@ -1223,17 +1491,34 @@ export default function App() {
                 onChangeProtection={setProtectionDraft}
                 onSave={handleSaveSettings}
                 onClearLogs={handleClearLogs}
-                onOpenProtectionFile={() => launcherApi.openProtectionFile()}
+                onOpenProtectionFile={() =>
+                  runSafeAction(
+                    launcherApi.openProtectionFile(),
+                    'Nie udało się otworzyć pliku reguł ochrony.'
+                  )
+                }
+                onOpenExternalUrl={(url) =>
+                  runSafeAction(
+                    launcherApi.openExternalUrl(url),
+                    'Nie udało się otworzyć linku w przeglądarce.'
+                  )
+                }
                 onBrowseProtectionPath={(pickFolder) =>
                   launcherApi.pickProtectionPath(settingsThemeId, pickFolder)
                 }
                 onRequestFullUninstall={() => setShowFullUninstallModal(true)}
-                repairServerTitle={selectedProfile.displayName}
+                onRequestRestoreProtectionDefaults={() => setShowRestoreProtectionModal(true)}
+                repairServerId={repairProfile.id}
+                repairServerTitle={repairProfile.displayName}
+                repairExecutableName={repairState.executableName}
                 canRepairExe={canRepairExe}
                 repairTooltip={repairTooltip}
                 onRepairExe={() => {
                   setShowSettings(false);
-                  launcherApi.repairExecutable(selectedProfile.id);
+                  runSafeAction(
+                    launcherApi.repairExecutable(repairProfile.id),
+                    `Nie udało się rozpocząć naprawy ${repairProfile.displayName}.`
+                  );
                 }}
               />
             </div>
@@ -1279,7 +1564,12 @@ export default function App() {
             {/* Center clickable company logo */}
             <button
               type="button"
-              onClick={() => launcherApi.openExternalUrl('https://xxxots.pl')}
+              onClick={() =>
+                runSafeAction(
+                  launcherApi.openExternalUrl('https://xxxots.pl'),
+                  'Nie udało się otworzyć strony https://xxxots.pl.'
+                )
+              }
               title="Otwórz stronę https://xxxots.pl"
               className="spring-btn absolute left-1/2 -translate-x-1/2 cursor-pointer focus:outline-none"
             >
@@ -1291,7 +1581,7 @@ export default function App() {
               />
             </button>
 
-            {/* Right controls: Ustawienia / Wróć (Napraw .exe moved to Ustawienia -> Zaawansowane) */}
+            {/* Right controls: Ustawienia / Wróć (Napraw .exe moved to Ustawienia -> Aktualizacje) */}
             <div className="flex items-center gap-[6px]">
               <button
                 type="button"
@@ -1336,21 +1626,50 @@ export default function App() {
             onStartUpdate={handleApplyLauncherUpdate}
             onCancelUpdate={handleCancelLauncherUpdate}
             onSkipUpdate={handleSkipLauncherUpdate}
-            onOpenManualRelease={() => launcherApi.openExternalUrl(LAUNCHER_RELEASES_URL)}
+            onOpenManualRelease={() =>
+              runSafeAction(
+                launcherApi.openExternalUrl(LAUNCHER_RELEASES_URL),
+                'Nie udało się otworzyć strony GitHub Releases.'
+              )
+            }
           />
+        )}
+
+        {/* Dismissible Action Error Banner inside 880x520 canvas */}
+        {actionError && (
+          <div
+            role="alert"
+            className="absolute top-[10px] left-1/2 -translate-x-1/2 z-[60] flex items-center gap-[8px] max-w-[640px] px-[12px] py-[7px] rounded-[8px] bg-[#241114]/95 border border-red-400/50 shadow-[0_12px_30px_rgba(0,0,0,0.75)] backdrop-blur-[6px]"
+          >
+            <AlertTriangle className="w-[14px] h-[14px] text-red-400 shrink-0" />
+            <span className="text-[11px] font-medium text-red-100 leading-snug break-words">
+              {actionError}
+            </span>
+            <button
+              type="button"
+              onClick={clearActionError}
+              title="Zamknij komunikat"
+              className="flex items-center justify-center w-[20px] h-[20px] rounded-[4px] text-red-200/75 hover:text-white hover:bg-white/10 cursor-pointer shrink-0 transition-colors"
+            >
+              <X className="w-[12px] h-[12px]" />
+            </button>
+          </div>
         )}
 
         {/* Modals inside the 880x520 launcher frame */}
         <ConfirmModal
           open={showUninstallModal}
-          title={`Odinstalować ${selectedProfile.title}?`}
-          message={`Usunie folder ${selectedState.folderName} (pliki gry i ${selectedState.executableName}) oraz zapisany stan wersji. Tej operacji nie można cofnąć.`}
+          title={`Odinstalować ${uninstallProfile.title}?`}
+          message={`Usunie folder ${uninstallState.folderName} (pliki gry i ${uninstallState.executableName}) oraz zapisany stan wersji. Tej operacji nie można cofnąć.`}
           confirmLabel="Odinstaluj"
           destructive
           onCancel={() => setShowUninstallModal(false)}
           onConfirm={() => {
             setShowUninstallModal(false);
-            launcherApi.uninstallServer(selectedProfile.id);
+            runSafeAction(
+              launcherApi.uninstallServer(uninstallProfile.id),
+              `Nie udało się odinstalować ${uninstallProfile.title}.`
+            );
           }}
         />
 
@@ -1375,7 +1694,7 @@ export default function App() {
           warningList={[
             'Oba zainstalowane serwery (XXXOTS-OTClient oraz XXXOTSULTRA-OTClient)',
             'Zapisane ustawienia postaci, hotkeys, minimapy i lootlisty (%APPDATA% / %LOCALAPPDATA%)',
-            'Konfiguracje, reguły ochrony, cały folder XXXOTS oraz sam plik launchera .exe',
+            'Konfiguracje, reguły ochrony oraz sam plik launchera .exe (pusty folder XXXOTS także zostanie usunięty)',
           ]}
           confirmLabel="Usuń wszystko na stałe"
           cancelLabel="Anuluj"
@@ -1383,9 +1702,196 @@ export default function App() {
           onCancel={() => setShowFullUninstallModal(false)}
           onConfirm={() => {
             setShowFullUninstallModal(false);
-            launcherApi.fullUninstall();
+            runSafeAction(
+              launcherApi.fullUninstall(),
+              'Nie udało się wykonać pełnego odinstalowania.'
+            );
           }}
         />
+
+        {/* BarbelMods Disable Cleanup 3-Choice Modal (Per-Server Aware) */}
+        {showBarbelModsCleanupModal && (() => {
+          const targetLabel = formatBarbelModsServerList(pendingBarbelModsDisableServers);
+          const willRemoveSharedRules = shouldRemoveSharedBarbelModsProtection(settingsDraft);
+          const targetRunning = pendingBarbelModsDisableServers.reduce(
+            (acc, sid) => acc + runningCounts[sid],
+            0
+          );
+
+          return (
+            <div
+              className="absolute inset-0 z-50 flex items-center justify-center bg-black/72 backdrop-blur-[3px] p-4"
+              onClick={() => {
+                if (!isApplyingBarbelModsCleanup) setPendingBarbelModsDisableServers([]);
+              }}
+            >
+              <div
+                className="w-full max-w-[468px] rounded-[12px] bg-[#121318] border border-white/15 shadow-[0_24px_60px_rgba(0,0,0,0.85)] overflow-hidden"
+                onClick={(e) => e.stopPropagation()}
+              >
+                <div className="flex items-start gap-3 px-5 pt-4 pb-3 border-b border-white/10">
+                  <div
+                    className="flex items-center justify-center w-9 h-9 rounded-[8px] shrink-0"
+                    style={{
+                      backgroundColor: 'rgba(245, 158, 11, 0.18)',
+                      border: '1px solid rgba(251, 191, 36, 0.5)',
+                      color: '#FCD34D',
+                    }}
+                  >
+                    <Package className="w-4 h-4" />
+                  </div>
+                  <div className="flex-1 min-w-0">
+                    <h3 className="text-[13.5px] font-extrabold text-white tracking-tight">
+                      Usunąć pozostałości BarbelMods ({targetLabel})?
+                    </h3>
+                    <p className="mt-1 text-[11px] text-white/68 leading-relaxed">
+                      Wyłączasz aktualizacje BarbelMods dla{' '}
+                      <span className="font-semibold text-white">{targetLabel}</span>. Wybierz, czy
+                      chcesz usunąć pliki nakładki
+                      {willRemoveSharedRules ? ' oraz jej reguły ochrony' : ''} i przywrócić
+                      oryginalny klient admina, czy pozostawić obecne pliki na dysku.
+                    </p>
+                  </div>
+                </div>
+
+                <div className="flex flex-col gap-[7px] px-5 py-3.5 bg-black/30">
+                  <button
+                    type="button"
+                    disabled={targetRunning > 0 || isApplyingBarbelModsCleanup}
+                    onClick={() => handleConfirmBarbelModsDisable(true)}
+                    className="spring-btn flex items-center justify-between w-full px-3.5 py-2.5 rounded-[7px] text-left cursor-pointer bg-red-500/15 hover:bg-red-500/24 border border-red-400/45 disabled:opacity-40 disabled:cursor-not-allowed"
+                  >
+                    <div className="flex flex-col gap-[2px]">
+                      <span className="text-[11.5px] font-bold text-red-200">
+                        Tak, usuń i przywróć
+                      </span>
+                      <span className="text-[9.8px] text-red-100/72 leading-snug">
+                        {targetRunning > 0
+                          ? `Zamknij otwarte okna ${targetLabel}, aby bezpiecznie usunąć pliki BarbelMods.`
+                          : willRemoveSharedRules
+                            ? `Usuwa mods/barbel_mods, mods/xxxotsrc.lua (${targetLabel}) oraz reguły ochrony BarbelMods i przywraca oryginalny plik serwera.`
+                            : `Usuwa mods/barbel_mods i mods/xxxotsrc.lua tylko dla ${targetLabel} (reguły ochrony zostają dla drugiego serwera).`}
+                      </span>
+                    </div>
+                  </button>
+
+                  <button
+                    type="button"
+                    disabled={isApplyingBarbelModsCleanup}
+                    onClick={() => handleConfirmBarbelModsDisable(false)}
+                    className="spring-btn flex items-center justify-between w-full px-3.5 py-2.5 rounded-[7px] text-left cursor-pointer disabled:opacity-45"
+                    style={{
+                      backgroundColor: `${themeAccent}20`,
+                      border: `1px solid ${themeAccent}68`,
+                    }}
+                  >
+                    <div className="flex flex-col gap-[2px]">
+                      <span className="text-[11.5px] font-bold text-white">
+                        Nie, zostaw pliki
+                      </span>
+                      <span className="text-[9.8px] text-white/65 leading-snug">
+                        Wyłącza tylko automatyczne pobieranie aktualizacji BarbelMods dla{' '}
+                        {targetLabel}. Pliki na dysku zostają bez zmian.
+                      </span>
+                    </div>
+                  </button>
+
+                  <div className="flex justify-end pt-1">
+                    <button
+                      type="button"
+                      disabled={isApplyingBarbelModsCleanup}
+                      onClick={() => setPendingBarbelModsDisableServers([])}
+                      className="px-3.5 py-1.5 rounded-[6px] text-[11px] font-semibold bg-white/10 hover:bg-white/16 text-white/88 border border-white/14 cursor-pointer whitespace-nowrap disabled:opacity-45"
+                    >
+                      Anuluj
+                    </button>
+                  </div>
+                </div>
+              </div>
+            </div>
+          );
+        })()}
+
+        {/* Contextual 3-Choice Modal for Restoring Default Protection Rules (lifted out of transformed Settings layer) */}
+        {showRestoreProtectionModal && (
+          <div
+            className="absolute inset-0 z-50 flex items-center justify-center bg-black/72 backdrop-blur-[3px] p-4"
+            onClick={() => setShowRestoreProtectionModal(false)}
+          >
+            <div
+              className="w-full max-w-[440px] rounded-[12px] bg-[#121318] border border-white/15 shadow-[0_24px_60px_rgba(0,0,0,0.85)] overflow-hidden"
+              onClick={(e) => e.stopPropagation()}
+            >
+              <div className="flex items-start gap-3 px-5 pt-4 pb-3 border-b border-white/10">
+                <div
+                  className="flex items-center justify-center w-9 h-9 rounded-[8px] shrink-0"
+                  style={{
+                    backgroundColor: `${themeAccent}24`,
+                    border: `1px solid ${themeAccent}75`,
+                    color: themeAccent,
+                  }}
+                >
+                  <RotateCcw className="w-4 h-4" />
+                </div>
+                <div className="flex-1 min-w-0">
+                  <h3 className="text-[13.5px] font-extrabold text-white tracking-tight">
+                    Przywrócić domyślne wyjątki ochrony?
+                  </h3>
+                  <p className="mt-1 text-[11px] text-white/68 leading-relaxed">
+                    Wybierz, czy chcesz zachować swoje własne dopisane ścieżki, czy wyczyścić całą
+                    listę i wstawić czyste reguły podstawowe launchera.
+                  </p>
+                </div>
+              </div>
+
+              <div className="flex flex-col gap-[7px] px-5 py-3.5 bg-black/30">
+                <button
+                  type="button"
+                  onClick={restoreProtectionKeepCustom}
+                  className="spring-btn flex items-center justify-between w-full px-3.5 py-2.5 rounded-[7px] text-left cursor-pointer"
+                  style={{
+                    backgroundColor: `${themeAccent}22`,
+                    border: `1px solid ${themeAccent}70`,
+                  }}
+                >
+                  <div className="flex flex-col">
+                    <span className="text-[11.5px] font-bold text-white">
+                      Przywróć domyślne i zostaw własne
+                    </span>
+                    <span className="text-[9.8px] text-white/62">
+                      Dopisze brakujące reguły podstawowe, zachowując Twoje własne wpisy.
+                    </span>
+                  </div>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={restoreProtectionClearCustom}
+                  className="spring-btn flex items-center justify-between w-full px-3.5 py-2.5 rounded-[7px] text-left cursor-pointer bg-red-500/14 hover:bg-red-500/22 border border-red-400/40"
+                >
+                  <div className="flex flex-col">
+                    <span className="text-[11.5px] font-bold text-red-200">
+                      Przywróć domyślne i usuń własne
+                    </span>
+                    <span className="text-[9.8px] text-red-200/70">
+                      Wyczyści wszystkie własne reguły i przywróci fabryczną listę launchera.
+                    </span>
+                  </div>
+                </button>
+
+                <div className="flex justify-end pt-1">
+                  <button
+                    type="button"
+                    onClick={() => setShowRestoreProtectionModal(false)}
+                    className="px-3.5 py-1.5 rounded-[6px] text-[11px] font-semibold bg-white/10 hover:bg-white/16 text-white/88 border border-white/14 cursor-pointer whitespace-nowrap"
+                  >
+                    Anuluj
+                  </button>
+                </div>
+              </div>
+            </div>
+          </div>
+        )}
       </div>
     </div>
   );

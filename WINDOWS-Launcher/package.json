@@ -1,7 +1,7 @@
 {
   "name": "xxxots-launcher-windows",
   "private": true,
-  "version": "1.1.0",
+  "version": "1.2.0",
   "description": "XXXOTS Launcher for Windows — Portable OTClient Companion Launcher (Tauri v2)",
   "type": "module",
   "scripts": {
@@ -9,6 +9,7 @@
     "build": "vite build",
     "preview": "vite preview",
     "lint": "tsc --noEmit",
+    "test": "npx --yes tsx --test src/utils/barbelMods.test.ts",
     "tauri": "npx --yes @tauri-apps/cli@^2",
     "build:win": "npx --yes @tauri-apps/cli@^2 build --bundles nsis"
   },

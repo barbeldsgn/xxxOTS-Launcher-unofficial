@@ -1,107 +1,45 @@
-name: Build, Merge & Release XXXOTS Launcher (Windows + macOS)
+name: Build & Release XXXOTS Launcher (CHANGELOG.md)
 
 on:
   push:
-    branches: [main, 'release/v*']
-    tags: ['v*']
-  pull_request:
-    branches: [main]
-  workflow_dispatch:
-    inputs:
-      version:
-        description: 'Wersja wydania (np. 1.1.0; puste = wersja z package.json)'
-        required: false
-        default: ''
-      publish_release:
-        description: 'Opublikuj GitHub Release (odznacz, jeśli chcesz tylko przetestować build)'
-        required: false
-        type: boolean
-        default: false
+    branches:
+      - main
+    paths:
+      - 'CHANGELOG.md'
 
 permissions:
   contents: write
 
+concurrency:
+  group: xxxots-launcher-release
+  cancel-in-progress: false
+
 jobs:
-  resolve-version:
-    name: Resolve Release Version
+  resolve-versions:
+    name: Resolve macOS / Windows Release Versions
     runs-on: ubuntu-latest
     outputs:
-      app_version: ${{ steps.ver.outputs.app_version }}
-      tag_name: ${{ steps.ver.outputs.tag_name }}
-      release_name: ${{ steps.ver.outputs.release_name }}
-      should_release: ${{ steps.ver.outputs.should_release }}
-      should_merge_to_main: ${{ steps.ver.outputs.should_merge_to_main }}
-      source_branch: ${{ steps.ver.outputs.source_branch }}
+      build_macos: ${{ steps.ver.outputs.build_macos }}
+      macos_version: ${{ steps.ver.outputs.macos_version }}
+      macos_tag: ${{ steps.ver.outputs.macos_tag }}
+      build_windows: ${{ steps.ver.outputs.build_windows }}
+      win_version: ${{ steps.ver.outputs.win_version }}
+      win_tag: ${{ steps.ver.outputs.win_tag }}
 
     steps:
       - name: Checkout repository
         uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
 
-      - name: Resolve APP_VERSION and release trigger
+      - name: Detect new platform versions from CHANGELOG.md
         id: ver
-        shell: bash
-        env:
-          INPUT_VERSION: ${{ github.event.inputs.version || '' }}
-          INPUT_PUBLISH: ${{ github.event.inputs.publish_release || 'false' }}
-          REF_NAME: ${{ github.ref_name }}
-          FULL_REF: ${{ github.ref }}
-          EVENT_NAME: ${{ github.event_name }}
-        run: |
-          python3 - <<'PY'
-          import json, os, pathlib, re
-
-          input_ver = os.environ.get("INPUT_VERSION", "").strip().lstrip("vV")
-          input_publish = os.environ.get("INPUT_PUBLISH", "false").strip().lower() == "true"
-          ref_name = os.environ.get("REF_NAME", "").strip()
-          full_ref = os.environ.get("FULL_REF", "").strip()
-          event_name = os.environ.get("EVENT_NAME", "").strip()
-
-          app_version = ""
-          if input_ver:
-              app_version = input_ver
-          else:
-              m = re.match(r"^(?:release/)?[vV]([0-9]+\.[0-9]+\.[0-9]+(?:[-+][0-9A-Za-z.-]+)?)$", ref_name)
-              if m:
-                  app_version = m.group(1)
-
-          if not app_version:
-              pkg_path = pathlib.Path("WINDOWS-Launcher/package.json")
-              if pkg_path.exists():
-                  try:
-                      pkg = json.loads(pkg_path.read_text(encoding="utf-8"))
-                      app_version = str(pkg.get("version", "")).strip().lstrip("vV")
-                  except Exception:
-                      app_version = ""
-          if not app_version:
-              app_version = "1.1.0"
-
-          tag_name = f"v{app_version}"
-          release_name = f"xxxOTS-Launcher-unofficial-{tag_name}"
-
-          is_release_branch = full_ref.startswith("refs/heads/release/v")
-          is_release_tag = full_ref.startswith("refs/tags/v")
-          should_release = is_release_branch or is_release_tag or (event_name == "workflow_dispatch" and input_publish)
-          should_merge_to_main = is_release_branch
-
-          out_file = pathlib.Path(os.environ["GITHUB_OUTPUT"])
-          with out_file.open("a", encoding="utf-8") as f:
-              f.write(f"app_version={app_version}\n")
-              f.write(f"tag_name={tag_name}\n")
-              f.write(f"release_name={release_name}\n")
-              f.write(f"should_release={'true' if should_release else 'false'}\n")
-              f.write(f"should_merge_to_main={'true' if should_merge_to_main else 'false'}\n")
-              f.write(f"source_branch={ref_name}\n")
-
-          print(
-              f"Resolved APP_VERSION={app_version}, TAG_NAME={tag_name}, "
-              f"RELEASE_NAME={release_name}, should_release={should_release}, "
-              f"should_merge_to_main={should_merge_to_main}"
-          )
-          PY
+        run: python3 .github/scripts/changelog_tool.py resolve --changelog CHANGELOG.md
 
   build-windows:
-    name: Windows Portable .exe + NSIS (Tauri v2)
-    needs: [resolve-version]
+    name: Windows Portable + NSIS Setup (Tauri v2)
+    needs: [resolve-versions]
+    if: needs.resolve-versions.outputs.build_windows == 'true'
     runs-on: windows-latest
 
     defaults:
@@ -130,7 +68,7 @@ jobs:
       - name: Inject APP_VERSION into package.json, tauri.conf.json, and Cargo.toml
         shell: pwsh
         env:
-          APP_VERSION: ${{ needs.resolve-version.outputs.app_version }}
+          APP_VERSION: ${{ needs.resolve-versions.outputs.win_version }}
         run: |
           node -e '
             const fs = require("fs");
@@ -159,25 +97,42 @@ jobs:
       - name: Ensure Windows icon bundle exists
         shell: pwsh
         run: |
-          if (-not (Test-Path "src-tauri/icons/icon.ico") -and (Test-Path "../MACOS-Launcher/_mac_launcher_src/assets/icon_launcher.png")) {
-            npx --yes @tauri-apps/cli@^2 icon "../MACOS-Launcher/_mac_launcher_src/assets/icon_launcher.png"
+          if (-not (Test-Path "src-tauri/icons/icon.ico") -and (Test-Path "../assets/icon_launcher.png")) {
+            npx --yes @tauri-apps/cli@^2 icon "../assets/icon_launcher.png"
           }
+
+      - name: Sync shared assets for Windows
+        shell: pwsh
+        run: |
+          $src = [System.IO.Path]::Combine($env:GITHUB_WORKSPACE, "assets")
+          $dst = [System.IO.Path]::Combine($env:GITHUB_WORKSPACE, "WINDOWS-Launcher", "public", "assets")
+          if (-not (Test-Path $src)) {
+            throw "Brak glownego folderu assets: $src"
+          }
+          if (Test-Path $dst) {
+            Remove-Item $dst -Recurse -Force
+          }
+          New-Item -ItemType Directory -Force -Path $dst | Out-Null
+          Copy-Item (Join-Path $src "*") -Destination $dst -Recurse -Force
+          Get-ChildItem -Path $dst -Recurse -Force -Include '.DS_Store','._*' -ErrorAction SilentlyContinue | Remove-Item -Force
+          Get-ChildItem $dst | Select-Object Name, Length
 
       - name: Build Tauri v2 Windows application
         run: npx --yes @tauri-apps/cli@^2 build --bundles nsis
 
-      - name: Prepare Windows release artifacts
+      - name: Prepare Windows release artifacts (PORTABLE + Setup)
         shell: pwsh
         run: |
           New-Item -ItemType Directory -Force -Path release-artifacts | Out-Null
-          Copy-Item "src-tauri/target/release/xxxots-launcher.exe" "release-artifacts/XXXOTS-Launcher.exe" -Force
-          $nsis = Get-ChildItem "src-tauri/target/release/bundle/nsis/*.exe" -ErrorAction SilentlyContinue
-          if ($nsis) {
-            Copy-Item $nsis.FullName "release-artifacts/" -Force
+          Copy-Item "src-tauri/target/release/xxxots-launcher.exe" "release-artifacts/XXXOTS-Launcher-PORTABLE.exe" -Force
+          $nsis = Get-ChildItem "src-tauri/target/release/bundle/nsis/*.exe" -ErrorAction SilentlyContinue | Select-Object -First 1
+          if (-not $nsis) {
+            throw "Brak instalatora NSIS w src-tauri/target/release/bundle/nsis/"
           }
-          Get-ChildItem release-artifacts
+          Copy-Item $nsis.FullName "release-artifacts/XXXOTS-Launcher.exe" -Force
+          Get-ChildItem release-artifacts | Select-Object Name, Length
 
-      - name: Upload Windows .exe artifact
+      - name: Upload Windows artifacts
         uses: actions/upload-artifact@v5
         with:
           name: XXXOTS-Launcher-Windows
@@ -186,7 +141,8 @@ jobs:
 
   build-macos:
     name: macOS Native .app + Delta Index (Apple Silicon arm64, macOS 14.0+)
-    needs: [resolve-version]
+    needs: [resolve-versions]
+    if: needs.resolve-versions.outputs.build_macos == 'true'
     runs-on: macos-latest
 
     steps:
@@ -196,7 +152,7 @@ jobs:
       - name: Compile SwiftUI/AppKit launcher, assemble .app, and generate delta index
         shell: bash
         env:
-          APP_VERSION: ${{ needs.resolve-version.outputs.app_version }}
+          APP_VERSION: ${{ needs.resolve-versions.outputs.macos_version }}
         run: |
           set -euo pipefail
 
@@ -280,15 +236,13 @@ jobs:
           if [[ -f "${SRC_APP}/Contents/Resources/OTClientTemplate.app.zip" ]]; then
             cp "${SRC_APP}/Contents/Resources/OTClientTemplate.app.zip" "${APP_DIR}/Contents/Resources/"
             echo "Bundled local OTClientTemplate.app.zip into Resources/."
-          else
-            echo "OTClientTemplate.app.zip not bundled in Resources/ — launcher will use remote mac_client.json manifest or local fallback."
           fi
 
-          if [[ -d "MACOS-Launcher/_mac_launcher_src/assets" ]]; then
-            cp -R "MACOS-Launcher/_mac_launcher_src/assets/." "${APP_DIR}/Contents/Resources/assets/"
-          elif [[ -d "${SRC_APP}/Contents/Resources/assets" ]]; then
-            cp -R "${SRC_APP}/Contents/Resources/assets/." "${APP_DIR}/Contents/Resources/assets/"
+          if [[ ! -d "assets" ]]; then
+            echo "ERROR: Missing root assets directory" >&2
+            exit 1
           fi
+          cp -R "assets/." "${APP_DIR}/Contents/Resources/assets/"
 
           find "${APP_DIR}" \( -name '.DS_Store' -o -name '._*' \) -delete
           xattr -cr "${APP_DIR}" || true
@@ -304,7 +258,6 @@ jobs:
 
           zip_path, out_path, app_name = sys.argv[1], sys.argv[2], sys.argv[3]
           prefix = app_name.rstrip("/") + "/"
-
           empty_dirs = []
           files = []
 
@@ -318,23 +271,16 @@ jobs:
                   rel = name[len(prefix):]
                   if not rel:
                       continue
-
                   rel_stripped = rel.rstrip("/")
-                  if (
-                      rel_stripped == "Contents/_CodeSignature"
-                      or rel_stripped.startswith("Contents/_CodeSignature/")
-                  ):
+                  if rel_stripped == "Contents/_CodeSignature" or rel_stripped.startswith("Contents/_CodeSignature/"):
                       continue
-
                   if info.is_dir():
                       if rel_stripped and rel_stripped not in empty_dirs:
                           empty_dirs.append(rel_stripped)
                       continue
-
                   mode = (info.external_attr >> 16) & 0o170000
                   if mode == 0o120000:
                       continue
-
                   if info.compress_type not in (zipfile.ZIP_STORED, zipfile.ZIP_DEFLATED):
                       raise RuntimeError(f"Unsupported ZIP compression method {info.compress_type} for {rel}")
 
@@ -344,9 +290,7 @@ jobs:
                       raise RuntimeError(f"Invalid local file header at {info.header_offset} for {rel}")
                   fname_len, extra_len = struct.unpack("<HH", lfh[26:30])
                   data_offset = info.header_offset + 30 + fname_len + extra_len
-
-                  payload = zf.read(info)
-                  sha = hashlib.sha256(payload).hexdigest()
+                  sha = hashlib.sha256(zf.read(info)).hexdigest()
 
                   files.append({
                       "p": rel,
@@ -359,21 +303,15 @@ jobs:
 
           files.sort(key=lambda item: item["o"])
           empty_dirs.sort()
-
-          manifest = {
-              "emptyDirs": empty_dirs,
-              "files": files,
-          }
-          encoded = json.dumps(manifest, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
+          encoded = json.dumps({"emptyDirs": empty_dirs, "files": files}, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
           with gzip.open(out_path, "wb", compresslevel=9) as gz:
               gz.write(encoded)
-
-          print(f"Generated {out_path}: {len(files)} files, {len(empty_dirs)} dirs ({len(encoded)} B raw JSON)")
+          print(f"Generated {out_path}: {len(files)} files, {len(empty_dirs)} dirs")
           PY
 
           ls -lh "${ZIP_OUT}" "${INDEX_OUT}"
 
-      - name: Upload macOS .app archive and delta index artifacts
+      - name: Upload macOS artifacts
         uses: actions/upload-artifact@v5
         with:
           name: XXXOTS-Launcher-macOS
@@ -382,41 +320,42 @@ jobs:
             release-artifacts-macos/launcher-macos.files.gz
           if-no-files-found: error
 
-  release-and-merge:
-    name: Merge to main, Generate Delta & Publish Release
-    needs: [resolve-version, build-windows, build-macos]
-    if: needs.resolve-version.outputs.should_release == 'true'
+  publish-releases:
+    name: Generate Delta, Carry-Over Manifest, Publish & Update Docs
+    needs: [resolve-versions, build-windows, build-macos]
+    if: >-
+      always() &&
+      needs.resolve-versions.result == 'success' &&
+      (needs.resolve-versions.outputs.build_windows == 'true' || needs.resolve-versions.outputs.build_macos == 'true') &&
+      needs.build-windows.result != 'failure' &&
+      needs.build-windows.result != 'cancelled' &&
+      needs.build-macos.result != 'failure' &&
+      needs.build-macos.result != 'cancelled'
     runs-on: ubuntu-latest
 
     steps:
-      - name: Checkout main (full history)
+      - name: Checkout repository (full history)
         uses: actions/checkout@v5
         with:
           ref: main
           fetch-depth: 0
-          token: ${{ secrets.GITHUB_TOKEN }}
 
-      - name: Merge release branch into main
-        if: needs.resolve-version.outputs.should_merge_to_main == 'true'
-        env:
-          SOURCE_BRANCH: ${{ needs.resolve-version.outputs.source_branch }}
-          RELEASE_NAME: ${{ needs.resolve-version.outputs.release_name }}
-        run: |
-          set -euo pipefail
-          git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-
-          git fetch origin "refs/heads/${SOURCE_BRANCH}:refs/remotes/origin/release-src"
-          git merge --no-ff refs/remotes/origin/release-src -m "Merge ${SOURCE_BRANCH} into main (${RELEASE_NAME})"
-          git push origin HEAD:refs/heads/main
-
-      - name: Download build artifacts
+      - name: Download macOS artifact
+        if: needs.resolve-versions.outputs.build_macos == 'true'
         uses: actions/download-artifact@v5
         with:
-          path: release-files
-          merge-multiple: true
+          name: XXXOTS-Launcher-macOS
+          path: release-macos
 
-      - name: Ensure zstd is installed
+      - name: Download Windows artifact
+        if: needs.resolve-versions.outputs.build_windows == 'true'
+        uses: actions/download-artifact@v5
+        with:
+          name: XXXOTS-Launcher-Windows
+          path: release-windows
+
+      - name: Ensure zstd is installed (for Windows delta patch)
+        if: needs.resolve-versions.outputs.build_windows == 'true'
         run: |
           if ! command -v zstd >/dev/null 2>&1; then
             sudo apt-get update
@@ -424,164 +363,209 @@ jobs:
           fi
           zstd --version
 
-      - name: Generate Windows binary zstd delta patch and launcher-manifest.json
+      - name: Generate Windows delta patch & carry-over launcher-manifest.json
         shell: bash
         env:
-          APP_VERSION: ${{ needs.resolve-version.outputs.app_version }}
-          TAG_NAME: ${{ needs.resolve-version.outputs.tag_name }}
-          REPO_SLUG: barbeldsgn/xxxOTS-Launcher-unofficial
+          REPO_SLUG: ${{ github.repository }}
+          BUILD_MACOS: ${{ needs.resolve-versions.outputs.build_macos }}
+          MACOS_VERSION: ${{ needs.resolve-versions.outputs.macos_version }}
+          MACOS_TAG: ${{ needs.resolve-versions.outputs.macos_tag }}
+          BUILD_WINDOWS: ${{ needs.resolve-versions.outputs.build_windows }}
+          WIN_VERSION: ${{ needs.resolve-versions.outputs.win_version }}
+          WIN_TAG: ${{ needs.resolve-versions.outputs.win_tag }}
         run: |
           set -euo pipefail
 
-          NEW_EXE="release-files/XXXOTS-Launcher.exe"
-          MAC_ZIP="release-files/XXXOTS-Launcher-macOS.zip"
-          MAC_INDEX="release-files/launcher-macos.files.gz"
-          PATCH_FILE="release-files/XXXOTS-Launcher.exe.zstpatch"
-          PREV_EXE="/tmp/prev-XXXOTS-Launcher.exe"
-
-          for req in "${NEW_EXE}" "${MAC_ZIP}" "${MAC_INDEX}"; do
-            if [[ ! -f "${req}" ]]; then
-              echo "Missing required release artifact: ${req}" >&2
-              exit 1
-            fi
-          done
-
-          sha256_of() {
-            sha256sum "$1" | awk '{print $1}'
-          }
-
-          NEW_EXE_SHA="$(sha256_of "${NEW_EXE}")"
-          NEW_EXE_SIZE="$(stat -c%s "${NEW_EXE}")"
-          MAC_ZIP_SHA="$(sha256_of "${MAC_ZIP}")"
-          MAC_ZIP_SIZE="$(stat -c%s "${MAC_ZIP}")"
-          MAC_INDEX_SHA="$(sha256_of "${MAC_INDEX}")"
+          PREV_MANIFEST="/tmp/prev-launcher-manifest.json"
+          rm -f "${PREV_MANIFEST}"
+          curl -fsSL "https://github.com/${REPO_SLUG}/releases/latest/download/launcher-manifest.json" -o "${PREV_MANIFEST}" || rm -f "${PREV_MANIFEST}"
 
           PREV_EXE_SHA=""
           PATCH_SHA=""
           PATCH_SIZE="0"
 
-          rm -f "${PREV_EXE}" "${PATCH_FILE}"
-          if curl -fsSL "https://github.com/${REPO_SLUG}/releases/latest/download/XXXOTS-Launcher.exe" -o "${PREV_EXE}"; then
-            if [[ -s "${PREV_EXE}" ]]; then
-              CANDIDATE_PREV_SHA="$(sha256_of "${PREV_EXE}")"
+          if [[ "${BUILD_WINDOWS}" == "true" ]]; then
+            NEW_EXE="release-windows/XXXOTS-Launcher-PORTABLE.exe"
+            PATCH_FILE="release-windows/XXXOTS-Launcher-PORTABLE.exe.zstpatch"
+            PREV_EXE="/tmp/prev-XXXOTS-Launcher-PORTABLE.exe"
+            rm -f "${PREV_EXE}" "${PATCH_FILE}"
+
+            PREV_EXE_URL=""
+            if [[ -s "${PREV_MANIFEST}" ]]; then
+              PREV_EXE_URL=$(python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); print((d.get("windows") or {}).get("exeUrl") or "")' "${PREV_MANIFEST}" 2>/dev/null || true)
+            fi
+            if [[ -z "${PREV_EXE_URL}" ]]; then
+              PREV_EXE_URL="https://github.com/${REPO_SLUG}/releases/latest/download/XXXOTS-Launcher-PORTABLE.exe"
+            fi
+
+            NEW_EXE_SHA="$(sha256sum "${NEW_EXE}" | awk '{print $1}')"
+            if curl -fsSL "${PREV_EXE_URL}" -o "${PREV_EXE}" && [[ -s "${PREV_EXE}" ]]; then
+              CANDIDATE_PREV_SHA="$(sha256sum "${PREV_EXE}" | awk '{print $1}')"
               if [[ "${CANDIDATE_PREV_SHA}" != "${NEW_EXE_SHA}" ]]; then
-                echo "Previous release XXXOTS-Launcher.exe found (${CANDIDATE_PREV_SHA}); generating zstd binary delta patch..."
+                echo "Generating zstd delta patch from ${PREV_EXE_URL}..."
                 zstd --patch-from="${PREV_EXE}" --long=27 -19 "${NEW_EXE}" -o "${PATCH_FILE}"
                 zstd -d --patch-from="${PREV_EXE}" --long=27 "${PATCH_FILE}" -o /tmp/verify-new.exe
-                VERIFY_SHA="$(sha256_of /tmp/verify-new.exe)"
+                VERIFY_SHA="$(sha256sum /tmp/verify-new.exe | awk '{print $1}')"
                 rm -f /tmp/verify-new.exe
-                if [[ "${VERIFY_SHA}" != "${NEW_EXE_SHA}" ]]; then
-                  echo "ERROR: zstd patch verification failed (${VERIFY_SHA} != ${NEW_EXE_SHA})" >&2
-                  rm -f "${PATCH_FILE}"
-                else
+                if [[ "${VERIFY_SHA}" == "${NEW_EXE_SHA}" ]]; then
                   PREV_EXE_SHA="${CANDIDATE_PREV_SHA}"
-                  PATCH_SHA="$(sha256_of "${PATCH_FILE}")"
+                  PATCH_SHA="$(sha256sum "${PATCH_FILE}" | awk '{print $1}')"
                   PATCH_SIZE="$(stat -c%s "${PATCH_FILE}")"
-                  echo "Verified zstd delta patch: ${PATCH_SIZE} B vs full ${NEW_EXE_SIZE} B"
+                  echo "Verified zstd delta patch: ${PATCH_SIZE} B"
+                else
+                  echo "WARNING: zstd patch verification failed; skipping patch."
+                  rm -f "${PATCH_FILE}"
                 fi
-              else
-                echo "Previous release XXXOTS-Launcher.exe has identical SHA-256; skipping patch generation."
               fi
+            else
+              echo "No previous Windows executable downloaded; skipping patch generation."
+              rm -f "${PREV_EXE}"
             fi
-          else
-            echo "No previous published Release XXXOTS-Launcher.exe found (first release); skipping patch generation."
-            rm -f "${PREV_EXE}"
           fi
 
-          python3 - \
-            "${APP_VERSION}" \
-            "${TAG_NAME}" \
-            "${REPO_SLUG}" \
-            "${MAC_ZIP_SHA}" \
-            "${MAC_ZIP_SIZE}" \
-            "${MAC_INDEX_SHA}" \
-            "${NEW_EXE_SHA}" \
-            "${NEW_EXE_SIZE}" \
-            "${PREV_EXE_SHA}" \
-            "${PATCH_SHA}" \
-            "${PATCH_SIZE}" <<'PY'
-          import json, pathlib, sys
+          export PREV_EXE_SHA PATCH_SHA PATCH_SIZE
+          python3 - <<'PY'
+          import hashlib, json, os, pathlib, re
 
-          (
-              app_version,
-              tag_name,
-              repo_slug,
-              mac_zip_sha,
-              mac_zip_size,
-              mac_index_sha,
-              win_exe_sha,
-              win_exe_size,
-              prev_exe_sha,
-              patch_sha,
-              patch_size,
-          ) = sys.argv[1:12]
+          def sha256_file(p: pathlib.Path) -> str:
+              h = hashlib.sha256()
+              with p.open("rb") as f:
+                  for chunk in iter(lambda: f.read(1024 * 1024), b""):
+                      h.update(chunk)
+              return h.hexdigest()
 
-          base = f"https://github.com/{repo_slug}/releases/download/{tag_name}"
-          has_patch = bool(prev_exe_sha and patch_sha)
+          def semver_key(v: str):
+              m = re.match(r"^v?(\d+)\.(\d+)\.(\d+)", (v or "").strip())
+              return tuple(map(int, m.groups())) if m else (0, 0, 0)
+
+          repo_slug = os.environ["REPO_SLUG"]
+          build_mac = os.environ["BUILD_MACOS"] == "true"
+          build_win = os.environ["BUILD_WINDOWS"] == "true"
+
+          prev = {}
+          prev_path = pathlib.Path("/tmp/prev-launcher-manifest.json")
+          if prev_path.is_file():
+              try:
+                  prev = json.loads(prev_path.read_text(encoding="utf-8"))
+              except Exception:
+                  prev = {}
+
+          mac_block = prev.get("macos") if isinstance(prev.get("macos"), dict) else None
+          if mac_block is not None and not mac_block.get("version") and prev.get("version"):
+              mac_block = {"version": prev["version"], **mac_block}
+
+          win_block = prev.get("windows") if isinstance(prev.get("windows"), dict) else None
+          if win_block is not None and not win_block.get("version") and prev.get("version"):
+              win_block = {"version": prev["version"], **win_block}
+
+          if build_mac:
+              mac_ver = os.environ["MACOS_VERSION"]
+              mac_tag = os.environ["MACOS_TAG"]
+              base = f"https://github.com/{repo_slug}/releases/download/{mac_tag}"
+              zip_p = pathlib.Path("release-macos/XXXOTS-Launcher-macOS.zip")
+              idx_p = pathlib.Path("release-macos/launcher-macos.files.gz")
+              mac_block = {
+                  "version": mac_ver,
+                  "zipUrl": f"{base}/XXXOTS-Launcher-macOS.zip",
+                  "zipSha256": sha256_file(zip_p),
+                  "zipSize": zip_p.stat().st_size,
+                  "filesUrl": f"{base}/launcher-macos.files.gz",
+                  "filesSha256": sha256_file(idx_p),
+              }
+
+          if build_win:
+              win_ver = os.environ["WIN_VERSION"]
+              win_tag = os.environ["WIN_TAG"]
+              base = f"https://github.com/{repo_slug}/releases/download/{win_tag}"
+              exe_p = pathlib.Path("release-windows/XXXOTS-Launcher-PORTABLE.exe")
+              prev_sha = os.environ.get("PREV_EXE_SHA", "")
+              patch_sha = os.environ.get("PATCH_SHA", "")
+              patch_size = int(os.environ.get("PATCH_SIZE", "0") or "0")
+              has_patch = bool(prev_sha and patch_sha)
+              win_block = {
+                  "version": win_ver,
+                  "exeUrl": f"{base}/XXXOTS-Launcher-PORTABLE.exe",
+                  "exeSha256": sha256_file(exe_p),
+                  "exeSize": exe_p.stat().st_size,
+                  "patchFromSha256": prev_sha if has_patch else None,
+                  "patchUrl": f"{base}/XXXOTS-Launcher-PORTABLE.exe.zstpatch" if has_patch else None,
+                  "patchSha256": patch_sha if has_patch else None,
+                  "patchSize": patch_size if has_patch else None,
+              }
+
+          versions = [b["version"] for b in (mac_block, win_block) if b and b.get("version")]
+          top_version = max(versions, key=semver_key) if versions else "1.2.0"
 
           manifest = {
-              "version": app_version,
-              "macos": {
-                  "zipUrl": f"{base}/XXXOTS-Launcher-macOS.zip",
-                  "zipSha256": mac_zip_sha,
-                  "zipSize": int(mac_zip_size),
-                  "filesUrl": f"{base}/launcher-macos.files.gz",
-                  "filesSha256": mac_index_sha,
-              },
-              "windows": {
-                  "exeUrl": f"{base}/XXXOTS-Launcher.exe",
-                  "exeSha256": win_exe_sha,
-                  "exeSize": int(win_exe_size),
-                  "patchFromSha256": prev_exe_sha if has_patch else None,
-                  "patchUrl": f"{base}/XXXOTS-Launcher.exe.zstpatch" if has_patch else None,
-                  "patchSha256": patch_sha if has_patch else None,
-                  "patchSize": int(patch_size) if has_patch else None,
-              },
+              "version": top_version,
+              "macos": mac_block,
+              "windows": win_block,
           }
+          rendered = json.dumps(manifest, indent=2, ensure_ascii=False) + "\n"
+          print("Generated merged launcher-manifest.json:")
+          print(rendered)
 
-          out = pathlib.Path("release-files/launcher-manifest.json")
-          out.write_text(json.dumps(manifest, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
-          print("Generated launcher-manifest.json:")
-          print(out.read_text(encoding="utf-8"))
+          if build_mac:
+              pathlib.Path("release-macos/launcher-manifest.json").write_text(rendered, encoding="utf-8")
+          if build_win:
+              pathlib.Path("release-windows/launcher-manifest.json").write_text(rendered, encoding="utf-8")
           PY
 
-          ls -lh release-files
-
-      - name: Extract matching section from CHANGELOG
-        id: changelog
-        env:
-          APP_VERSION: ${{ needs.resolve-version.outputs.app_version }}
+      - name: Extract release notes from CHANGELOG.md
         run: |
-          python3 - <<'PY'
-          import os, re, pathlib
+          if [[ "${{ needs.resolve-versions.outputs.build_macos }}" == "true" ]]; then
+            python3 .github/scripts/changelog_tool.py extract \
+              --os macos \
+              --version "${{ needs.resolve-versions.outputs.macos_version }}" \
+              --out /tmp/release_notes_macos.md
+          fi
+          if [[ "${{ needs.resolve-versions.outputs.build_windows }}" == "true" ]]; then
+            python3 .github/scripts/changelog_tool.py extract \
+              --os windows \
+              --version "${{ needs.resolve-versions.outputs.win_version }}" \
+              --out /tmp/release_notes_win.md
+          fi
 
-          tag = os.environ.get("APP_VERSION", "").lstrip("vV")
-          out_path = pathlib.Path("release_notes.md")
-          body = ""
-          for candidate in ("CHANGELOG.md", "CHANGELOGv110.md"):
-              cl_path = pathlib.Path(candidate)
-              if cl_path.exists() and tag:
-                  text = cl_path.read_text(encoding="utf-8")
-                  pattern = rf"(?ms)^## \[{re.escape(tag)}\][^\n]*\n(.*?)(?=^## \[|\Z)"
-                  m = re.search(pattern, text)
-                  if m:
-                      body = m.group(1).strip()
-                      break
-          if body:
-              out_path.write_text(body + "\n", encoding="utf-8")
-              print("Extracted changelog section for", tag)
-          else:
-              out_path.write_text("", encoding="utf-8")
-              print("No matching changelog section found; will fall back to GitHub release notes.")
-          PY
+      - name: Push macOS release tag
+        if: needs.resolve-versions.outputs.build_macos == 'true'
+        run: |
+          git tag "${{ needs.resolve-versions.outputs.macos_tag }}"
+          git push origin "${{ needs.resolve-versions.outputs.macos_tag }}"
 
-      - name: Publish GitHub Release
+      - name: Publish macOS GitHub Release
+        if: needs.resolve-versions.outputs.build_macos == 'true'
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: ${{ needs.resolve-version.outputs.tag_name }}
-          name: ${{ needs.resolve-version.outputs.release_name }}
-          target_commitish: ${{ needs.resolve-version.outputs.should_merge_to_main == 'true' && 'main' || github.sha }}
+          tag_name: ${{ needs.resolve-versions.outputs.macos_tag }}
+          name: "xxxOTS-Launcher-macOS-v${{ needs.resolve-versions.outputs.macos_version }}"
+          body_path: /tmp/release_notes_macos.md
           make_latest: true
-          body_path: release_notes.md
-          generate_release_notes: true
-          files: release-files/*
+          files: release-macos/*
+
+      - name: Push Windows release tag
+        if: needs.resolve-versions.outputs.build_windows == 'true'
+        run: |
+          git tag "${{ needs.resolve-versions.outputs.win_tag }}"
+          git push origin "${{ needs.resolve-versions.outputs.win_tag }}"
+
+      - name: Publish Windows GitHub Release
+        if: needs.resolve-versions.outputs.build_windows == 'true'
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ needs.resolve-versions.outputs.win_tag }}
+          name: "xxxOTS-Launcher-Windows-v${{ needs.resolve-versions.outputs.win_version }}"
+          body_path: /tmp/release_notes_win.md
+          make_latest: true
+          files: release-windows/*
+
+      - name: Update README.md
+        run: |
+          python3 .github/scripts/changelog_tool.py update-readme
+          if [[ -n "$(git status --porcelain README.md)" ]]; then
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            git add README.md
+            git commit -m "Auto-update README (${{ needs.resolve-versions.outputs.macos_tag }} ${{ needs.resolve-versions.outputs.win_tag }})"
+            git pull --rebase origin main
+            git push origin HEAD:refs/heads/main
+          fi

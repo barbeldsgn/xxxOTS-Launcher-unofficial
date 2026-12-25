@@ -1,9 +1,12 @@
 import React, { useEffect, useRef, useState } from 'react';
 import {
+  AlertTriangle,
   CheckCircle,
   CheckCircle2,
   Copy,
   CornerDownRight,
+  DownloadCloud,
+  ExternalLink,
   EyeOff,
   FileCode2,
   FilePlus2,
@@ -11,6 +14,7 @@ import {
   Info,
   Monitor,
   MousePointerClick,
+  Package,
   Plus,
   RotateCcw,
   Shield,
@@ -35,11 +39,19 @@ import {
   protectionEqual,
   settingsEqual,
 } from '../types/launcher';
+import {
+  BARBEL_MODS_REPO_URL,
+  CURRENT_PROTECTION_RULES_VERSION,
+  formatBarbelModsServerList,
+  getBarbelModsToggleChanges,
+  getRepairButtonLabel,
+} from '../utils/barbelMods';
 import { RadarDot } from './RadarDot';
 
 interface InlineSettingsViewProps {
   isOpen: boolean;
   isUltraTheme: boolean;
+  launcherVersion: string;
   draft: LauncherSettings;
   savedSettings: LauncherSettings;
   protectionDraft: ProtectionRuleSet;
@@ -48,15 +60,25 @@ interface InlineSettingsViewProps {
   logs: LogLine[];
   anyClientRunning: boolean;
   animOn: boolean;
+  saveAckToken: number;
+  barbelModsLongInstalledVersion: string | null;
+  barbelModsUltraInstalledVersion: string | null;
+  barbelModsRemoteVersion: string | null;
+  barbelModsWikiDate: string | null;
+  barbelModsError: string | null;
   onChangeDraft: (next: LauncherSettings) => void;
   onSelectServerTheme: (id: ServerId) => void;
   onChangeProtection: (next: ProtectionRuleSet) => void;
-  onSave: () => void;
+  onSave: () => Promise<boolean>;
   onClearLogs: () => void;
   onOpenProtectionFile: () => void;
+  onOpenExternalUrl: (url: string) => void;
   onBrowseProtectionPath: (pickFolder: boolean) => Promise<string | null>;
   onRequestFullUninstall: () => void;
+  onRequestRestoreProtectionDefaults: () => void;
+  repairServerId: ServerId;
   repairServerTitle: string;
+  repairExecutableName: string;
   canRepairExe: boolean;
   repairTooltip: string;
   onRepairExe: () => void;
@@ -340,6 +362,7 @@ const SaveHeroButton: React.FC<SaveHeroButtonProps> = ({
 export const InlineSettingsView: React.FC<InlineSettingsViewProps> = ({
   isOpen,
   isUltraTheme,
+  launcherVersion,
   draft,
   savedSettings,
   protectionDraft,
@@ -348,29 +371,39 @@ export const InlineSettingsView: React.FC<InlineSettingsViewProps> = ({
   logs,
   anyClientRunning,
   animOn,
+  saveAckToken,
+  barbelModsLongInstalledVersion,
+  barbelModsUltraInstalledVersion,
+  barbelModsRemoteVersion,
+  barbelModsWikiDate,
+  barbelModsError,
   onChangeDraft,
   onSelectServerTheme,
   onChangeProtection,
   onSave,
   onClearLogs,
   onOpenProtectionFile,
+  onOpenExternalUrl,
   onBrowseProtectionPath,
   onRequestFullUninstall,
+  onRequestRestoreProtectionDefaults,
+  repairServerId,
   repairServerTitle,
+  repairExecutableName,
   canRepairExe,
   repairTooltip,
   onRepairExe,
 }) => {
-  const [activeTab, setActiveTab] = useState<'general' | 'advanced' | 'log'>('general');
+  const [activeTab, setActiveTab] = useState<'general' | 'updates' | 'advanced' | 'log'>('general');
   const [newPattern, setNewPattern] = useState('');
   const [newMode, setNewMode] = useState<'doNotModify' | 'doNotDelete'>('doNotModify');
   const [browseNotice, setBrowseNotice] = useState<string | null>(null);
-  const [showRestoreProtectionModal, setShowRestoreProtectionModal] = useState(false);
   const [savePhase, setSavePhase] = useState<'idle' | 'saved' | 'hiding'>('idle');
   const [logCopied, setLogCopied] = useState(false);
   const savedTimerRef = useRef<number | null>(null);
   const savedResetTimerRef = useRef<number | null>(null);
   const copiedTimerRef = useRef<number | null>(null);
+  const lastSaveAckRef = useRef<number>(saveAckToken);
   const logEndRef = useRef<HTMLDivElement | null>(null);
 
   const clearSavedTimer = () => {
@@ -389,12 +422,10 @@ export const InlineSettingsView: React.FC<InlineSettingsViewProps> = ({
     if (isOpen) {
       setActiveTab('general');
       setBrowseNotice(null);
-      setShowRestoreProtectionModal(false);
       setSavePhase('idle');
       setLogCopied(false);
       clearSavedTimer();
     } else {
-      setShowRestoreProtectionModal(false);
       setSavePhase('idle');
       setLogCopied(false);
       clearSavedTimer();
@@ -414,20 +445,6 @@ export const InlineSettingsView: React.FC<InlineSettingsViewProps> = ({
     }
   }, [isOpen, activeTab, logs]);
 
-  // Close the Restore Protection modal cleanly on ESC before parent ESC handler
-  useEffect(() => {
-    if (!showRestoreProtectionModal) return;
-    const onEsc = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
-        e.stopImmediatePropagation();
-        e.preventDefault();
-        setShowRestoreProtectionModal(false);
-      }
-    };
-    window.addEventListener('keydown', onEsc, true);
-    return () => window.removeEventListener('keydown', onEsc, true);
-  }, [showRestoreProtectionModal]);
-
   const longColor = '#F0B847';
   const ultraColor = '#7DF040';
   // Everything inside Settings dynamically follows the active/selected server theme!
@@ -445,8 +462,7 @@ export const InlineSettingsView: React.FC<InlineSettingsViewProps> = ({
     }
   }, [hasUnsavedChanges, savePhase]);
 
-  const handleSaveClick = async () => {
-    await onSave();
+  const triggerSavedFlash = () => {
     clearSavedTimer();
     setSavePhase('saved');
     savedTimerRef.current = window.setTimeout(() => {
@@ -458,6 +474,26 @@ export const InlineSettingsView: React.FC<InlineSettingsViewProps> = ({
         setSavePhase('idle');
       }, animOn ? 280 : 20);
     }, 2000);
+  };
+
+  useEffect(() => {
+    if (saveAckToken !== lastSaveAckRef.current) {
+      lastSaveAckRef.current = saveAckToken;
+      if (isOpen) {
+        triggerSavedFlash();
+      }
+    }
+  }, [saveAckToken, isOpen]);
+
+  const handleSaveClick = async () => {
+    try {
+      const savedImmediately = await onSave();
+      if (savedImmediately) {
+        triggerSavedFlash();
+      }
+    } catch {
+      // Parent handler reports errors via the launcher banner
+    }
   };
 
   const addProtectionRule = () => {
@@ -473,7 +509,7 @@ export const InlineSettingsView: React.FC<InlineSettingsViewProps> = ({
     );
     onChangeProtection({
       ...protectionDraft,
-      version: 3,
+      version: CURRENT_PROTECTION_RULES_VERSION,
       [otherMode]: nextOther,
       [newMode]: alreadyInTarget ? protectionDraft[newMode] : [...protectionDraft[newMode], cleaned],
     });
@@ -490,7 +526,7 @@ export const InlineSettingsView: React.FC<InlineSettingsViewProps> = ({
     );
     onChangeProtection({
       ...protectionDraft,
-      version: 3,
+      version: CURRENT_PROTECTION_RULES_VERSION,
       [mode]: filteredSource,
       [targetMode]: alreadyInTarget
         ? protectionDraft[targetMode]
@@ -501,7 +537,7 @@ export const InlineSettingsView: React.FC<InlineSettingsViewProps> = ({
   const removeProtectionRule = (mode: 'doNotModify' | 'doNotDelete', pattern: string) => {
     onChangeProtection({
       ...protectionDraft,
-      version: 3,
+      version: CURRENT_PROTECTION_RULES_VERSION,
       [mode]: protectionDraft[mode].filter((p) => p !== pattern),
     });
   };
@@ -520,44 +556,6 @@ export const InlineSettingsView: React.FC<InlineSettingsViewProps> = ({
           : (err as Error)?.message || 'Nie udało się wybrać ścieżki.';
       setBrowseNotice(msg);
     }
-  };
-
-  const restoreProtectionKeepCustom = () => {
-    const seenMod = new Set<string>();
-    const nextMod: string[] = [];
-    for (const raw of [...protectionDraft.doNotModify, ...protectionMeta.defaults.doNotModify]) {
-      const clean = normalizeProtectionPattern(raw);
-      const key = clean.toLowerCase();
-      if (clean && !seenMod.has(key)) {
-        seenMod.add(key);
-        nextMod.push(clean);
-      }
-    }
-    const seenDel = new Set<string>();
-    const nextDel: string[] = [];
-    for (const raw of [...protectionDraft.doNotDelete, ...protectionMeta.defaults.doNotDelete]) {
-      const clean = normalizeProtectionPattern(raw);
-      const key = clean.toLowerCase();
-      if (clean && !seenMod.has(key) && !seenDel.has(key)) {
-        seenDel.add(key);
-        nextDel.push(clean);
-      }
-    }
-    onChangeProtection({
-      version: 3,
-      doNotModify: nextMod,
-      doNotDelete: nextDel,
-    });
-    setShowRestoreProtectionModal(false);
-  };
-
-  const restoreProtectionClearCustom = () => {
-    onChangeProtection({
-      version: 3,
-      doNotModify: [...protectionMeta.defaults.doNotModify],
-      doNotDelete: [...protectionMeta.defaults.doNotDelete],
-    });
-    setShowRestoreProtectionModal(false);
   };
 
   const handleCopyLogs = async () => {
@@ -596,9 +594,24 @@ export const InlineSettingsView: React.FC<InlineSettingsViewProps> = ({
   const handleContextualRestoreClick = () => {
     if (activeTab === 'general') {
       onSelectServerTheme(DEFAULT_LAUNCHER_SETTINGS.defaultServerId);
-      onChangeDraft({ ...DEFAULT_LAUNCHER_SETTINGS });
+      onChangeDraft({
+        ...draft,
+        defaultServerId: DEFAULT_LAUNCHER_SETTINGS.defaultServerId,
+        singleServerMode: DEFAULT_LAUNCHER_SETTINGS.singleServerMode,
+        enableAnimations: DEFAULT_LAUNCHER_SETTINGS.enableAnimations,
+        autoCloseOnPlay: DEFAULT_LAUNCHER_SETTINGS.autoCloseOnPlay,
+        relaunchOnClientsClosed: DEFAULT_LAUNCHER_SETTINGS.relaunchOnClientsClosed,
+        reactivateOnClientsClosed: DEFAULT_LAUNCHER_SETTINGS.reactivateOnClientsClosed,
+      });
+    } else if (activeTab === 'updates') {
+      onChangeDraft({
+        ...draft,
+        autoCheckLauncherUpdates: DEFAULT_LAUNCHER_SETTINGS.autoCheckLauncherUpdates,
+        enableBarbelModsLong: DEFAULT_LAUNCHER_SETTINGS.enableBarbelModsLong,
+        enableBarbelModsUltra: DEFAULT_LAUNCHER_SETTINGS.enableBarbelModsUltra,
+      });
     } else if (activeTab === 'advanced') {
-      setShowRestoreProtectionModal(true);
+      onRequestRestoreProtectionDefaults();
     }
   };
 
@@ -643,7 +656,7 @@ export const InlineSettingsView: React.FC<InlineSettingsViewProps> = ({
     );
     onChangeProtection({
       ...protectionDraft,
-      version: 3,
+      version: CURRENT_PROTECTION_RULES_VERSION,
       doNotDelete: nextDelete,
       doNotModify: alreadyInModify
         ? protectionDraft.doNotModify
@@ -814,13 +827,13 @@ export const InlineSettingsView: React.FC<InlineSettingsViewProps> = ({
         </div>
       </div>
 
-      {/* Section Switcher Bar: Ogólne | Zaawansowane (Ochrona plików) */}
+      {/* Section Switcher Bar: Ogólne | Aktualizacje | Zaawansowane | Log */}
       <div className="flex items-center justify-between shrink-0">
         <div className="flex items-center gap-[4px] p-[3px] rounded-[8px] bg-black/58 border border-white/11">
           <button
             type="button"
             onClick={() => setActiveTab('general')}
-            className="flex items-center gap-[6px] px-[12px] py-[4.5px] rounded-[6px] text-[11px] cursor-pointer focus:outline-none whitespace-nowrap"
+            className="flex items-center gap-[5.5px] px-[10.5px] py-[4.5px] rounded-[6px] text-[10.8px] cursor-pointer focus:outline-none whitespace-nowrap"
             style={{
               backgroundColor: activeTab === 'general' ? `${accentColor}2e` : 'transparent',
               border: `1px solid ${activeTab === 'general' ? `${accentColor}aa` : 'transparent'}`,
@@ -830,14 +843,31 @@ export const InlineSettingsView: React.FC<InlineSettingsViewProps> = ({
               transition: themeTransition,
             }}
           >
-            <Monitor className="w-[12px] h-[12px]" />
+            <Monitor className="w-[11.5px] h-[11.5px]" />
             <span>Ogólne</span>
           </button>
 
           <button
             type="button"
+            onClick={() => setActiveTab('updates')}
+            className="flex items-center gap-[5.5px] px-[10.5px] py-[4.5px] rounded-[6px] text-[10.8px] cursor-pointer focus:outline-none whitespace-nowrap"
+            style={{
+              backgroundColor: activeTab === 'updates' ? `${accentColor}2e` : 'transparent',
+              border: `1px solid ${activeTab === 'updates' ? `${accentColor}aa` : 'transparent'}`,
+              color: activeTab === 'updates' ? accentColor : 'rgba(255,255,255,0.62)',
+              fontWeight: activeTab === 'updates' ? 700 : 500,
+              boxShadow: activeTab === 'updates' ? `0 0 6px ${accentColor}38` : 'none',
+              transition: themeTransition,
+            }}
+          >
+            <DownloadCloud className="w-[11.5px] h-[11.5px]" />
+            <span>Aktualizacje</span>
+          </button>
+
+          <button
+            type="button"
             onClick={() => setActiveTab('advanced')}
-            className="flex items-center gap-[6px] px-[12px] py-[4.5px] rounded-[6px] text-[11px] cursor-pointer focus:outline-none whitespace-nowrap"
+            className="flex items-center gap-[5.5px] px-[10.5px] py-[4.5px] rounded-[6px] text-[10.8px] cursor-pointer focus:outline-none whitespace-nowrap"
             style={{
               backgroundColor: activeTab === 'advanced' ? `${accentColor}2e` : 'transparent',
               border: `1px solid ${activeTab === 'advanced' ? `${accentColor}aa` : 'transparent'}`,
@@ -847,10 +877,10 @@ export const InlineSettingsView: React.FC<InlineSettingsViewProps> = ({
               transition: themeTransition,
             }}
           >
-            <Shield className="w-[12px] h-[12px]" />
+            <Shield className="w-[11.5px] h-[11.5px]" />
             <span>Zaawansowane</span>
             <span
-              className="font-mono-tabular text-[9.5px] px-[5px] py-[0.5px] rounded-[4px]"
+              className="font-mono-tabular text-[9.2px] px-[5px] py-[0.5px] rounded-[4px]"
               style={{
                 backgroundColor:
                   activeTab === 'advanced' ? `${accentColor}24` : 'rgba(255,255,255,0.08)',
@@ -865,7 +895,7 @@ export const InlineSettingsView: React.FC<InlineSettingsViewProps> = ({
           <button
             type="button"
             onClick={() => setActiveTab('log')}
-            className="flex items-center gap-[6px] px-[12px] py-[4.5px] rounded-[6px] text-[11px] cursor-pointer focus:outline-none whitespace-nowrap"
+            className="flex items-center gap-[5.5px] px-[10.5px] py-[4.5px] rounded-[6px] text-[10.8px] cursor-pointer focus:outline-none whitespace-nowrap"
             style={{
               backgroundColor: activeTab === 'log' ? `${accentColor}2e` : 'transparent',
               border: `1px solid ${activeTab === 'log' ? `${accentColor}aa` : 'transparent'}`,
@@ -875,10 +905,10 @@ export const InlineSettingsView: React.FC<InlineSettingsViewProps> = ({
               transition: themeTransition,
             }}
           >
-            <Terminal className="w-[12px] h-[12px]" />
+            <Terminal className="w-[11.5px] h-[11.5px]" />
             <span>Log</span>
             <span
-              className="font-mono-tabular text-[9.5px] px-[5px] py-[0.5px] rounded-[4px]"
+              className="font-mono-tabular text-[9.2px] px-[5px] py-[0.5px] rounded-[4px]"
               style={{
                 backgroundColor:
                   activeTab === 'log' ? `${accentColor}24` : 'rgba(255,255,255,0.08)',
@@ -891,13 +921,13 @@ export const InlineSettingsView: React.FC<InlineSettingsViewProps> = ({
           </button>
         </div>
 
-        <div className="flex items-center gap-[5px] text-[9.5px] text-white/46">
+        <div className="flex items-center gap-[5px] text-[9.5px] text-white/46 whitespace-nowrap">
           <Info className="w-[10.5px] h-[10.5px] shrink-0" />
-          <span>ESC lub Wróć na dolnym pasku zamyka ustawienia</span>
+          <span>ESC lub Wróć zamyka ustawienia</span>
         </div>
       </div>
 
-      {/* Main Middle Area: Full-Width General Settings OR Advanced Protection OR Logs */}
+      {/* Main Middle Area: Ogólne | Aktualizacje | Zaawansowane | Log */}
       <div className="relative flex-1 min-h-0">
         {/* TAB 1: OGÓLNE (Full-Width LAUNCHER I ZACHOWANIE Card with Balanced 2-Panel Interior) */}
         <div
@@ -937,11 +967,11 @@ export const InlineSettingsView: React.FC<InlineSettingsViewProps> = ({
 
             <div className="flex flex-col justify-between gap-[7px] px-[12px] py-[8px] flex-1 min-h-0">
               <div className="grid grid-cols-2 gap-[11px] flex-1 min-h-0">
-                {/* Left Interior Panel: Interface, Updates & Window Focus */}
-                <div className="flex flex-col justify-between gap-[5px] px-[10px] py-[8px] rounded-[8px] bg-white/[0.025] border border-white/[0.08] min-h-0">
+                {/* Left Interior Panel: Interface & Window Focus */}
+                <div className="flex flex-col gap-[10px] px-[10px] py-[9px] rounded-[8px] bg-white/[0.025] border border-white/[0.08] min-h-0">
                   <div className="flex items-center justify-between shrink-0">
                     <span className="text-[9.2px] font-bold uppercase tracking-[0.55px] text-white/50">
-                      Interfejs, aktualizacje i okno
+                      Interfejs i okno launchera
                     </span>
                   </div>
 
@@ -976,26 +1006,10 @@ export const InlineSettingsView: React.FC<InlineSettingsViewProps> = ({
                       })
                     }
                   />
-
-                  <div className="w-full h-[1px] bg-white/[0.08] shrink-0" />
-
-                  <SettingsOptionRow
-                    isOn={draft.autoCheckLauncherUpdates}
-                    title="Automatyczne aktualizacje launchera"
-                    subtitle="Sprawdza nowe wersje launchera przy uruchomieniu i po kliknięciu Odśwież."
-                    accentColor={accentColor}
-                    animOn={animOn}
-                    onToggle={() =>
-                      onChangeDraft({
-                        ...draft,
-                        autoCheckLauncherUpdates: !draft.autoCheckLauncherUpdates,
-                      })
-                    }
-                  />
                 </div>
 
                 {/* Right Interior Panel: Post-Launch Lifecycle */}
-                <div className="flex flex-col gap-[8px] px-[10px] py-[8px] rounded-[8px] bg-white/[0.025] border border-white/[0.08] min-h-0">
+                <div className="flex flex-col gap-[10px] px-[10px] py-[9px] rounded-[8px] bg-white/[0.025] border border-white/[0.08] min-h-0">
                   <div className="flex items-center justify-between shrink-0">
                     <span className="text-[9.2px] font-bold uppercase tracking-[0.55px] text-white/50">
                       Zachowanie po kliknięciu Graj
@@ -1061,7 +1075,293 @@ export const InlineSettingsView: React.FC<InlineSettingsViewProps> = ({
           </div>
         </div>
 
-        {/* TAB 2: ZAAWANSOWANE (2-Column Layout: Left Controls & Tools | Right Clean Protection List) */}
+        {/* TAB 2: AKTUALIZACJE (Launcher Updates + Client Repair | BarbelMods Overlay Updater) */}
+        <div
+          className="absolute inset-0 grid grid-cols-2 gap-[12px]"
+          style={{
+            opacity: activeTab === 'updates' ? 1 : 0,
+            transform:
+              activeTab === 'updates'
+                ? 'translateX(0px) scale(1)'
+                : animOn
+                  ? 'translateX(10px) scale(0.985)'
+                  : 'none',
+            pointerEvents: isOpen && activeTab === 'updates' ? 'auto' : 'none',
+            transition: animOn
+              ? 'opacity 0.22s ease, transform 0.28s cubic-bezier(0.22, 1.2, 0.36, 1)'
+              : 'none',
+          }}
+        >
+          {/* Left Card: Launcher Auto-Updates & Client Repair (.exe) */}
+          <div
+            className="flex flex-col rounded-[10px] bg-black/62 border overflow-hidden min-h-0"
+            style={{ borderColor: `${accentColor}26`, transition: themeTransition }}
+          >
+            <div className="flex items-center justify-between px-[13px] py-[6.5px] bg-white/[0.035] border-b border-white/9 shrink-0">
+              <div className="flex items-center gap-[7px]">
+                <DownloadCloud
+                  className="w-[12px] h-[12px]"
+                  style={{ color: accentColor, transition: themeTransition }}
+                />
+                <span className="text-[10.3px] font-extrabold tracking-[0.55px] text-white/86">
+                  LAUNCHER I NAPRAWA KLIENTA
+                </span>
+              </div>
+              <span className="font-mono-tabular text-[9.2px] font-semibold text-white/56 px-[6px] py-[1px] rounded-[4px] bg-white/[0.07]">
+                v{launcherVersion}
+              </span>
+            </div>
+
+            <div className="flex flex-col justify-between gap-[8px] px-[12px] py-[10px] flex-1 min-h-0">
+              <div className="flex flex-col gap-[8px]">
+                <SettingsOptionRow
+                  isOn={draft.autoCheckLauncherUpdates}
+                  title="Automatyczne aktualizacje launchera"
+                  subtitle="Sprawdza nowe wydania launchera na GitHub Releases przy starcie oraz po kliknięciu Odśwież."
+                  accentColor={accentColor}
+                  animOn={animOn}
+                  onToggle={() =>
+                    onChangeDraft({
+                      ...draft,
+                      autoCheckLauncherUpdates: !draft.autoCheckLauncherUpdates,
+                    })
+                  }
+                />
+
+                <div className="w-full h-[1px] bg-white/[0.08]" />
+
+                <div className="flex flex-col gap-[6px] p-[9px] rounded-[8px] bg-white/[0.03] border border-white/[0.09]">
+                  <div className="flex items-center justify-between gap-[6px]">
+                    <span className="text-[10.4px] font-bold text-white/90">
+                      Naprawa plików klienta ({repairServerTitle})
+                    </span>
+                    <span className="font-mono-tabular text-[8.8px] text-cyan-200/80 px-[5px] py-[1px] rounded-[4px] bg-cyan-500/12 border border-cyan-400/30 truncate max-w-[140px]">
+                      {repairExecutableName}
+                    </span>
+                  </div>
+
+                  <p className="text-[9.2px] text-white/58 leading-[1.34]">
+                    Weryfikuje sumy SHA-256 i pobiera uszkodzony plik{' '}
+                    <span className="font-mono-tabular text-white/80">.exe</span> oraz brakujące
+                    pliki gry bez kasowania Twoich ustawień ani nakładki BarbelMods.
+                  </p>
+
+                  <button
+                    type="button"
+                    disabled={!canRepairExe}
+                    onClick={onRepairExe}
+                    title={repairTooltip}
+                    className="spring-btn mt-[2px] flex items-center justify-center gap-[6px] h-[32px] px-[12px] rounded-[6px] bg-cyan-500/16 hover:bg-cyan-400/24 border border-cyan-400/45 text-[11px] font-bold text-cyan-100 disabled:opacity-40 disabled:pointer-events-none cursor-pointer whitespace-nowrap"
+                  >
+                    <Wrench className="w-[12px] h-[12px] text-cyan-300 shrink-0" />
+                    <span>{getRepairButtonLabel(repairServerId, 'windows')}</span>
+                  </button>
+
+                  {!canRepairExe && (
+                    <span className="text-[8.8px] text-amber-300/80 leading-snug">
+                      {repairTooltip}
+                    </span>
+                  )}
+                </div>
+              </div>
+
+              <div className="flex items-center gap-[7px] px-[9px] py-[5.5px] rounded-[6px] bg-white/[0.025] border border-white/[0.07] shrink-0">
+                <Info className="w-[11px] h-[11px] text-white/46 shrink-0" />
+                <span className="text-[8.8px] text-white/54 leading-snug">
+                  Zmień serwer w górnym selektorze „Domyślny serwer”, aby naprawić Long lub ULTRA.
+                </span>
+              </div>
+            </div>
+          </div>
+
+          {/* Right Card: BarbelMods Automatic Overlay Updater (Per-Server: Long ON / ULTRA OFF) */}
+          {(() => {
+            const bmAnyOn = draft.enableBarbelModsLong || draft.enableBarbelModsUltra;
+            const bmHeaderBadge =
+              draft.enableBarbelModsLong && draft.enableBarbelModsUltra
+                ? 'Long + ULTRA'
+                : draft.enableBarbelModsLong
+                  ? 'Tylko Long'
+                  : draft.enableBarbelModsUltra
+                    ? 'Tylko ULTRA'
+                    : 'Wyłączone';
+            const pendingDisabled = getBarbelModsToggleChanges(savedSettings, draft).disabledServers;
+
+            return (
+              <div
+                className="flex flex-col rounded-[10px] bg-black/62 border overflow-hidden min-h-0"
+                style={{ borderColor: `${accentColor}26`, transition: themeTransition }}
+              >
+                <div className="flex items-center justify-between px-[13px] py-[6.5px] bg-white/[0.035] border-b border-white/9 shrink-0">
+                  <div className="flex items-center gap-[7px]">
+                    <Package
+                      className="w-[12px] h-[12px]"
+                      style={{ color: accentColor, transition: themeTransition }}
+                    />
+                    <span className="text-[10.3px] font-extrabold tracking-[0.55px] text-white/86">
+                      NAKŁADKA BARBELMODS
+                    </span>
+                  </div>
+                  <span
+                    className="font-mono-tabular text-[9px] font-bold px-[6px] py-[1px] rounded-[4px]"
+                    style={{
+                      backgroundColor: bmAnyOn
+                        ? 'rgba(34, 197, 94, 0.18)'
+                        : 'rgba(255, 255, 255, 0.07)',
+                      border: `1px solid ${
+                        bmAnyOn ? 'rgba(74, 222, 128, 0.45)' : 'rgba(255, 255, 255, 0.14)'
+                      }`,
+                      color: bmAnyOn ? '#86EFAC' : 'rgba(255, 255, 255, 0.56)',
+                    }}
+                  >
+                    {bmHeaderBadge}
+                  </span>
+                </div>
+
+                <div className="flex flex-col justify-between gap-[6px] px-[12px] py-[8.5px] flex-1 min-h-0">
+                  <div className="flex flex-col gap-[6.5px]">
+                    {/* Per-Server Toggle 1: XXXOTS Long (default ON) */}
+                    <div className="flex flex-col gap-[6px] p-[8px] rounded-[8px] bg-white/[0.028] border border-white/[0.08]">
+                      <div className="flex items-start justify-between gap-[8px]">
+                        <SettingsOptionRow
+                          isOn={draft.enableBarbelModsLong}
+                          title="XXXOTS Long — BarbelMods"
+                          subtitle="Domyślnie ON • pobiera i chroni mods/xxxotsrc.lua oraz mods/barbel_mods/**."
+                          accentColor={longColor}
+                          animOn={animOn}
+                          onToggle={() =>
+                            onChangeDraft({
+                              ...draft,
+                              enableBarbelModsLong: !draft.enableBarbelModsLong,
+                            })
+                          }
+                        />
+                        <span
+                          className="font-mono-tabular text-[8.6px] font-semibold px-[5px] py-[1px] rounded-[4px] shrink-0 mt-[1px]"
+                          style={{
+                            backgroundColor: barbelModsLongInstalledVersion
+                              ? 'rgba(240, 184, 71, 0.14)'
+                              : 'rgba(255, 255, 255, 0.06)',
+                            border: `1px solid ${
+                              barbelModsLongInstalledVersion
+                                ? 'rgba(240, 184, 71, 0.36)'
+                                : 'rgba(255, 255, 255, 0.11)'
+                            }`,
+                            color: barbelModsLongInstalledVersion
+                              ? '#FDE68A'
+                              : 'rgba(255, 255, 255, 0.46)',
+                          }}
+                        >
+                          {barbelModsLongInstalledVersion
+                            ? `v${barbelModsLongInstalledVersion}`
+                            : 'brak'}
+                        </span>
+                      </div>
+
+                      <div className="w-full h-[1px] bg-white/[0.07]" />
+
+                      {/* Per-Server Toggle 2: XXXOTS ULTRA (default OFF) */}
+                      <div className="flex items-start justify-between gap-[8px]">
+                        <SettingsOptionRow
+                          isOn={draft.enableBarbelModsUltra}
+                          title="XXXOTS ULTRA — BarbelMods"
+                          subtitle="Domyślnie OFF • opcjonalnie dla ULTRA (część funkcji może nie działać)."
+                          accentColor={ultraColor}
+                          animOn={animOn}
+                          onToggle={() =>
+                            onChangeDraft({
+                              ...draft,
+                              enableBarbelModsUltra: !draft.enableBarbelModsUltra,
+                            })
+                          }
+                        />
+                        <span
+                          className="font-mono-tabular text-[8.6px] font-semibold px-[5px] py-[1px] rounded-[4px] shrink-0 mt-[1px]"
+                          style={{
+                            backgroundColor: barbelModsUltraInstalledVersion
+                              ? 'rgba(125, 240, 64, 0.14)'
+                              : 'rgba(255, 255, 255, 0.06)',
+                            border: `1px solid ${
+                              barbelModsUltraInstalledVersion
+                                ? 'rgba(125, 240, 64, 0.36)'
+                                : 'rgba(255, 255, 255, 0.11)'
+                            }`,
+                            color: barbelModsUltraInstalledVersion
+                              ? '#BBF7D0'
+                              : 'rgba(255, 255, 255, 0.46)',
+                          }}
+                        >
+                          {barbelModsUltraInstalledVersion
+                            ? `v${barbelModsUltraInstalledVersion}`
+                            : 'brak'}
+                        </span>
+                      </div>
+                    </div>
+
+                    {/* Mandatory Long-vs-ULTRA Compatibility Callout */}
+                    <div className="flex items-start gap-[7.5px] px-[8.5px] py-[6px] rounded-[7px] bg-amber-500/[0.09] border border-amber-400/32">
+                      <AlertTriangle className="w-[12.5px] h-[12.5px] text-amber-300 shrink-0 mt-[1px]" />
+                      <p className="text-[8.9px] text-amber-100/86 leading-[1.32]">
+                        <span className="font-bold text-amber-200">Kompatybilność Long & ULTRA:</span>{' '}
+                        Nakładka powstaje głównie pod{' '}
+                        <span className="font-semibold text-white">XXXOTS Long</span> (ON domyślnie).
+                        Na <span className="font-semibold text-white">XXXOTS ULTRA</span> jest wyłączona
+                        domyślnie — część funkcji może nie działać lub być niepożądana (czysty klient: PPM na Graj).
+                      </p>
+                    </div>
+
+                    {pendingDisabled.length > 0 && (
+                      <div className="flex items-center gap-[6px] px-[8px] py-[4px] rounded-[6px] bg-red-500/[0.11] border border-red-400/32 text-[8.8px] text-red-200/90 leading-snug">
+                        <Trash2 className="w-[10.5px] h-[10.5px] text-red-300 shrink-0" />
+                        <span>
+                          Po zapisie zapytamy, czy usunąć pliki BarbelMods dla:{' '}
+                          <strong className="text-red-100">
+                            {formatBarbelModsServerList(pendingDisabled)}
+                          </strong>
+                          .
+                        </span>
+                      </div>
+                    )}
+                  </div>
+
+                  {/* Compact Remote Version + GitHub Footer Strip */}
+                  <div className="flex items-center justify-between gap-[8px] pt-[5px] border-t border-white/[0.08] shrink-0">
+                    <div className="flex items-center gap-[5px] min-w-0">
+                      <span className="text-[8.8px] text-white/48 whitespace-nowrap">
+                        GitHub:
+                      </span>
+                      <span
+                        className="font-mono-tabular text-[9.6px] font-bold truncate"
+                        style={{ color: barbelModsError ? '#FCA5A5' : accentColor }}
+                      >
+                        {barbelModsRemoteVersion
+                          ? `v${barbelModsRemoteVersion}`
+                          : barbelModsError
+                            ? 'Błąd sieci'
+                            : '—'}
+                      </span>
+                      {barbelModsWikiDate && (
+                        <span className="font-mono-tabular text-[8.4px] text-white/42 truncate">
+                          · {barbelModsWikiDate}
+                        </span>
+                      )}
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => onOpenExternalUrl(BARBEL_MODS_REPO_URL)}
+                      className="spring-btn flex items-center gap-[4px] h-[22px] px-[8px] rounded-[5px] bg-white/[0.08] hover:bg-white/[0.15] border border-white/14 text-[9.2px] font-semibold text-white/88 cursor-pointer whitespace-nowrap shrink-0"
+                    >
+                      <ExternalLink className="w-[10px] h-[10px]" />
+                      <span>Otwórz GitHub</span>
+                    </button>
+                  </div>
+                </div>
+              </div>
+            );
+          })()}
+        </div>
+
+        {/* TAB 3: ZAAWANSOWANE (2-Column Layout: Left Controls & Tools | Right Clean Protection List) */}
         <div
           className="absolute inset-0 grid grid-cols-[318px_1fr] gap-[12px]"
           style={{
@@ -1217,39 +1517,23 @@ export const InlineSettingsView: React.FC<InlineSettingsViewProps> = ({
 
               <div className="flex-1 min-h-[1px]" />
 
-              {/* Bottom Utility Footer inside Left Card: 2-Column Tactile Action Row */}
-              <div className="grid grid-cols-2 gap-[6px] pt-[6px] border-t border-white/[0.08] shrink-0">
-                <button
-                  type="button"
-                  disabled={!canRepairExe}
-                  onClick={onRepairExe}
-                  title={repairTooltip}
-                  className="spring-btn flex flex-col items-center justify-center gap-[1.5px] h-[36px] px-[6px] rounded-[6px] bg-white/[0.08] hover:bg-cyan-400/18 border border-white/15 hover:border-cyan-400/50 text-white/92 disabled:opacity-40 disabled:pointer-events-none cursor-pointer"
-                >
-                  <span className="flex items-center justify-center gap-[4px] text-[10px] font-bold leading-none whitespace-nowrap">
-                    <Wrench className="w-[10.5px] h-[10.5px] text-cyan-300 shrink-0" />
-                    <span>Napraw .exe</span>
-                  </span>
-                  <span className="font-mono-tabular text-[8.4px] text-white/54 leading-none truncate max-w-full">
-                    {repairServerTitle}
-                  </span>
-                </button>
-
+              {/* Bottom Utility Footer inside Left Card: Full-width Open Rules Action (Napraw .exe moved to Aktualizacje) */}
+              <div className="pt-[6px] border-t border-white/[0.08] shrink-0">
                 <button
                   type="button"
                   onClick={onOpenProtectionFile}
                   title={`Otwórz ${protectionMeta.localFilePath}`}
-                  className="spring-btn flex flex-col items-center justify-center gap-[1.5px] h-[36px] px-[6px] rounded-[6px] bg-white/[0.07] hover:bg-white/[0.14] border border-white/15 text-white/90 cursor-pointer"
+                  className="spring-btn flex items-center justify-center gap-[7px] w-full h-[32px] px-[10px] rounded-[6px] bg-white/[0.07] hover:bg-white/[0.14] border border-white/15 text-white/90 cursor-pointer"
                 >
-                  <span className="flex items-center justify-center gap-[4px] text-[10px] font-bold leading-none whitespace-nowrap">
-                    <FileCode2
-                      className="w-[10.5px] h-[10.5px] shrink-0"
-                      style={{ color: accentColor }}
-                    />
-                    <span>Otwórz reguły</span>
+                  <FileCode2
+                    className="w-[11.5px] h-[11.5px] shrink-0"
+                    style={{ color: accentColor }}
+                  />
+                  <span className="text-[10.3px] font-bold leading-none whitespace-nowrap">
+                    Otwórz plik reguł
                   </span>
-                  <span className="font-mono-tabular text-[8.4px] text-white/54 leading-none truncate max-w-full">
-                    protection_rules.json
+                  <span className="font-mono-tabular text-[8.8px] text-white/50 leading-none truncate">
+                    (protection_rules.local.json)
                   </span>
                 </button>
               </div>
@@ -1431,7 +1715,7 @@ export const InlineSettingsView: React.FC<InlineSettingsViewProps> = ({
           </div>
         </div>
 
-        {/* TAB 3: LOG LAUNCHERA */}
+        {/* TAB 4: LOG LAUNCHERA */}
         <div
           className="absolute inset-0 flex flex-col rounded-[10px] bg-black/68 border overflow-hidden min-h-0"
           style={{
@@ -1528,7 +1812,9 @@ export const InlineSettingsView: React.FC<InlineSettingsViewProps> = ({
                 title={
                   activeTab === 'general'
                     ? 'Przywraca domyślne ustawienia ogólne klienta i launchera'
-                    : 'Przywraca domyślną listę wyjątków ochrony plików (z wyborem zachowania lub usunięcia własnych)'
+                    : activeTab === 'updates'
+                      ? 'Przywraca domyślne ustawienia aktualizacji (Launcher + BarbelMods włączone)'
+                      : 'Przywraca domyślną listę wyjątków ochrony plików (z wyborem zachowania lub usunięcia własnych)'
                 }
                 className="spring-btn flex items-center gap-[4px] h-[26px] px-[8px] rounded-[6px] bg-white/[0.08] hover:bg-white/[0.13] border border-white/15 text-[10px] font-medium text-white/90 cursor-pointer whitespace-nowrap"
               >
@@ -1619,87 +1905,6 @@ export const InlineSettingsView: React.FC<InlineSettingsViewProps> = ({
           </div>
         </div>
       </div>
-
-      {/* Contextual 3-Choice Modal for Restoring Default Protection Rules */}
-      {showRestoreProtectionModal && (
-        <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 backdrop-blur-[3px] p-4"
-          onClick={() => setShowRestoreProtectionModal(false)}
-        >
-          <div
-            className="w-full max-w-[440px] rounded-[12px] bg-[#121318] border border-white/15 shadow-[0_24px_60px_rgba(0,0,0,0.85)] overflow-hidden"
-            onClick={(e) => e.stopPropagation()}
-          >
-            <div className="flex items-start gap-3 px-5 pt-4 pb-3 border-b border-white/10">
-              <div
-                className="flex items-center justify-center w-9 h-9 rounded-[8px] shrink-0"
-                style={{
-                  backgroundColor: `${accentColor}24`,
-                  border: `1px solid ${accentColor}75`,
-                  color: accentColor,
-                }}
-              >
-                <RotateCcw className="w-4 h-4" />
-              </div>
-              <div className="flex-1 min-w-0">
-                <h3 className="text-[13.5px] font-extrabold text-white tracking-tight">
-                  Przywrócić domyślne wyjątki ochrony?
-                </h3>
-                <p className="mt-1 text-[11px] text-white/68 leading-relaxed">
-                  Wybierz, czy chcesz zachować swoje własne dopisane ścieżki, czy wyczyścić całą
-                  listę i wstawić czyste reguły podstawowe launchera.
-                </p>
-              </div>
-            </div>
-
-            <div className="flex flex-col gap-[7px] px-5 py-3.5 bg-black/30">
-              <button
-                type="button"
-                onClick={restoreProtectionKeepCustom}
-                className="spring-btn flex items-center justify-between w-full px-3.5 py-2.5 rounded-[7px] text-left cursor-pointer"
-                style={{
-                  backgroundColor: `${accentColor}22`,
-                  border: `1px solid ${accentColor}70`,
-                }}
-              >
-                <div className="flex flex-col">
-                  <span className="text-[11.5px] font-bold text-white">
-                    Przywróć domyślne i zostaw własne
-                  </span>
-                  <span className="text-[9.8px] text-white/62">
-                    Dopisze brakujące reguły podstawowe, zachowując Twoje własne wpisy.
-                  </span>
-                </div>
-              </button>
-
-              <button
-                type="button"
-                onClick={restoreProtectionClearCustom}
-                className="spring-btn flex items-center justify-between w-full px-3.5 py-2.5 rounded-[7px] text-left cursor-pointer bg-red-500/14 hover:bg-red-500/22 border border-red-400/40"
-              >
-                <div className="flex flex-col">
-                  <span className="text-[11.5px] font-bold text-red-200">
-                    Przywróć domyślne i usuń własne
-                  </span>
-                  <span className="text-[9.8px] text-red-200/70">
-                    Wyczyści wszystkie własne reguły i przywróci fabryczną listę launchera.
-                  </span>
-                </div>
-              </button>
-
-              <div className="flex justify-end pt-1">
-                <button
-                  type="button"
-                  onClick={() => setShowRestoreProtectionModal(false)}
-                  className="px-3.5 py-1.5 rounded-[6px] text-[11px] font-semibold bg-white/10 hover:bg-white/16 text-white/88 border border-white/14 cursor-pointer whitespace-nowrap"
-                >
-                  Anuluj
-                </button>
-              </div>
-            </div>
-          </div>
-        </div>
-      )}
     </div>
   );
 };
