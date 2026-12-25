@@ -1,1 +1,26 @@
+# macOS Finder / AppleDouble
+.DS_Store
+**/.DS_Store
+._*
+.AppleDouble
+.LSOverride
+.Spotlight-V100
+.Trashes
+
+# Local notes
 *.local.md
+
+# Local build outputs & caches
+release-artifacts*/
+.mac_template_cache/
+MACOS-Launcher/xxxots-app/work/
+MACOS-Launcher/xxxots-app/dist/
+WINDOWS-Launcher/node_modules/
+WINDOWS-Launcher/dist/
+WINDOWS-Launcher/dist-windows/
+WINDOWS-Launcher/src-tauri/target/
+
+# Backups / editors
+*.bak*
+*.swp
+*~
