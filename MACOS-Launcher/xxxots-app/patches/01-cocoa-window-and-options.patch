@@ -1,31 +1,42 @@
 diff --git a/src/framework/platform/cocoawindow.h b/src/framework/platform/cocoawindow.h
-index d84d768..291a76d 100644
+index d84d768..284a677 100644
 --- a/src/framework/platform/cocoawindow.h
 +++ b/src/framework/platform/cocoawindow.h
-@@ -249,6 +249,9 @@ public:
+@@ -249,6 +249,12 @@ public:
       */
      bool isSpecialKey(Fw::Key key);
  
-+    /** Reloads mac_options.cfg and applies all 8 macOS options live. */
++    /** Reloads mac_options.cfg and applies all macOS options live. */
 +    void reloadMacOptions();
++
++    /** Applies configured window resolution, target monitor, and position. */
++    void applyConfiguredWindowGeometry(bool isLiveForce);
 +
  protected:
      /**
       * Loads a custom mouse cursor from an image.
-@@ -259,6 +262,8 @@ protected:
+@@ -259,6 +265,16 @@ protected:
      int internalLoadMouseCursor(const ImagePtr& image, const Point& hotSpot) override;
  
  private:
 +    bool m_initialGeometryApplied = false;
 +    bool m_macOptionsObserverRegistered = false;
++    bool m_windowGeometryObserverRegistered = false;
++    bool m_isApplyingConfiguredGeometry = false;
++    uint64_t m_geometryApplyGeneration = 0;
++    bool m_hasLastAppliedFrame = false;
++    double m_lastAppliedFrameX = 0.0;
++    double m_lastAppliedFrameY = 0.0;
++    double m_lastAppliedFrameW = 0.0;
++    double m_lastAppliedFrameH = 0.0;
      /**
       * Creates the native NSWindow and initializes all UI components.
       */
 diff --git a/src/framework/platform/cocoawindow.mm b/src/framework/platform/cocoawindow.mm
-index c9ef1a0..c800420 100644
+index c9ef1a0..fa61d4d 100644
 --- a/src/framework/platform/cocoawindow.mm
 +++ b/src/framework/platform/cocoawindow.mm
-@@ -41,9 +41,673 @@
+@@ -41,9 +41,720 @@
  #undef Rect
  
  #include "cocoawindow.h"
@@ -46,21 +57,14 @@ index c9ef1a0..c800420 100644
 +#include <framework/ui/uitextedit.h>
 +
 +extern "C" void otclientHotkeyGuardRestoreOnExit();
-+
-+@interface OTCenteredTitleField : NSTextField
-+@end
-+@implementation OTCenteredTitleField
-+- (NSView *)hitTest:(NSPoint)point {
-+    (void)point;
-+    return nil;
-+}
-+@end
++static void otclientFlushWindowFrameBeforeExit();
 +
 +@interface OTForceExitTarget : NSObject
 +- (void)forceExit:(id)sender;
 +@end
 +@implementation OTForceExitTarget
 +- (void)forceExit:(id)sender {
++    otclientFlushWindowFrameBeforeExit();
 +    otclientHotkeyGuardRestoreOnExit();
 +    _exit(0);
 +}
@@ -73,6 +77,9 @@ index c9ef1a0..c800420 100644
 +#include <mutex>
 +#include <thread>
 +#include <cstdint>
++#include <cmath>
++#include <cctype>
++#include <algorithm>
 +
 +enum class OTModMode { Normal, ForceTextPrimary, ForceRotateCtrl, MouseEvent };
 +
@@ -85,6 +92,12 @@ index c9ef1a0..c800420 100644
 +    bool keepCmdTextShortcuts = true;
 +    bool allowCtrlTextShortcuts = true;
 +    bool blockCtrlArrows = true;
++    std::string windowResolution = "auto";
++    std::string windowMonitorMode = "primary";
++    uint32_t windowMonitorId = 0;
++    std::string windowMonitorName;
++    std::string windowPosition = "auto";
++    bool windowPositionMultiMonitor = false;
 +};
 +
 +static OTMacOptions g_macOptions;
@@ -96,17 +109,17 @@ index c9ef1a0..c800420 100644
 +static std::array<bool, Fw::KeyLast> g_otCtrlKeyDown{};
 +static CocoaWindow* g_otActiveCocoaWindow = nullptr;
 +static NSWindow* g_otMainWindow = nil;
-+static OTCenteredTitleField* g_otCenteredTitleLabel = nil;
 +static NSMenuItem* g_otMcMenuItem = nil;
 +static NSMenuItem* g_otForceExitMenuItem = nil;
 +static id g_otLatencyActivity = nil;
-+static std::mutex g_otCharMutex;
-+static std::string g_otCharName;
-+static uint16_t g_otCharLevel = 0;
-+static int g_otCharVocation = -1;
-+static std::string g_otLastCmdTabName;
++static id g_otEndLiveResizeObserver = nil;
++static id g_otBackingChangeObserver = nil;
++static id g_otAppWillTerminateObserver = nil;
++static bool g_otSuppressCloseFrameSave = false;
++static uint64_t g_otFrameSaveGeneration = 0;
 +static std::string g_otMacOptionsPath;
 +static const CFStringRef kOTMacOptionsChangedNotification = CFSTR("com.xxxots.launcher.macOptionsChanged");
++static const CFStringRef kOTMacWindowGeometryApplyNotification = CFSTR("com.xxxots.launcher.macWindowGeometryApply");
 +
 +// --- Zoptymalizowany, MC-safe, zero-lag guard Control + Strzalki w samej grze ---
 +typedef uint8_t (*OTCGSIsHotKeyFn)(int32_t);
@@ -383,13 +396,6 @@ index c9ef1a0..c800420 100644
 +static void otclientHotkeyGuardOnFocusChange(bool focused) {
 +    g_otWindowFocused.store(focused, std::memory_order_relaxed);
 +
-+    // Natywne przygaszanie wysrodkowanego napisu gdy okno w tle
-+    dispatch_async(dispatch_get_main_queue(), ^{
-+        if (g_otCenteredTitleLabel) {
-+            [g_otCenteredTitleLabel setTextColor:(focused ? [NSColor labelColor] : [NSColor secondaryLabelColor])];
-+        }
-+    });
-+
 +    if (!g_otBlockCtrlArrows.load(std::memory_order_relaxed) || g_otUsingEventTap.load(std::memory_order_relaxed) || !g_otHotkeyQueue) {
 +        return;
 +    }
@@ -410,7 +416,7 @@ index c9ef1a0..c800420 100644
 +    }
 +}
 +
-+// --- Wyśrodkowany pasek tytułu + czyste Cmd+Tab ---
++// --- Domyslna nazwa aplikacji z Info.plist + stan online (blokada Cmd+Q) ---
 +static NSString* otclientServerDisplayName() {
 +    NSString* name = [[NSBundle mainBundle] objectForInfoDictionaryKey:@"CFBundleDisplayName"];
 +    if (!name || name.length == 0)
@@ -420,174 +426,194 @@ index c9ef1a0..c800420 100644
 +    return name;
 +}
 +
-+static NSString* otclientVocationShort(int voc, uint16_t level) {
-+    (void)level;
-+    switch (voc) {
-+        case 1: return (level >= 20) ? @"EK" : @"K";
-+        case 2: return (level >= 20) ? @"RP" : @"P";
-+        case 3: return (level >= 20) ? @"MS" : @"S";
-+        case 4: return (level >= 20) ? @"ED" : @"D";
-+        case 5: return (level >= 20) ? @"EM" : @"M";
-+        case 11: return @"EK";
-+        case 12: return @"RP";
-+        case 13: return @"MS";
-+        case 14: return @"ED";
-+        case 15: return @"EM";
-+        default: return @"";
++extern "C" void otclientSetGameOnline(bool online) {
++    g_otGameOnline.store(online, std::memory_order_relaxed);
++}
++
++static std::string otclientTrimAscii(std::string s) {
++    auto isSpace = [](unsigned char c) { return c == ' ' || c == '\t' || c == '\r' || c == '\n'; };
++    while (!s.empty() && isSpace(static_cast<unsigned char>(s.front()))) s.erase(s.begin());
++    while (!s.empty() && isSpace(static_cast<unsigned char>(s.back()))) s.pop_back();
++    return s;
++}
++
++static std::string otclientToLowerAscii(std::string s) {
++    for (char& ch : s) {
++        ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
 +    }
++    return s;
 +}
 +
-+static NSString* otclientBuildLvlVoc(uint16_t level, NSString* vocShort) {
-+    if (level > 0 && vocShort.length > 0)
-+        return [NSString stringWithFormat:@"%u%@", (unsigned)level, vocShort];
-+    if (level > 0)
-+        return [NSString stringWithFormat:@"%u", (unsigned)level];
-+    return vocShort ?: @"";
-+}
-+
-+static OSStatus otclientApplyCmdTabAppName(NSString* newName) {
-+    typedef CFTypeRef (*LSGetASN_t)(void);
-+    typedef OSStatus (*LSSetInfo_t)(int32_t, CFTypeRef, CFStringRef, CFTypeRef, CFDictionaryRef*);
-+
-+    static LSGetASN_t fnGetASN = nullptr;
-+    static LSSetInfo_t fnSetInfo = nullptr;
-+    static CFStringRef displayNameKey = nullptr;
-+    static bool resolved = false;
-+
-+    if (!resolved) {
-+        resolved = true;
-+        void* handle = dlopen("/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/LaunchServices", RTLD_LAZY);
-+        if (!handle) handle = RTLD_DEFAULT;
-+        fnGetASN = reinterpret_cast<LSGetASN_t>(dlsym(handle, "_LSGetCurrentApplicationASN"));
-+        fnSetInfo = reinterpret_cast<LSSetInfo_t>(dlsym(handle, "_LSSetApplicationInformationItem"));
-+        CFStringRef* keyPtr = reinterpret_cast<CFStringRef*>(dlsym(handle, "_kLSDisplayNameKey"));
-+        if (keyPtr && *keyPtr) displayNameKey = *keyPtr;
-+        if (!displayNameKey) displayNameKey = CFSTR("LSDisplayName");
++static std::string otclientNormalizeWindowResolution(const std::string& raw) {
++    std::string v = otclientToLowerAscii(otclientTrimAscii(raw));
++    if (v == "auto" || v == "1280x720" || v == "1600x900" || v == "1920x1080" || v == "2560x1440" || v == "3840x2160") {
++        return v;
 +    }
-+    if (!fnGetASN || !fnSetInfo) return -1;
-+    CFTypeRef asn = fnGetASN();
-+    if (!asn) return -2;
-+    return fnSetInfo(-2, asn, displayNameKey, (__bridge CFStringRef)newName, nullptr);
++    return "auto";
 +}
 +
-+static void otclientEnsureCenteredTitleLabel(NSWindow* win) {
-+    if (!win || g_otCenteredTitleLabel) return;
-+    NSButton* closeBtn = [win standardWindowButton:NSWindowCloseButton];
-+    NSView* titlebarView = closeBtn ? [closeBtn superview] : nil;
-+    if (!titlebarView) return;
-+
-+    [win setTitleVisibility:NSWindowTitleHidden];
-+
-+    OTCenteredTitleField* lbl = [OTCenteredTitleField labelWithString:@""];
-+    [lbl setTranslatesAutoresizingMaskIntoConstraints:NO];
-+    [lbl setAlignment:NSTextAlignmentCenter];
-+    [lbl setLineBreakMode:NSLineBreakByTruncatingMiddle];
-+    [lbl setFont:[NSFont systemFontOfSize:13.0 weight:NSFontWeightSemibold]];
-+    [lbl setTextColor:[NSColor labelColor]];
-+    [lbl setBackgroundColor:[NSColor clearColor]];
-+    [lbl setDrawsBackground:NO];
-+    [lbl setBezeled:NO];
-+    [lbl setEditable:NO];
-+    [lbl setSelectable:NO];
-+
-+    [titlebarView addSubview:lbl];
-+    [NSLayoutConstraint activateConstraints:@[
-+        [lbl.centerXAnchor constraintEqualToAnchor:titlebarView.centerXAnchor],
-+        [lbl.centerYAnchor constraintEqualToAnchor:titlebarView.centerYAnchor],
-+        [lbl.leadingAnchor constraintGreaterThanOrEqualToAnchor:titlebarView.leadingAnchor constant:78.0],
-+        [lbl.trailingAnchor constraintLessThanOrEqualToAnchor:titlebarView.trailingAnchor constant:-78.0]
-+    ]];
-+    g_otCenteredTitleLabel = lbl;
-+}
-+
-+static void otclientRefreshTitleAndDock() {
-+    std::string cName;
-+    uint16_t cLevel = 0;
-+    int cVoc = -1;
-+    bool online = g_otGameOnline.load();
-+    {
-+        std::lock_guard<std::mutex> lk(g_otCharMutex);
-+        cName = g_otCharName;
-+        cLevel = g_otCharLevel;
-+        cVoc = g_otCharVocation;
++static std::string otclientNormalizeWindowMonitorMode(const std::string& raw) {
++    std::string v = otclientToLowerAscii(otclientTrimAscii(raw));
++    if (v == "primary" || v == "mouse" || v == "display") {
++        return v;
 +    }
++    return "primary";
++}
 +
-+    NSString* nick = [NSString stringWithUTF8String:cName.c_str()];
-+    dispatch_async(dispatch_get_main_queue(), ^{
-+        NSString* serverName = otclientServerDisplayName();
-+        NSString* vocShort = otclientVocationShort(cVoc, cLevel);
-+        NSString* lvlVoc = otclientBuildLvlVoc(cLevel, vocShort);
-+        NSString* dot = @"•";
++static std::string otclientNormalizeWindowPosition(const std::string& raw) {
++    std::string v = otclientToLowerAscii(otclientTrimAscii(raw));
++    if (v == "auto" || v == "left" || v == "center" || v == "right") {
++        return v;
++    }
++    return "auto";
++}
 +
-+        // Ten sam czysty napis na wysrodkowanym pasku i przekazywany do LSDisplayName (Cmd+Tab)
-+        NSString* finalTitle = serverName;
-+        if (online && nick.length > 0) {
-+            if (lvlVoc.length > 0) {
-+                finalTitle = [NSString stringWithFormat:@"%@ %@ %@ %@ %@", nick, dot, lvlVoc, dot, serverName];
-+            } else {
-+                finalTitle = [NSString stringWithFormat:@"%@ %@ %@", nick, dot, serverName];
++static bool otclientParseResolutionPreset(const std::string& preset, CGFloat& outW, CGFloat& outH) {
++    if (preset == "1280x720") { outW = 1280.0; outH = 720.0; return true; }
++    if (preset == "1600x900") { outW = 1600.0; outH = 900.0; return true; }
++    if (preset == "1920x1080") { outW = 1920.0; outH = 1080.0; return true; }
++    if (preset == "2560x1440") { outW = 2560.0; outH = 1440.0; return true; }
++    if (preset == "3840x2160") { outW = 3840.0; outH = 2160.0; return true; }
++    return false;
++}
++
++static uint32_t otclientDisplayIdForScreen(NSScreen* screen) {
++    if (!screen) return 0;
++    NSDictionary* desc = [screen deviceDescription];
++    NSNumber* num = [desc objectForKey:@"NSScreenNumber"];
++    return num ? [num unsignedIntValue] : 0;
++}
++
++static NSScreen* otclientFindScreenById(NSArray<NSScreen*>* screens, uint32_t targetId) {
++    if (!screens || targetId == 0) return nil;
++    for (NSScreen* s in screens) {
++        if (otclientDisplayIdForScreen(s) == targetId) {
++            return s;
++        }
++    }
++    return nil;
++}
++
++static NSScreen* otclientFindScreenByName(NSArray<NSScreen*>* screens, const std::string& targetName) {
++    if (!screens || targetName.empty()) return nil;
++    NSString* wanted = [NSString stringWithUTF8String:targetName.c_str()];
++    if (!wanted || [wanted length] == 0) return nil;
++    for (NSScreen* s in screens) {
++        if ([s respondsToSelector:@selector(localizedName)]) {
++            NSString* sName = [s localizedName];
++            if (sName && [sName caseInsensitiveCompare:wanted] == NSOrderedSame) {
++                return s;
 +            }
 +        }
++    }
++    return nil;
++}
 +
-+        if (g_otMainWindow) {
-+            [g_otMainWindow setTitle:finalTitle];
-+            otclientEnsureCenteredTitleLabel(g_otMainWindow);
-+            if (g_otCenteredTitleLabel) {
-+                [g_otCenteredTitleLabel setStringValue:finalTitle];
-+            }
++static NSScreen* otclientScreenAtMouse(NSArray<NSScreen*>* screens) {
++    if (!screens || [screens count] == 0) return [NSScreen mainScreen];
++    NSPoint mouse = [NSEvent mouseLocation];
++    for (NSScreen* s in screens) {
++        if (NSPointInRect(mouse, [s frame])) {
++            return s;
 +        }
++    }
++    return [screens firstObject];
++}
 +
-+        // 100% czysta natywna ikona Dark Mode (ZERO czerwonej pigulki i nakladek!)
-+        NSDockTile* tile = [NSApp dockTile];
-+        if ([tile contentView] != nil || [tile badgeLabel] != nil) {
-+            [tile setContentView:nil];
-+            [tile setBadgeLabel:nil];
-+            [tile display];
-+        }
++static bool otclientFramesNearlyEqual(const NSRect& a, double x, double y, double w, double h) {
++    constexpr double kTolerancePt = 2.0;
++    return std::fabs(static_cast<double>(a.origin.x) - x) <= kTolerancePt &&
++           std::fabs(static_cast<double>(a.origin.y) - y) <= kTolerancePt &&
++           std::fabs(static_cast<double>(a.size.width) - w) <= kTolerancePt &&
++           std::fabs(static_cast<double>(a.size.height) - h) <= kTolerancePt;
++}
 +
-+        std::string targetUtf8 = finalTitle ? std::string([finalTitle UTF8String]) : "";
-+        if (targetUtf8 != g_otLastCmdTabName && !targetUtf8.empty()) {
-+            (void)otclientApplyCmdTabAppName(finalTitle);
-+            g_otLastCmdTabName = targetUtf8;
-+        }
++static void otclientSaveLastWindowFrame(NSWindow* win, bool forceSync) {
++    if (!win) return;
++    if (([win styleMask] & NSWindowStyleMaskFullScreen) != 0) return;
++    if ([win isMiniaturized]) return;
++    NSRect frame = [win frame];
++    if (!std::isfinite(frame.origin.x) || !std::isfinite(frame.origin.y) ||
++        !std::isfinite(frame.size.width) || !std::isfinite(frame.size.height) ||
++        frame.size.width < 200.0 || frame.size.height < 200.0) {
++        return;
++    }
++    NSUserDefaults* ud = [NSUserDefaults standardUserDefaults];
++    [ud setBool:YES forKey:@"OTLastWindowFrameValid"];
++    [ud setDouble:static_cast<double>(frame.origin.x) forKey:@"OTLastWindowX"];
++    [ud setDouble:static_cast<double>(frame.origin.y) forKey:@"OTLastWindowY"];
++    [ud setDouble:static_cast<double>(frame.size.width) forKey:@"OTLastWindowW"];
++    [ud setDouble:static_cast<double>(frame.size.height) forKey:@"OTLastWindowH"];
++    uint32_t dispId = otclientDisplayIdForScreen([win screen]);
++    [ud setObject:[NSNumber numberWithUnsignedInt:dispId] forKey:@"OTLastWindowDisplayID"];
++    if (forceSync) {
++        CFPreferencesAppSynchronize(kCFPreferencesCurrentApplication);
++    }
++}
++
++static void otclientScheduleSaveLastWindowFrame(NSWindow* win) {
++    if (!win || g_otSuppressCloseFrameSave) return;
++    const uint64_t gen = ++g_otFrameSaveGeneration;
++    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(350 * NSEC_PER_MSEC)), dispatch_get_main_queue(), ^{
++        if (gen != g_otFrameSaveGeneration) return;
++        if (g_otSuppressCloseFrameSave || !g_otMainWindow) return;
++        otclientSaveLastWindowFrame(g_otMainWindow, false);
 +    });
 +}
 +
-+extern "C" void otclientSetGameOnline(bool online) {
-+    g_otGameOnline.store(online);
-+    if (!online) {
-+        std::lock_guard<std::mutex> lk(g_otCharMutex);
-+        g_otCharName.clear();
-+        g_otCharLevel = 0;
-+        g_otCharVocation = -1;
++static bool otclientLoadLastWindowFrame(NSRect& outFrame, uint32_t& outDisplayId) {
++    NSUserDefaults* ud = [NSUserDefaults standardUserDefaults];
++    if (![ud boolForKey:@"OTLastWindowFrameValid"]) {
++        return false;
 +    }
-+    otclientRefreshTitleAndDock();
++    const double x = [ud doubleForKey:@"OTLastWindowX"];
++    const double y = [ud doubleForKey:@"OTLastWindowY"];
++    const double w = [ud doubleForKey:@"OTLastWindowW"];
++    const double h = [ud doubleForKey:@"OTLastWindowH"];
++    if (!std::isfinite(x) || !std::isfinite(y) || !std::isfinite(w) || !std::isfinite(h) || w < 200.0 || h < 200.0) {
++        return false;
++    }
++    outFrame = NSMakeRect(static_cast<CGFloat>(x), static_cast<CGFloat>(y),
++                          static_cast<CGFloat>(w), static_cast<CGFloat>(h));
++    NSNumber* dispNum = [ud objectForKey:@"OTLastWindowDisplayID"];
++    outDisplayId = dispNum ? [dispNum unsignedIntValue] : 0;
++    return true;
 +}
 +
-+extern "C" void otclientSetCharacterInfo(const char* name, uint16_t level, int vocation) {
-+    {
-+        std::lock_guard<std::mutex> lk(g_otCharMutex);
-+        if (name && name[0] != 0) g_otCharName = name;
-+        if (level > 0) g_otCharLevel = level;
-+        if (vocation > 0) g_otCharVocation = vocation;
++static void otclientFlushWindowFrameBeforeExit() {
++    if (g_otMainWindow && !g_otSuppressCloseFrameSave) {
++        otclientSaveLastWindowFrame(g_otMainWindow, true);
 +    }
-+    otclientRefreshTitleAndDock();
 +}
 +
-+extern "C" void otclientSetCharacterLevel(uint16_t level) {
-+    {
-+        std::lock_guard<std::mutex> lk(g_otCharMutex);
-+        g_otCharLevel = level;
++static NSScreen* otclientResolveTargetScreen(bool hasSavedFrame, uint32_t savedDisplayId, bool isLiveForce) {
++    NSArray<NSScreen*>* screens = [NSScreen screens];
++    if (!screens || [screens count] == 0) {
++        return [NSScreen mainScreen];
 +    }
-+    otclientRefreshTitleAndDock();
-+}
-+
-+extern "C" void otclientSetCharacterVocation(int vocation) {
-+    {
-+        std::lock_guard<std::mutex> lk(g_otCharMutex);
-+        if (vocation > 0) g_otCharVocation = vocation;
++    NSScreen* primaryScreen = [screens firstObject];
++    if ([screens count] == 1) {
++        return primaryScreen;
 +    }
-+    otclientRefreshTitleAndDock();
++    if (g_macOptions.windowMonitorMode == "mouse") {
++        return otclientScreenAtMouse(screens);
++    }
++    if (g_macOptions.windowMonitorMode == "display") {
++        if (NSScreen* byId = otclientFindScreenById(screens, g_macOptions.windowMonitorId)) {
++            return byId;
++        }
++        if (NSScreen* byName = otclientFindScreenByName(screens, g_macOptions.windowMonitorName)) {
++            return byName;
++        }
++        return primaryScreen;
++    }
++    // Primary mode: if Auto position is active on startup and the last used display is still connected, reopen there.
++    if (!isLiveForce && g_macOptions.windowPositionMultiMonitor && g_macOptions.windowPosition == "auto" && hasSavedFrame && savedDisplayId != 0) {
++        if (NSScreen* savedScreen = otclientFindScreenById(screens, savedDisplayId)) {
++            return savedScreen;
++        }
++    }
++    return primaryScreen;
 +}
 +
 +static void otclientLoadMacOptions() {
@@ -599,10 +625,8 @@ index c9ef1a0..c800420 100644
 +        while (std::getline(in, line)) {
 +            auto eq = line.find('=');
 +            if (eq == std::string::npos) continue;
-+            std::string k = line.substr(0, eq);
-+            std::string v = line.substr(eq + 1);
-+            while (!k.empty() && (k.back() == 13 || k.back() == 32 || k.back() == 9)) k.pop_back();
-+            while (!v.empty() && (v.back() == 13 || v.back() == 32 || v.back() == 9)) v.pop_back();
++            std::string k = otclientTrimAscii(line.substr(0, eq));
++            std::string v = otclientTrimAscii(line.substr(eq + 1));
 +            bool on = (v == "1" || v == "true");
 +            if (k == "fix_mouse_scaling") next.fixMouseScaling = on;
 +            else if (k == "custom_mc_force_exit") next.customMcForceExit = on;
@@ -612,6 +636,20 @@ index c9ef1a0..c800420 100644
 +            else if (k == "keep_cmd_text_shortcuts") next.keepCmdTextShortcuts = on;
 +            else if (k == "allow_ctrl_text_shortcuts") next.allowCtrlTextShortcuts = on;
 +            else if (k == "block_ctrl_arrows") next.blockCtrlArrows = on;
++            else if (k == "window_resolution") next.windowResolution = otclientNormalizeWindowResolution(v);
++            else if (k == "window_monitor_mode") next.windowMonitorMode = otclientNormalizeWindowMonitorMode(v);
++            else if (k == "window_monitor_id") {
++                if (!v.empty()) {
++                    char* endPtr = nullptr;
++                    unsigned long parsed = std::strtoul(v.c_str(), &endPtr, 10);
++                    if (endPtr && *endPtr == '\0') {
++                        next.windowMonitorId = static_cast<uint32_t>(parsed);
++                    }
++                }
++            }
++            else if (k == "window_monitor_name") next.windowMonitorName = v;
++            else if (k == "window_position") next.windowPosition = otclientNormalizeWindowPosition(v);
++            else if (k == "window_position_multi_monitor") next.windowPositionMultiMonitor = on;
 +        }
 +    }
 +    g_macOptions = next;
@@ -633,6 +671,26 @@ index c9ef1a0..c800420 100644
 +    dispatch_async(dispatch_get_main_queue(), ^{
 +        if (g_otActiveCocoaWindow) {
 +            g_otActiveCocoaWindow->reloadMacOptions();
++        }
++    });
++}
++
++static void otclientDarwinWindowGeometryApplyCallback(
++    CFNotificationCenterRef center,
++    void* observer,
++    CFNotificationName name,
++    const void* object,
++    CFDictionaryRef userInfo)
++{
++    (void)center;
++    (void)observer;
++    (void)name;
++    (void)object;
++    (void)userInfo;
++    dispatch_async(dispatch_get_main_queue(), ^{
++        if (g_otActiveCocoaWindow) {
++            otclientLoadMacOptions();
++            g_otActiveCocoaWindow->applyConfiguredWindowGeometry(true);
 +        }
 +    });
 +}
@@ -699,7 +757,7 @@ index c9ef1a0..c800420 100644
  
  CocoaWindow::CocoaWindow()
  {
-@@ -59,6 +723,7 @@ CocoaWindow::CocoaWindow()
+@@ -59,6 +770,7 @@ CocoaWindow::CocoaWindow()
      m_minimumSize = Size(600, 480);
      m_size = Size(600, 480);
  
@@ -707,7 +765,7 @@ index c9ef1a0..c800420 100644
      internalInitKeyMap();
  }
  
-@@ -88,14 +753,15 @@ void CocoaWindow::internalInitKeyMap()
+@@ -88,14 +800,15 @@ void CocoaWindow::internalInitKeyMap()
  
      m_keyMap[kVK_CapsLock] = Fw::KeyCapsLock;
  
@@ -727,7 +785,7 @@ index c9ef1a0..c800420 100644
  
      m_keyMap[kVK_ANSI_A] = Fw::KeyA;
      m_keyMap[kVK_ANSI_B] = Fw::KeyB;
-@@ -190,22 +856,143 @@ bool CocoaWindow::isSpecialKey(Fw::Key key)
+@@ -190,22 +903,164 @@ bool CocoaWindow::isSpecialKey(Fw::Key key)
             (key >= Fw::KeyF1 && key <= Fw::KeyF12);
  }
  
@@ -796,6 +854,27 @@ index c9ef1a0..c800420 100644
 +                CFNotificationSuspensionBehaviorDeliverImmediately
 +            );
 +            m_macOptionsObserverRegistered = true;
++        }
++        if (!m_windowGeometryObserverRegistered) {
++            CFNotificationCenterAddObserver(
++                CFNotificationCenterGetDarwinNotifyCenter(),
++                this,
++                otclientDarwinWindowGeometryApplyCallback,
++                kOTMacWindowGeometryApplyNotification,
++                nullptr,
++                CFNotificationSuspensionBehaviorDeliverImmediately
++            );
++            m_windowGeometryObserverRegistered = true;
++        }
++        if (!g_otAppWillTerminateObserver) {
++            g_otAppWillTerminateObserver = [[NSNotificationCenter defaultCenter]
++                addObserverForName:NSApplicationWillTerminateNotification
++                            object:NSApp
++                             queue:[NSOperationQueue mainQueue]
++                        usingBlock:^(NSNotification* note) {
++                            (void)note;
++                            otclientFlushWindowFrameBeforeExit();
++                        }];
 +        }
 +        otclientHotkeyGuardInit();
 +        dlopen("/System/Library/Frameworks/GameController.framework/GameController", RTLD_LAZY);
@@ -879,18 +958,69 @@ index c9ef1a0..c800420 100644
      }
  }
  
-@@ -222,7 +1009,9 @@ void CocoaWindow::internalCreateWindow()
+@@ -222,7 +1077,9 @@ void CocoaWindow::internalCreateWindow()
                                               backing:NSBackingStoreBuffered
                                                 defer:NO];
  
 -    [m_window setTitle:@"OTClient"];
 +    g_otMainWindow = m_window;
 +    [m_window setCollectionBehavior:(NSWindowCollectionBehaviorFullScreenPrimary | NSWindowCollectionBehaviorManaged)];
-+    otclientRefreshTitleAndDock();
++    [m_window setTitle:otclientServerDisplayName()];
      [m_window center];
      [m_window setMinSize:NSMakeSize(m_minimumSize.width(), m_minimumSize.height())];
  
-@@ -306,7 +1095,25 @@ void CocoaWindow::terminate()
+@@ -230,6 +1087,50 @@ void CocoaWindow::internalCreateWindow()
+     [m_delegate setPlatformWindow:this];
+     [m_window setDelegate:m_delegate];
+ 
++    if (g_otEndLiveResizeObserver) {
++        [[NSNotificationCenter defaultCenter] removeObserver:g_otEndLiveResizeObserver];
++        g_otEndLiveResizeObserver = nil;
++    }
++    g_otEndLiveResizeObserver = [[NSNotificationCenter defaultCenter]
++        addObserverForName:NSWindowDidEndLiveResizeNotification
++                    object:m_window
++                     queue:[NSOperationQueue mainQueue]
++                usingBlock:^(NSNotification* note) {
++                    (void)note;
++                    if (!m_window || m_isApplyingConfiguredGeometry || !m_initialGeometryApplied) return;
++                    if (m_hasLastAppliedFrame &&
++                        otclientFramesNearlyEqual([m_window frame], m_lastAppliedFrameX, m_lastAppliedFrameY, m_lastAppliedFrameW, m_lastAppliedFrameH)) {
++                        return;
++                    }
++                    m_hasLastAppliedFrame = false;
++                    g_otSuppressCloseFrameSave = false;
++                    ++g_otFrameSaveGeneration;
++                    otclientSaveLastWindowFrame(m_window, false);
++                }];
++
++    if (g_otBackingChangeObserver) {
++        [[NSNotificationCenter defaultCenter] removeObserver:g_otBackingChangeObserver];
++        g_otBackingChangeObserver = nil;
++    }
++    g_otBackingChangeObserver = [[NSNotificationCenter defaultCenter]
++        addObserverForName:NSWindowDidChangeBackingPropertiesNotification
++                    object:m_window
++                     queue:[NSOperationQueue mainQueue]
++                usingBlock:^(NSNotification* note) {
++                    (void)note;
++                    if (!m_window) return;
++                    if (m_glContext) {
++                        [m_glContext makeCurrentContext];
++                        [m_glContext update];
++                    }
++                    if (m_glView) {
++                        [m_glView setNeedsDisplay:YES];
++                    }
++                    if (m_onResize) {
++                        m_onResize(m_size);
++                    }
++                }];
++
+     NSRect contentRect = [[m_window contentView] frame];
+     m_size = Size(static_cast<int>(contentRect.size.width),
+                   static_cast<int>(contentRect.size.height));
+@@ -306,7 +1207,48 @@ void CocoaWindow::terminate()
              m_delegate = nil;
          }
  
@@ -903,6 +1033,27 @@ index c9ef1a0..c800420 100644
 +            );
 +            m_macOptionsObserverRegistered = false;
 +        }
++        if (m_windowGeometryObserverRegistered) {
++            CFNotificationCenterRemoveObserver(
++                CFNotificationCenterGetDarwinNotifyCenter(),
++                this,
++                kOTMacWindowGeometryApplyNotification,
++                nullptr
++            );
++            m_windowGeometryObserverRegistered = false;
++        }
++        if (g_otEndLiveResizeObserver) {
++            [[NSNotificationCenter defaultCenter] removeObserver:g_otEndLiveResizeObserver];
++            g_otEndLiveResizeObserver = nil;
++        }
++        if (g_otBackingChangeObserver) {
++            [[NSNotificationCenter defaultCenter] removeObserver:g_otBackingChangeObserver];
++            g_otBackingChangeObserver = nil;
++        }
++        if (g_otAppWillTerminateObserver) {
++            [[NSNotificationCenter defaultCenter] removeObserver:g_otAppWillTerminateObserver];
++            g_otAppWillTerminateObserver = nil;
++        }
 +        if (g_otActiveCocoaWindow == this) {
 +            g_otActiveCocoaWindow = nullptr;
 +        }
@@ -910,52 +1061,41 @@ index c9ef1a0..c800420 100644
 +        g_otForceExitMenuItem = nil;
 +
          if (m_window) {
++            if (!g_otSuppressCloseFrameSave) {
++                otclientSaveLastWindowFrame(m_window, true);
++            }
 +            otclientHotkeyGuardRestoreOnExit();
-+            g_otCenteredTitleLabel = nil;
 +            g_otMainWindow = nil;
              [m_window close];
              m_window = nil;
          }
-@@ -358,9 +1165,21 @@ void CocoaWindow::show()
+@@ -358,9 +1300,13 @@ void CocoaWindow::show()
          }
  
          g_logger.info("CocoaWindow::show() - making window visible");
 -
-         [m_window setIsVisible:YES];
 +        if (!m_initialGeometryApplied) {
 +            m_initialGeometryApplied = true;
-+            NSScreen* screen = m_window.screen ?: [NSScreen mainScreen];
-+            if (screen) {
-+                NSRect visible = screen.visibleFrame;
-+                CGFloat targetW = std::min<CGFloat>(3840.0, visible.size.width);
-+                CGFloat targetH = std::min<CGFloat>(2160.0, visible.size.height);
-+                CGFloat x = visible.origin.x + std::floor((visible.size.width - targetW) * 0.5);
-+                CGFloat y = visible.origin.y + std::floor((visible.size.height - targetH) * 0.5);
-+                [m_window setFrame:NSMakeRect(x, y, targetW, targetH) display:YES animate:NO];
-+            }
++            applyConfiguredWindowGeometry(false);
 +        }
+         [m_window setIsVisible:YES];
          [m_window makeKeyAndOrderFront:nil];
 +        [m_window orderFrontRegardless];
          [NSApp activateIgnoringOtherApps:YES];
  
          [m_glView setNeedsDisplay:YES];
-@@ -465,12 +1284,11 @@ void CocoaWindow::restoreMouseCursor()
- 
- void CocoaWindow::setTitle(std::string_view title)
- {
-+    (void)title;
-     @autoreleasepool {
-         if (!m_window) return;
--        NSString* nsTitle = [[NSString alloc] initWithBytes:title.data()
--                                                     length:title.size()
--                                                   encoding:NSUTF8StringEncoding];
+@@ -470,7 +1416,9 @@ void CocoaWindow::setTitle(std::string_view title)
+         NSString* nsTitle = [[NSString alloc] initWithBytes:title.data()
+                                                      length:title.size()
+                                                    encoding:NSUTF8StringEncoding];
 -        [m_window setTitle:nsTitle];
-+        g_otMainWindow = m_window;
-+        otclientRefreshTitleAndDock();
++        if (nsTitle) {
++            [m_window setTitle:nsTitle];
++        }
      }
  }
  
-@@ -512,39 +1330,7 @@ void CocoaWindow::setVerticalSync(bool enable)
+@@ -512,39 +1460,7 @@ void CocoaWindow::setVerticalSync(bool enable)
  
  void CocoaWindow::setIcon(const std::string& file)
  {
@@ -996,7 +1136,7 @@ index c9ef1a0..c800420 100644
  }
  
  void CocoaWindow::setClipboardText(std::string_view text)
-@@ -620,76 +1406,168 @@ int CocoaWindow::internalLoadMouseCursor(const ImagePtr& image, const Point& hot
+@@ -620,76 +1536,168 @@ int CocoaWindow::internalLoadMouseCursor(const ImagePtr& image, const Point& hot
  void CocoaWindow::handleKeyDown(unsigned short keyCode, unsigned int modifiers, const std::string& characters)
  {
      (void)characters;
@@ -1196,7 +1336,7 @@ index c9ef1a0..c800420 100644
      }
  
      m_lastModifiers = modifiers;
-@@ -697,7 +1575,43 @@ void CocoaWindow::handleFlagsChanged(unsigned int modifiers)
+@@ -697,7 +1705,43 @@ void CocoaWindow::handleFlagsChanged(unsigned int modifiers)
  
  void CocoaWindow::updateModifiers(unsigned int modifiers)
  {
@@ -1241,7 +1381,7 @@ index c9ef1a0..c800420 100644
          m_inputEvent.keyboardModifiers |= Fw::KeyboardPrimaryModifier;
      else
          m_inputEvent.keyboardModifiers &= ~Fw::KeyboardPrimaryModifier;
-@@ -707,7 +1621,7 @@ void CocoaWindow::updateModifiers(unsigned int modifiers)
+@@ -707,7 +1751,7 @@ void CocoaWindow::updateModifiers(unsigned int modifiers)
      else
          m_inputEvent.keyboardModifiers &= ~Fw::KeyboardAltModifier;
  
@@ -1250,7 +1390,7 @@ index c9ef1a0..c800420 100644
          m_inputEvent.keyboardModifiers |= Fw::KeyboardCtrlModifier;
      else
          m_inputEvent.keyboardModifiers &= ~Fw::KeyboardCtrlModifier;
-@@ -720,7 +1634,12 @@ void CocoaWindow::updateModifiers(unsigned int modifiers)
+@@ -720,7 +1764,12 @@ void CocoaWindow::updateModifiers(unsigned int modifiers)
  
  void CocoaWindow::handleMouseButton(Fw::MouseButton button, bool pressed, const Point& position)
  {
@@ -1264,7 +1404,7 @@ index c9ef1a0..c800420 100644
  
      if (pressed) {
          m_mouseButtonStates |= (1u << button);
-@@ -738,9 +1657,14 @@ void CocoaWindow::handleMouseButton(Fw::MouseButton button, bool pressed, const
+@@ -738,9 +1787,14 @@ void CocoaWindow::handleMouseButton(Fw::MouseButton button, bool pressed, const
  
  void CocoaWindow::handleMouseMove(const Point& position)
  {
@@ -1281,7 +1421,7 @@ index c9ef1a0..c800420 100644
  
      if (m_onInputEvent)
          m_onInputEvent(m_inputEvent);
-@@ -749,6 +1673,10 @@ void CocoaWindow::handleMouseMove(const Point& position)
+@@ -749,6 +1803,10 @@ void CocoaWindow::handleMouseMove(const Point& position)
  void CocoaWindow::handleMouseScroll(int deltaX, int deltaY)
  {
      (void)deltaX;
@@ -1292,7 +1432,206 @@ index c9ef1a0..c800420 100644
      m_inputEvent.reset(Fw::MouseWheelInputEvent);
  
      if (deltaY != 0) {
-@@ -782,10 +1710,40 @@ void CocoaWindow::handleClose()
+@@ -758,6 +1816,161 @@ void CocoaWindow::handleMouseScroll(int deltaX, int deltaY)
+     }
+ }
+ 
++void CocoaWindow::applyConfiguredWindowGeometry(bool isLiveForce)
++{
++    @autoreleasepool {
++        if (!m_window) return;
++        if (([m_window styleMask] & NSWindowStyleMaskFullScreen) != 0) {
++            g_logger.info("OT_MAC_WINDOW_GEOM_SKIP_FULLSCREEN (live={})", isLiveForce);
++            return;
++        }
++        if (isLiveForce && [m_window isMiniaturized]) {
++            [m_window deminiaturize:nil];
++        }
++
++        NSRect savedFrame = NSZeroRect;
++        uint32_t savedDisplayId = 0;
++        const bool hasSavedFrame = otclientLoadLastWindowFrame(savedFrame, savedDisplayId);
++
++        NSArray<NSScreen*>* screens = [NSScreen screens];
++        const bool hasMultiMonitor = (screens && [screens count] >= 2);
++        const bool positionActive = (!hasMultiMonitor || g_macOptions.windowPositionMultiMonitor);
++
++        NSScreen* targetScreen = otclientResolveTargetScreen(hasSavedFrame, savedDisplayId, isLiveForce);
++        if (!targetScreen) return;
++
++        NSRect visible = [targetScreen visibleFrame];
++        if (visible.size.width < 200.0 || visible.size.height < 200.0) return;
++
++        CGFloat minW = std::max<CGFloat>(640.0, static_cast<CGFloat>(m_minimumSize.width()));
++        CGFloat minH = std::max<CGFloat>(480.0, static_cast<CGFloat>(m_minimumSize.height()));
++        minW = std::min(minW, visible.size.width);
++        minH = std::min(minH, visible.size.height);
++
++        const bool allowAutoFrameRestore = (!positionActive || g_macOptions.windowPosition == "auto");
++        CGFloat targetW = visible.size.width;
++        CGFloat targetH = visible.size.height;
++        CGFloat presetW = 0.0;
++        CGFloat presetH = 0.0;
++        if (otclientParseResolutionPreset(g_macOptions.windowResolution, presetW, presetH)) {
++            targetW = std::clamp(presetW, minW, visible.size.width);
++            targetH = std::clamp(presetH, minH, visible.size.height);
++        } else if (allowAutoFrameRestore && hasSavedFrame) {
++            targetW = std::clamp(savedFrame.size.width, minW, visible.size.width);
++            targetH = std::clamp(savedFrame.size.height, minH, visible.size.height);
++        }
++
++        const CGFloat maxX = visible.origin.x + std::max<CGFloat>(0.0, visible.size.width - targetW);
++        const CGFloat maxY = visible.origin.y + std::max<CGFloat>(0.0, visible.size.height - targetH);
++        const CGFloat centerX = visible.origin.x + std::floor((visible.size.width - targetW) * 0.5);
++        const CGFloat centerY = visible.origin.y + std::floor((visible.size.height - targetH) * 0.5);
++        const uint32_t targetDisplayId = otclientDisplayIdForScreen(targetScreen);
++
++        CGFloat x = centerX;
++        CGFloat y = centerY;
++
++        if (positionActive) {
++            if (g_macOptions.windowPosition == "auto") {
++                if (hasSavedFrame && (savedDisplayId == 0 || savedDisplayId == targetDisplayId)) {
++                    x = savedFrame.origin.x;
++                    y = savedFrame.origin.y;
++                } else {
++                    x = centerX;
++                    y = centerY;
++                }
++            } else if (g_macOptions.windowPosition == "left") {
++                x = visible.origin.x;
++                y = centerY;
++            } else if (g_macOptions.windowPosition == "right") {
++                x = maxX;
++                y = centerY;
++            } else {
++                x = centerX;
++                y = centerY;
++            }
++        } else if (isLiveForce) {
++            // Multi-monitor position control is OFF: keep current origin if already on targetScreen,
++            // otherwise fall back to saved Auto origin on that screen.
++            if (otclientDisplayIdForScreen([m_window screen]) == targetDisplayId) {
++                NSRect curFrame = [m_window frame];
++                x = curFrame.origin.x;
++                y = curFrame.origin.y;
++            } else if (hasSavedFrame && (savedDisplayId == 0 || savedDisplayId == targetDisplayId)) {
++                x = savedFrame.origin.x;
++                y = savedFrame.origin.y;
++            }
++        } else if (hasSavedFrame && (savedDisplayId == 0 || savedDisplayId == targetDisplayId)) {
++            // Multi-monitor alignment snapping is OFF on startup: still restore remembered frame origin.
++            x = savedFrame.origin.x;
++            y = savedFrame.origin.y;
++        }
++
++        x = std::clamp(x, visible.origin.x, maxX);
++        y = std::clamp(y, visible.origin.y, maxY);
++
++        // Correction #1: Never overwrite the player's saved manual Auto frame from a live-forced apply
++        // or a rigid preset (left/center/right or fixed resolution). Persistence re-arms only when
++        // the player manually moves or resizes the window (or on normal Auto+Auto startup).
++        const bool isPureAutoGeometry = allowAutoFrameRestore &&
++            (g_macOptions.windowResolution == "auto");
++        g_otSuppressCloseFrameSave = isLiveForce || !isPureAutoGeometry;
++        ++g_otFrameSaveGeneration;
++
++        const uint64_t applyGen = ++m_geometryApplyGeneration;
++        m_isApplyingConfiguredGeometry = true;
++        [m_window setFrame:NSMakeRect(x, y, targetW, targetH) display:YES animate:NO];
++        [m_window update];
++
++        NSRect appliedFrame = [m_window frame];
++        m_lastAppliedFrameX = static_cast<double>(appliedFrame.origin.x);
++        m_lastAppliedFrameY = static_cast<double>(appliedFrame.origin.y);
++        m_lastAppliedFrameW = static_cast<double>(appliedFrame.size.width);
++        m_lastAppliedFrameH = static_cast<double>(appliedFrame.size.height);
++        m_hasLastAppliedFrame = true;
++
++        // Release guard on the next main-queue runloop cycle so async AppKit move/resize notifications
++        // triggered by setFrame: do not clear g_otSuppressCloseFrameSave.
++        dispatch_async(dispatch_get_main_queue(), ^{
++            if (g_otActiveCocoaWindow == this && m_geometryApplyGeneration == applyGen) {
++                m_isApplyingConfiguredGeometry = false;
++            }
++        });
++
++        // Correction #2: Always force OpenGL context + viewport refresh even if WxH did not change
++        // (essential when jumping across monitors with different backingScaleFactor, e.g. Retina 2x <-> 1x).
++        NSRect contentRect = [[m_window contentView] frame];
++        m_size = Size(static_cast<int>(std::round(contentRect.size.width)),
++                      static_cast<int>(std::round(contentRect.size.height)));
++        NSScreen* appliedScreen = [m_window screen] ?: targetScreen;
++        if (appliedScreen) {
++            NSRect screenFrame = [appliedScreen frame];
++            m_position = Point(static_cast<int>(std::round(appliedFrame.origin.x)),
++                               static_cast<int>(std::round(screenFrame.size.height - appliedFrame.origin.y - appliedFrame.size.height)));
++        }
++        if (m_glContext) {
++            [m_glContext makeCurrentContext];
++            [m_glContext update];
++        }
++        if (m_glView) {
++            [m_glView setNeedsDisplay:YES];
++        }
++        if (m_onResize) {
++            m_onResize(m_size);
++        }
++
++        g_logger.info("OT_MAC_WINDOW_GEOM_APPLIED (live={}, res={}, mon={}, pos={}, multiPos={}, frame={}x{}@{},{})",
++                      isLiveForce,
++                      g_macOptions.windowResolution,
++                      g_macOptions.windowMonitorMode,
++                      g_macOptions.windowPosition,
++                      g_macOptions.windowPositionMultiMonitor,
++                      static_cast<int>(std::round(targetW)),
++                      static_cast<int>(std::round(targetH)),
++                      static_cast<int>(std::round(x)),
++                      static_cast<int>(std::round(y)));
++    }
++}
++
+ void CocoaWindow::handleResize(int width, int height)
+ {
+     m_size = Size(width, height);
+@@ -768,24 +1981,77 @@ void CocoaWindow::handleResize(int width, int height)
+ 
+     if (m_onResize)
+         m_onResize(m_size);
++
++    if (m_initialGeometryApplied && !m_isApplyingConfiguredGeometry && m_window) {
++        if (m_hasLastAppliedFrame &&
++            otclientFramesNearlyEqual([m_window frame], m_lastAppliedFrameX, m_lastAppliedFrameY, m_lastAppliedFrameW, m_lastAppliedFrameH)) {
++            return;
++        }
++        m_hasLastAppliedFrame = false;
++        g_otSuppressCloseFrameSave = false;
++        otclientScheduleSaveLastWindowFrame(m_window);
++    }
+ }
+ 
+ void CocoaWindow::handleMove(int x, int y)
+ {
+     m_position = Point(x, y);
+     updateUnmaximizedCoords();
++
++    if (m_initialGeometryApplied && !m_isApplyingConfiguredGeometry && m_window) {
++        if (m_hasLastAppliedFrame &&
++            otclientFramesNearlyEqual([m_window frame], m_lastAppliedFrameX, m_lastAppliedFrameY, m_lastAppliedFrameW, m_lastAppliedFrameH)) {
++            return;
++        }
++        m_hasLastAppliedFrame = false;
++        g_otSuppressCloseFrameSave = false;
++        otclientScheduleSaveLastWindowFrame(m_window);
++    }
+ }
+ 
+ void CocoaWindow::handleClose()
+ {
++    if (m_window && !g_otSuppressCloseFrameSave) {
++        otclientSaveLastWindowFrame(m_window, true);
++    }
+     if (m_onClose)
          m_onClose();
  }
  

@@ -441,6 +441,8 @@ struct InlineOptionsView: View {
     let savedProtection: ProtectionRuleSet
     let isUltraTheme: Bool
     let anyClientRunning: Bool
+    let runningClientCount: Int
+    let connectedScreens: [ConnectedDisplayInfo]
     let logs: [LogLine]
     let onClearLogs: () -> Void
     let onSelectServerTheme: (String) -> Void
@@ -465,13 +467,19 @@ struct InlineOptionsView: View {
     let gameAppUpdateBytesDone: Int64
     let gameAppUpdateBytesTotal: Int64
     let canCheckGameAppUpdate: Bool
+    let hasGameAppUpdateAvailable: Bool
+    let availableLauncherVersion: String?
     let onCheckGameAppUpdate: () -> Void
+    let onOpenChangelog: (ChangelogSource, String?) -> Void
+    let onOpenFullChangelogWeb: (ChangelogSource) -> Void
     let showAccessibilityReminder: Bool
     let accessibilityReminderApps: [String]
     let onOpenAccessibilitySettings: () -> Void
     let onDismissAccessibilityReminder: () -> Void
     let saveAckToken: Int
+    let geometryApplyAckToken: Int
     let onRequestFullUninstall: () -> Void
+    let onForceApplyWindowGeometry: () -> Bool
     let onSave: () -> Void
 
     @Environment(\.launcherAnimationsEnabled) private var animOn
@@ -480,6 +488,9 @@ struct InlineOptionsView: View {
     @State private var newRuleMode: Int = 0
     @State private var showRestoreProtectionModal: Bool = false
     @State private var logCopiedFeedback: Bool = false
+    @State var hasPendingGeometryApply: Bool = false
+    @State var geometryAppliedFeedback: Bool = false
+    @State var geometryFeedbackWorkItem: DispatchWorkItem? = nil
     /// 0 = idle, 1 = savedVisible ("Zapisano!"), 2 = savedHiding (fading out while staying green)
     @State private var savePhase: Int = 0
     @State private var savedDismissWorkItem: DispatchWorkItem? = nil
@@ -506,6 +517,45 @@ struct InlineOptionsView: View {
 
     private var hasUnsavedChanges: Bool {
         draft != savedOptions || !protectionDraft.matchesSemantically(savedProtection)
+    }
+
+    var hasUnsavedWindowGeometryChanges: Bool {
+        !draft.hasSameWindowGeometry(as: savedOptions)
+    }
+
+    var windowGeometrySignature: String {
+        "\(draft.windowResolutionPreset)|\(draft.windowMonitorMode)|\(draft.windowMonitorId)|\(draft.windowMonitorName)|\(draft.windowPositionMode)|\(draft.windowPositionMultiMonitor ? 1 : 0)"
+    }
+
+    private func showGeometryAppliedFeedback() {
+        geometryFeedbackWorkItem?.cancel()
+        geometryFeedbackWorkItem = nil
+        hasPendingGeometryApply = false
+        if animOn {
+            withAnimation(.easeInOut(duration: 0.20)) {
+                geometryAppliedFeedback = true
+            }
+        } else {
+            geometryAppliedFeedback = true
+        }
+        let work = DispatchWorkItem {
+            geometryFeedbackWorkItem = nil
+            if animOn {
+                withAnimation(.easeInOut(duration: 0.24)) {
+                    geometryAppliedFeedback = false
+                }
+            } else {
+                geometryAppliedFeedback = false
+            }
+        }
+        geometryFeedbackWorkItem = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 2.2, execute: work)
+    }
+
+    func triggerForceApplyWindowGeometry() {
+        if onForceApplyWindowGeometry() {
+            showGeometryAppliedFeedback()
+        }
     }
 
     private func cancelSavedTimers() {
@@ -1136,6 +1186,11 @@ struct InlineOptionsView: View {
                 showSavedCelebration()
             }
         }
+        .onChange(of: geometryApplyAckToken) { _, newToken in
+            if newToken > 0 && anyClientRunning {
+                showGeometryAppliedFeedback()
+            }
+        }
         .overlay {
             if showRestoreProtectionModal {
                 ZStack {
@@ -1259,8 +1314,28 @@ struct InlineOptionsView: View {
                 savePhase = 0
             }
         }
+        .onChange(of: windowGeometrySignature) { _, _ in
+            if anyClientRunning {
+                geometryFeedbackWorkItem?.cancel()
+                geometryFeedbackWorkItem = nil
+                geometryAppliedFeedback = false
+                hasPendingGeometryApply = hasUnsavedWindowGeometryChanges
+            }
+        }
+        .onChange(of: anyClientRunning) { _, running in
+            if !running {
+                geometryFeedbackWorkItem?.cancel()
+                geometryFeedbackWorkItem = nil
+                hasPendingGeometryApply = false
+                geometryAppliedFeedback = false
+            }
+        }
         .onDisappear {
             cancelSavedTimers()
+            geometryFeedbackWorkItem?.cancel()
+            geometryFeedbackWorkItem = nil
+            hasPendingGeometryApply = false
+            geometryAppliedFeedback = false
             savePhase = 0
             showRestoreProtectionModal = false
         }

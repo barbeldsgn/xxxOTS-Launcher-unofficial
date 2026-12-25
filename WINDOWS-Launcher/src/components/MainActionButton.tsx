@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { ArrowDownCircle, CheckCircle2, Lock, RefreshCw, X } from 'lucide-react';
+import { ArrowDownCircle, CheckCircle2, FileText, Lock, RefreshCw, X } from 'lucide-react';
 import { ServerProfile, ServerRuntimeState, formatBytes } from '../types/launcher';
 import { canStartUpdateForServer, getUpdateScopeSummary } from '../utils/barbelMods';
 
@@ -19,6 +19,7 @@ interface MainActionButtonProps {
   onCancel: () => void;
   onTap: () => void;
   onRightTap: () => void;
+  onOpenUpdateChangelog?: () => void;
 }
 
 type ActionMode = 'checking' | 'working' | 'completed' | 'download' | 'update' | 'play';
@@ -145,6 +146,7 @@ export const MainActionButton: React.FC<MainActionButtonProps> = ({
   onCancel,
   onTap,
   onRightTap,
+  onOpenUpdateChangelog,
 }) => {
   const [isHovered, setIsHovered] = useState(false);
   const [isPressed, setIsPressed] = useState(false);
@@ -235,11 +237,15 @@ export const MainActionButton: React.FC<MainActionButtonProps> = ({
     }
   })();
 
+  const showUpdateChangelogPill =
+    mode === 'update' &&
+    !isUpdateBlockedByRunning &&
+    updateScope.hasBarbelModsUpdate &&
+    Boolean(onOpenUpdateChangelog);
+
   const drawerBadgeText =
-    mode === 'update'
-      ? isUpdateBlockedByRunning
-        ? 'GRA JEST URUCHOMIONA'
-        : 'WYKRYTO AKTUALIZACJĘ'
+    mode === 'update' && isUpdateBlockedByRunning
+      ? 'GRA JEST URUCHOMIONA'
       : mode === 'completed'
         ? 'KLIENT GOTOWY DO GRY'
         : null;
@@ -257,13 +263,8 @@ export const MainActionButton: React.FC<MainActionButtonProps> = ({
   })();
 
   const drawerSubText = (() => {
-    if (mode === 'update') {
-      if (isUpdateBlockedByRunning) {
-        return updateScope.scopeLabel;
-      }
-      return state.deltaDownloadBytes > 0
-        ? `Do pobrania: ${formatBytes(state.deltaDownloadBytes)}`
-        : 'Nowa wersja na serwerze';
+    if (mode === 'update' && isUpdateBlockedByRunning) {
+      return updateScope.scopeLabel;
     }
     if (mode === 'download') {
       if (state.deltaDownloadBytes > 0) return `Do pobrania: ${formatBytes(state.deltaDownloadBytes)}`;
@@ -274,6 +275,7 @@ export const MainActionButton: React.FC<MainActionButtonProps> = ({
 
   const drawerTargetHeight = (() => {
     if (mode === 'working') return 66;
+    if (mode === 'update' && !isUpdateBlockedByRunning) return 58;
     if (drawerBadgeText && drawerScopeText && drawerSubText) return 72;
     if (drawerBadgeText && (drawerSubText || drawerScopeText)) return 58;
     if (drawerBadgeText) return 38;
@@ -929,6 +931,52 @@ export const MainActionButton: React.FC<MainActionButtonProps> = ({
               <X className="w-[10px] h-[10px] stroke-[3]" />
               <span className="text-[10.5px] font-bold">Anuluj</span>
             </button>
+          </div>
+        ) : mode === 'update' && !isUpdateBlockedByRunning ? (
+          <div className="flex flex-col items-center gap-[5px] max-w-[208px]">
+            <div className="flex items-center justify-center gap-[6px]">
+              <div
+                className="flex items-center gap-[4px] h-[22px] px-[8px] rounded-[5px] text-black shrink-0"
+                style={{
+                  backgroundColor: profile.isUltra ? ultraGreen : '#FACC15',
+                }}
+              >
+                <ArrowDownCircle className="w-[10px] h-[10px] stroke-[2.5] shrink-0" />
+                <span className="font-mono-tabular text-[9.8px] font-extrabold tracking-tight whitespace-nowrap">
+                  {state.deltaDownloadBytes > 0
+                    ? formatBytes(state.deltaDownloadBytes)
+                    : 'Aktualizacja'}
+                </span>
+              </div>
+
+              {showUpdateChangelogPill && (
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    onOpenUpdateChangelog?.();
+                  }}
+                  title="Zobacz listę zmian przed aktualizacją"
+                  className="spring-btn flex items-center gap-[3.5px] h-[22px] px-[8px] rounded-[5px] bg-white/[0.11] hover:bg-white/[0.20] text-[9.8px] font-bold text-white/95 cursor-pointer whitespace-nowrap shrink-0 focus:outline-none"
+                  style={{
+                    border: `1px solid ${profile.isUltra ? 'rgba(139, 227, 58, 0.58)' : 'rgba(250, 204, 21, 0.58)'}`,
+                  }}
+                >
+                  <FileText className="w-[9.5px] h-[9.5px] shrink-0" />
+                  <span>Zmiany</span>
+                </button>
+              )}
+            </div>
+
+            {drawerScopeText && (
+              <span
+                className="text-[10px] font-bold text-white/92 whitespace-nowrap truncate max-w-[206px]"
+                title={drawerScopeText}
+                style={{ textShadow: '0 1px 2px rgba(0,0,0,0.9)' }}
+              >
+                {drawerScopeText}
+              </span>
+            )}
           </div>
         ) : (
           <div className="flex flex-col items-center gap-[3.5px] max-w-[208px]">

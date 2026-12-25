@@ -1760,6 +1760,61 @@ fn open_external_url(app: AppHandle, url: String) -> Result<(), String> {
         .map_err(|e| format!("Nie można otworzyć linku: {}", e))
 }
 
+fn resolve_changelog_url(source: &str) -> Result<&'static str, String> {
+    match source {
+        "launcher" => {
+            Ok("https://raw.githubusercontent.com/barbeldsgn/xxxOTS-Launcher-unofficial/main/CHANGELOG.md")
+        }
+        "barbelMods" => {
+            Ok("https://raw.githubusercontent.com/barbeldsgn/xxxOTS-Client-unofficial/main/CHANGELOG.md")
+        }
+        _ => Err("Nieznane źródło listy zmian.".to_string()),
+    }
+}
+
+#[tauri::command]
+async fn fetch_changelog(
+    state: State<'_, Arc<SharedRuntime>>,
+    source: String,
+) -> Result<String, String> {
+    const MAX_CHANGELOG_BYTES: usize = 512 * 1024;
+    let url = resolve_changelog_url(source.as_str())?;
+
+    let mut resp = state
+        .http
+        .get(url)
+        .timeout(Duration::from_secs(8))
+        .header("Cache-Control", "no-cache")
+        .send()
+        .await
+        .map_err(|e| format!("Nie udało się pobrać listy zmian: {}", e))?;
+
+    if !resp.status().is_success() {
+        return Err(format!("Serwer zwrócił kod HTTP {}.", resp.status().as_u16()));
+    }
+
+    if let Some(len) = resp.content_length() {
+        if len > MAX_CHANGELOG_BYTES as u64 {
+            return Err("Plik listy zmian przekracza dozwolony limit rozmiaru.".to_string());
+        }
+    }
+
+    let mut buf: Vec<u8> = Vec::new();
+    while let Some(chunk) = resp
+        .chunk()
+        .await
+        .map_err(|e| format!("Błąd odczytu listy zmian: {}", e))?
+    {
+        if buf.len().saturating_add(chunk.len()) > MAX_CHANGELOG_BYTES {
+            return Err("Plik listy zmian przekracza dozwolony limit rozmiaru.".to_string());
+        }
+        buf.extend_from_slice(&chunk);
+    }
+
+    String::from_utf8(buf)
+        .map_err(|_| "Nieprawidłowe kodowanie UTF-8 pliku listy zmian.".to_string())
+}
+
 #[tauri::command]
 async fn uninstall_server(
     app: AppHandle,
@@ -2402,6 +2457,7 @@ pub fn run() {
             open_server_folder,
             open_protection_file,
             open_external_url,
+            fetch_changelog,
             uninstall_server,
             full_uninstall,
             save_settings,
@@ -2413,4 +2469,31 @@ pub fn run() {
         ])
         .run(tauri::generate_context!())
         .expect("error while running XXXOTS Launcher for Windows");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::resolve_changelog_url;
+
+    #[test]
+    fn changelog_source_allowlist_maps_known_sources() {
+        assert_eq!(
+            resolve_changelog_url("launcher"),
+            Ok("https://raw.githubusercontent.com/barbeldsgn/xxxOTS-Launcher-unofficial/main/CHANGELOG.md")
+        );
+        assert_eq!(
+            resolve_changelog_url("barbelMods"),
+            Ok("https://raw.githubusercontent.com/barbeldsgn/xxxOTS-Client-unofficial/main/CHANGELOG.md")
+        );
+    }
+
+    #[test]
+    fn changelog_source_allowlist_rejects_invalid_or_arbitrary_urls() {
+        assert!(resolve_changelog_url("").is_err());
+        assert!(resolve_changelog_url("unknown").is_err());
+        assert!(resolve_changelog_url("barbelmods").is_err());
+        assert!(resolve_changelog_url(" launcher ").is_err());
+        assert!(resolve_changelog_url("https://evil.example/CHANGELOG.md").is_err());
+        assert!(resolve_changelog_url("https://raw.githubusercontent.com/barbeldsgn/xxxOTS-Launcher-unofficial/main/CHANGELOG.md").is_err());
+    }
 }

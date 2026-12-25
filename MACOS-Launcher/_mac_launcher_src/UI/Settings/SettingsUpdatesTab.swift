@@ -18,6 +18,34 @@ extension InlineOptionsView {
                             animOn: animOn
                         ) { EmptyView() }
 
+                        HStack(spacing: 6) {
+                            HStack(spacing: 5) {
+                                Image(systemName: "sparkles")
+                                    .font(.system(size: 9.2, weight: .bold))
+                                    .foregroundColor(accentColor.opacity(0.90))
+                                Text(availableLauncherVersion.map { "Nowa: v\($0)" } ?? "Wersja: v\(launcherAppVersion)")
+                                    .font(.system(size: 9.0, weight: .bold, design: .monospaced))
+                                    .foregroundColor(availableLauncherVersion != nil ? accentColor : .white.opacity(0.74))
+                                    .lineLimit(1)
+                            }
+                            Spacer(minLength: 4)
+                            changelogCompactButton(label: "Zmiany", symbol: "doc.text.fill", accent: accentColor) {
+                                onOpenChangelog(.launcher, availableLauncherVersion ?? launcherAppVersion)
+                            }
+                            fullChangelogWebButton(accent: accentColor) {
+                                onOpenFullChangelogWeb(.launcher)
+                            }
+                        }
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 5)
+                        .background(Color.black.opacity(0.30))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 6)
+                                .stroke(Color.white.opacity(0.09), lineWidth: 1)
+                                .allowsHitTesting(false)
+                        )
+                        .cornerRadius(6)
+
                         Rectangle().fill(Color.white.opacity(0.08)).frame(height: 1)
 
                         SettingsOptionRow(
@@ -173,6 +201,14 @@ extension InlineOptionsView {
                                         .foregroundColor(.white.opacity(0.46))
                                         .lineLimit(1)
                                 }
+                            }
+                            Spacer(minLength: 4)
+                            changelogCompactButton(label: "Zmiany", symbol: "doc.text.fill", accent: accentColor) {
+                                let target = barbelModsRemoteVersion ?? barbelModsLongInstalledVersion ?? barbelModsUltraInstalledVersion
+                                onOpenChangelog(.barbelMods, target)
+                            }
+                            fullChangelogWebButton(accent: accentColor) {
+                                onOpenFullChangelogWeb(.barbelMods)
                             }
                             Spacer(minLength: 4)
                             Button {
@@ -372,10 +408,12 @@ extension InlineOptionsView {
                             if gameAppUpdateStage == .downloading && gameAppUpdateBytesTotal > 0 {
                                 Text("\(formatBytes(gameAppUpdateBytesDone)) / \(formatBytes(gameAppUpdateBytesTotal))")
                                     .font(.system(size: 8.5, weight: .medium, design: .monospaced))
+                                    .monospacedDigit()
                                     .foregroundColor(.white.opacity(0.66))
                             } else {
                                 Text("\(Int((clampedProgress * 100).rounded()))%")
                                     .font(.system(size: 8.8, weight: .bold, design: .monospaced))
+                                    .monospacedDigit()
                                     .foregroundColor(isDone ? Color(red: 0.50, green: 0.96, blue: 0.60) : accentColor)
                             }
                         }
@@ -427,9 +465,11 @@ extension InlineOptionsView {
                 HStack(spacing: 6) {
                     if let remote = remoteGameAppManifest {
                         let dateStr = shortBuildDate(remote.buildDate).map { " · \($0)" } ?? ""
-                        Text("Kanał \(Tuning.gameReleaseTag): v\(remote.version)\(dateStr)")
-                            .font(.system(size: 8.8, weight: .medium, design: .monospaced))
-                            .foregroundColor(.white.opacity(0.72))
+                        Text(hasGameAppUpdateAvailable
+                             ? "Dostępna aktualizacja v\(remote.version)\(dateStr)"
+                             : "Kanał \(Tuning.gameReleaseTag): v\(remote.version)\(dateStr)")
+                            .font(.system(size: 8.8, weight: hasGameAppUpdateAvailable ? .bold : .medium, design: .monospaced))
+                            .foregroundColor(hasGameAppUpdateAvailable ? Color(red: 1.0, green: 0.84, blue: 0.42) : .white.opacity(0.72))
                             .lineLimit(1)
                     } else {
                         Text("Kanał: \(Tuning.gameReleaseTag) (SHA-256)")
@@ -439,8 +479,18 @@ extension InlineOptionsView {
                     }
                     Spacer(minLength: 4)
                     if savedOptions.autoUpdateGameApp {
-                        gameAppCheckButton(label: "Sprawdź")
+                        gameAppCheckButton(label: hasGameAppUpdateAvailable ? "Zaktualizuj" : "Sprawdź")
                     }
+                }
+            }
+
+            HStack(spacing: 6) {
+                Spacer(minLength: 0)
+                changelogCompactButton(label: "Zmiany", symbol: "doc.text.fill", accent: Color(red: 0.30, green: 0.84, blue: 0.96)) {
+                    onOpenChangelog(.gameEngine, remoteGameAppManifest?.version ?? localGameAppVersion)
+                }
+                fullChangelogWebButton(accent: Color(red: 0.30, green: 0.84, blue: 0.96)) {
+                    onOpenFullChangelogWeb(.gameEngine)
                 }
             }
         }
@@ -482,6 +532,55 @@ extension InlineOptionsView {
         .opacity(canCheckGameAppUpdate ? 1.0 : 0.42)
         .launcherHover(accentColor, enabled: canCheckGameAppUpdate)
         .help("Sprawdź i zaktualizuj silnik game.app z kanału \(Tuning.gameReleaseTag)")
+    }
+
+    private func changelogCompactButton(label: String, symbol: String, accent: Color, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            HStack(spacing: 3.5) {
+                Image(systemName: symbol)
+                    .font(.system(size: 8.8, weight: .bold))
+                    .foregroundColor(accent)
+                Text(label)
+                    .font(.system(size: 9.0, weight: .bold))
+                    .foregroundColor(.white.opacity(0.92))
+                    .lineLimit(1)
+            }
+            .padding(.horizontal, 7)
+            .frame(height: 22)
+            .background(accent.opacity(0.14))
+            .overlay(
+                RoundedRectangle(cornerRadius: 5)
+                    .stroke(accent.opacity(0.45), lineWidth: 0.9)
+            )
+            .cornerRadius(5)
+        }
+        .buttonStyle(.plain)
+        .launcherHover(accent)
+        .help("Pokaż zmiany ostatniej wersji wewnątrz launchera")
+    }
+
+    private func fullChangelogWebButton(accent: Color, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            HStack(spacing: 3.5) {
+                Image(systemName: "arrow.up.right.square")
+                    .font(.system(size: 8.8, weight: .semibold))
+                Text("Pełny changelog")
+                    .font(.system(size: 9.0, weight: .bold))
+                    .lineLimit(1)
+            }
+            .foregroundColor(.white.opacity(0.88))
+            .padding(.horizontal, 7)
+            .frame(height: 22)
+            .background(Color.white.opacity(0.08))
+            .overlay(
+                RoundedRectangle(cornerRadius: 5)
+                    .stroke(Color.white.opacity(0.16), lineWidth: 0.9)
+            )
+            .cornerRadius(5)
+        }
+        .buttonStyle(.plain)
+        .launcherHover(accent)
+        .help("Otwórz pełny CHANGELOG.md na GitHubie")
     }
 
     private func accessibilityReminderCard() -> some View {

@@ -4,6 +4,7 @@ import {
   ArrowDownCircle,
   CheckCircle2,
   ExternalLink,
+  FileText,
   RefreshCw,
   WifiOff,
   X,
@@ -30,6 +31,7 @@ interface SelfUpdateOverlayProps {
   onCancelUpdate: () => void;
   onSkipUpdate: () => void;
   onOpenManualRelease: () => void;
+  onOpenChangelog: () => void;
 }
 
 interface SelfUpdateProgressBarProps {
@@ -171,6 +173,7 @@ export const SelfUpdateOverlay: React.FC<SelfUpdateOverlayProps> = ({
   onCancelUpdate,
   onSkipUpdate,
   onOpenManualRelease,
+  onOpenChangelog,
 }) => {
   const [isHovered, setIsHovered] = useState(false);
   const [isPressed, setIsPressed] = useState(false);
@@ -775,6 +778,17 @@ export const SelfUpdateOverlay: React.FC<SelfUpdateOverlayProps> = ({
 
                 <button
                   type="button"
+                  onClick={onOpenChangelog}
+                  title="Zobacz listę zmian nowej wersji launchera"
+                  className="spring-btn flex items-center gap-[5px] h-[27px] px-[12px] rounded-[6px] bg-white/[0.11] hover:bg-white/[0.20] text-[11px] font-bold text-white/94 cursor-pointer whitespace-nowrap"
+                  style={{ border: `1px solid ${accentColor}73` }}
+                >
+                  <FileText className="w-[11px] h-[11px]" style={{ color: accentColor }} />
+                  <span>Co nowego?</span>
+                </button>
+
+                <button
+                  type="button"
                   onClick={onSkipUpdate}
                   className="spring-btn flex items-center justify-center h-[27px] px-[12px] rounded-[6px] bg-white/[0.08] hover:bg-white/[0.15] border border-white/12 text-[11px] font-medium text-white/82 cursor-pointer whitespace-nowrap"
                 >
@@ -784,13 +798,26 @@ export const SelfUpdateOverlay: React.FC<SelfUpdateOverlayProps> = ({
             </div>
           ) : phase === 'updateAvailable' ? (
             <div className="flex flex-col items-center gap-[7px] max-w-[410px] text-center">
-              <button
-                type="button"
-                onClick={onSkipUpdate}
-                className="spring-btn flex items-center justify-center h-[27px] px-[18px] rounded-[6px] bg-white/[0.10] hover:bg-white/[0.18] border border-white/15 text-[11.5px] font-semibold text-white/88 cursor-pointer whitespace-nowrap"
-              >
-                Pomiń
-              </button>
+              <div className="flex items-center justify-center gap-[8px]">
+                <button
+                  type="button"
+                  onClick={onOpenChangelog}
+                  title="Zobacz listę zmian nowej wersji launchera"
+                  className="spring-btn flex items-center gap-[5px] h-[27px] px-[14px] rounded-[6px] bg-white/[0.11] hover:bg-white/[0.20] text-[11.2px] font-bold text-white/95 cursor-pointer whitespace-nowrap"
+                  style={{ border: `1px solid ${accentColor}7a` }}
+                >
+                  <FileText className="w-[11px] h-[11px]" style={{ color: accentColor }} />
+                  <span>Co nowego?</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={onSkipUpdate}
+                  className="spring-btn flex items-center justify-center h-[27px] px-[18px] rounded-[6px] bg-white/[0.10] hover:bg-white/[0.18] border border-white/15 text-[11.5px] font-semibold text-white/88 cursor-pointer whitespace-nowrap"
+                >
+                  Pomiń
+                </button>
+              </div>
               <p className="text-[10px] font-medium text-white/52 leading-[1.35]">
                 Powiadomienie pojawi się ponownie przy kolejnym uruchomieniu launchera. Na stałe
                 możesz je wyłączyć w Ustawieniach.

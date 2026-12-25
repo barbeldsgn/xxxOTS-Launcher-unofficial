@@ -38,6 +38,7 @@ interface SingleServerViewProps {
   onRefresh: () => void;
   onOpenFolder: () => void;
   onRequestUninstall: () => void;
+  onOpenUpdateChangelog: () => void;
 }
 
 export const SingleServerView: React.FC<SingleServerViewProps> = ({
@@ -67,6 +68,7 @@ export const SingleServerView: React.FC<SingleServerViewProps> = ({
   onRefresh,
   onOpenFolder,
   onRequestUninstall,
+  onOpenUpdateChangelog,
 }) => {
   const isUltra = profile.isUltra;
   const accentColor = isUltra ? '#7DF040' : '#F0B847';
@@ -173,6 +175,7 @@ export const SingleServerView: React.FC<SingleServerViewProps> = ({
           onCancel={onCancelUpdate}
           onTap={onTapMain}
           onRightTap={onRightTapMain}
+          onOpenUpdateChangelog={onOpenUpdateChangelog}
         />
       </div>
 

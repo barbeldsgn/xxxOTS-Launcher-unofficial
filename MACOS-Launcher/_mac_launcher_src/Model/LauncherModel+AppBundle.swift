@@ -91,6 +91,12 @@ extension LauncherModel {
         }
     }
 
+    func invalidateRemoteGameAppManifestCache() {
+        templateManifestLock.lock()
+        cachedRemoteTemplateManifest = nil
+        templateManifestLock.unlock()
+    }
+
     func fetchRemoteClientManifest(
         forceRefresh: Bool = false,
         allowWhenCancelled: Bool = false,
@@ -174,7 +180,7 @@ extension LauncherModel {
         }
     }
 
-    private func ensureRemoteTemplateDownloaded(
+    func ensureRemoteTemplateDownloaded(
         manifest: MacClientManifestJSON,
         allowWhenCancelled: Bool = false,
         onDownloadProgress: ((Int64, Int64) -> Void)? = nil,
@@ -658,7 +664,16 @@ extension LauncherModel {
             if ok {
                 replacedApps.append(p.appName)
                 DispatchQueue.main.async {
-                    self.states[p.id]?.hasAppBundle = true
+                    if var st = self.states[p.id] {
+                        st.hasAppBundle = true
+                        if st.gameAppNeedsUpdate {
+                            st.deltaDownloadBytes = max(0, st.deltaDownloadBytes - st.gameAppDeltaDownloadBytes)
+                            st.deltaFilesCount = max(0, st.deltaFilesCount - 1)
+                            st.gameAppNeedsUpdate = false
+                            st.gameAppDeltaDownloadBytes = 0
+                        }
+                        self.states[p.id] = st
+                    }
                 }
             } else {
                 anyFailed = true

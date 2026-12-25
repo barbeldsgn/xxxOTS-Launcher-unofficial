@@ -1,0 +1,977 @@
+diff --git a/src/client/spriteappearances.cpp b/src/client/spriteappearances.cpp
+index 19ad032..e57626f 100644
+--- a/src/client/spriteappearances.cpp
++++ b/src/client/spriteappearances.cpp
+@@ -28,6 +28,28 @@
+ #include "framework/core/filestream.h"
+ #include "framework/core/resourcemanager.h"
+ #include "framework/graphics/image.h"
++#include <cstring>
++
++#ifdef __APPLE__
++#include "framework/core/application.h"
++#include "framework/core/eventdispatcher.h"
++#include <dispatch/dispatch.h>
++#include <libproc.h>
++#include <mach-o/dyld.h>
++#include <mach/mach_init.h>
++#include <mach/task.h>
++#include <mach/task_info.h>
++#include <sys/proc_info.h>
++#include <sys/sysctl.h>
++#include <libgen.h>
++#include <limits.h>
++#include <unistd.h>
++#include <algorithm>
++#include <cctype>
++#include <cstdlib>
++#include <filesystem>
++#include <fstream>
++#endif
+ 
+  // warnings related to protobuf
+     // https://android.googlesource.com/platform/external/protobuf/+/brillo-m9-dev/vsprojects/readme.txt
+@@ -42,6 +64,11 @@ void SpriteAppearances::init()
+     m_sheets.reserve(4000);
+ }
+ 
++SpriteAppearances::~SpriteAppearances()
++{
++    stopBackgroundPreload(true);
++}
++
+ void SpriteAppearances::terminate()
+ {
+     unload();
+@@ -108,26 +135,499 @@ int SpriteSheet::getSpritesPerSheet() const
+     return getColumns() * spritesPerColumn;
+ }
+ 
++#ifdef __APPLE__
++namespace otc_macos_preload {
++
++constexpr uint64_t kOneGiB = 1024ULL * 1024ULL * 1024ULL;
++constexpr uint64_t kAutoMinSystemRamBytes = 16ULL * kOneGiB;
++constexpr uint64_t kSoftStopHeadroomBytes = 64ULL * 1024ULL * 1024ULL;
++constexpr uint64_t kDefaultMainRamLimitGb = 6ULL;
++constexpr uint64_t kDefaultMcRamLimitGb = 3ULL;
++
++struct PreloadConfig {
++    std::string mode = "auto"; // auto | on | off
++    uint64_t mainRamLimitGb = kDefaultMainRamLimitGb;
++    bool mcReduceRam = false;
++    uint64_t mcRamLimitGb = kDefaultMcRamLimitGb;
++};
++
++static std::string trimAscii(std::string s)
++{
++    auto isSpace = [](unsigned char c) { return c == ' ' || c == '\t' || c == '\r' || c == '\n'; };
++    while (!s.empty() && isSpace(static_cast<unsigned char>(s.front()))) s.erase(s.begin());
++    while (!s.empty() && isSpace(static_cast<unsigned char>(s.back()))) s.pop_back();
++    return s;
++}
++
++static std::string toLowerAscii(std::string s)
++{
++    for (char& ch : s) {
++        ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
++    }
++    return s;
++}
++
++static std::string getSelfRealExecutablePath()
++{
++    uint32_t size = 0;
++    _NSGetExecutablePath(nullptr, &size);
++    if (size == 0 || size > PATH_MAX * 4)
++        return {};
++    std::string raw(size, '\0');
++    if (_NSGetExecutablePath(raw.data(), &size) != 0)
++        return {};
++    raw.resize(std::strlen(raw.c_str()));
++    char resolved[PATH_MAX];
++    if (realpath(raw.c_str(), resolved))
++        return std::string(resolved);
++    return raw;
++}
++
++static std::string resolveMacOptionsCfgPath()
++{
++    if (access("mac_options.cfg", R_OK) == 0)
++        return "mac_options.cfg";
++
++    const std::string selfExe = getSelfRealExecutablePath();
++    if (!selfExe.empty()) {
++        std::string tmp = selfExe;
++        char* macosDir = dirname(tmp.data());
++        if (macosDir && macosDir[0] != '\0') {
++            const std::string parentCfg = std::string(macosDir) + "/../../../mac_options.cfg";
++            if (access(parentCfg.c_str(), R_OK) == 0)
++                return parentCfg;
++            const std::string legacyCfg = std::string(macosDir) + "/../../../XXXOTS-OTClient/mac_options.cfg";
++            if (access(legacyCfg.c_str(), R_OK) == 0)
++                return legacyCfg;
++        }
++    }
++    return {};
++}
++
++static bool parseUint64(const std::string& v, uint64_t& out)
++{
++    if (v.empty()) return false;
++    char* endPtr = nullptr;
++    unsigned long long parsed = std::strtoull(v.c_str(), &endPtr, 10);
++    if (!endPtr || *endPtr != '\0') return false;
++    out = static_cast<uint64_t>(parsed);
++    return true;
++}
++
++static PreloadConfig loadPreloadConfig()
++{
++    PreloadConfig cfg;
++    const std::string cfgPath = resolveMacOptionsCfgPath();
++    if (cfgPath.empty())
++        return cfg;
++
++    std::ifstream in(cfgPath);
++    if (!in.is_open())
++        return cfg;
++
++    std::string line;
++    while (std::getline(in, line)) {
++        const auto eq = line.find('=');
++        if (eq == std::string::npos) continue;
++        const std::string k = trimAscii(line.substr(0, eq));
++        const std::string v = toLowerAscii(trimAscii(line.substr(eq + 1)));
++        if (k == "preload_map_sprites") {
++            if (v == "auto" || v == "on" || v == "off") {
++                cfg.mode = v;
++            } else if (v == "1" || v == "true") {
++                cfg.mode = "on";
++            } else if (v == "0" || v == "false") {
++                cfg.mode = "off";
++            }
++        } else if (k == "preload_ram_limit_gb") {
++            uint64_t val = 0;
++            if (parseUint64(v, val)) {
++                cfg.mainRamLimitGb = std::clamp<uint64_t>(val, 2ULL, 32ULL);
++            }
++        } else if (k == "preload_mc_reduce_ram") {
++            cfg.mcReduceRam = (v == "1" || v == "true" || v == "on");
++        } else if (k == "preload_mc_ram_limit_gb") {
++            uint64_t val = 0;
++            if (parseUint64(v, val)) {
++                cfg.mcRamLimitGb = std::clamp<uint64_t>(val, 0ULL, 32ULL);
++            }
++        }
++    }
++    if (cfg.mcRamLimitGb > cfg.mainRamLimitGb) {
++        cfg.mcRamLimitGb = cfg.mainRamLimitGb;
++    }
++    return cfg;
++}
++
++static uint64_t getPhysicalRamBytes()
++{
++    uint64_t memsize = 0;
++    size_t len = sizeof(memsize);
++    if (sysctlbyname("hw.memsize", &memsize, &len, nullptr, 0) == 0)
++        return memsize;
++    return 0;
++}
++
++static int getPerformanceCoreCount()
++{
++    int pCores = 0;
++    size_t len = sizeof(pCores);
++    if (sysctlbyname("hw.perflevel0.physicalcpu", &pCores, &len, nullptr, 0) == 0 && pCores > 0)
++        return pCores;
++    int phys = 0;
++    len = sizeof(phys);
++    if (sysctlbyname("hw.physicalcpu", &phys, &len, nullptr, 0) == 0 && phys > 0)
++        return phys;
++    return 4;
++}
++
++static uint64_t getCurrentPhysFootprintBytes()
++{
++    task_vm_info_data_t vmInfo{};
++    mach_msg_type_number_t count = TASK_VM_INFO_COUNT;
++    if (task_info(mach_task_self(), TASK_VM_INFO, reinterpret_cast<task_info_t>(&vmInfo), &count) == KERN_SUCCESS) {
++        return static_cast<uint64_t>(vmInfo.phys_footprint);
++    }
++    return 0;
++}
++
++static std::string baseNameLower(const std::string& p)
++{
++    const auto slash = p.find_last_of('/');
++    return toLowerAscii(slash == std::string::npos ? p : p.substr(slash + 1));
++}
++
++static bool getProcessStartTime(const pid_t pid, uint64_t& outSec, uint64_t& outUsec)
++{
++    proc_bsdinfo info{};
++    if (proc_pidinfo(pid, PROC_PIDTBSDINFO, 0, &info, sizeof(info)) != static_cast<int>(sizeof(info))) {
++        return false;
++    }
++    outSec = info.pbi_start_tvsec;
++    outUsec = info.pbi_start_tvusec;
++    return true;
++}
++
++static bool isStartedBeforeSelf(
++    const pid_t otherPid,
++    const bool hasSelfStart,
++    const uint64_t selfSec,
++    const uint64_t selfUsec,
++    const pid_t selfPid)
++{
++    uint64_t otherSec = 0;
++    uint64_t otherUsec = 0;
++    if (hasSelfStart && getProcessStartTime(otherPid, otherSec, otherUsec)) {
++        if (otherSec != selfSec)
++            return otherSec < selfSec;
++        if (otherUsec != selfUsec)
++            return otherUsec < selfUsec;
++    }
++    return otherPid < selfPid;
++}
++
++static int countOtherRunningOTClients()
++{
++    const pid_t selfPid = getpid();
++    const std::string selfReal = getSelfRealExecutablePath();
++    const std::string selfRealLower = toLowerAscii(selfReal);
++    const std::string selfBaseLower = baseNameLower(selfReal);
++
++    uint64_t selfSec = 0;
++    uint64_t selfUsec = 0;
++    const bool hasSelfStart = getProcessStartTime(selfPid, selfSec, selfUsec);
++
++    const int pidCount = proc_listallpids(nullptr, 0);
++    if (pidCount <= 0)
++        return 0;
++
++    std::vector<pid_t> pids(static_cast<size_t>(pidCount) + 64, 0);
++    const int count = proc_listallpids(pids.data(), static_cast<int>(pids.size() * sizeof(pid_t)));
++    if (count <= 0)
++        return 0;
++
++    int others = 0;
++    char pathBuf[PROC_PIDPATHINFO_MAXSIZE];
++    for (size_t i = 0, n = std::min(static_cast<size_t>(count), pids.size()); i < n; ++i) {
++        const pid_t pid = pids[i];
++        if (pid <= 0 || pid == selfPid)
++            continue;
++        if (proc_pidpath(pid, pathBuf, sizeof(pathBuf)) <= 0)
++            continue;
++
++        const std::string procPath(pathBuf);
++        const std::string procLower = toLowerAscii(procPath);
++        bool looksLikeGame = (!selfRealLower.empty() && procLower == selfRealLower);
++        if (!looksLikeGame) {
++            if (procLower.find(".app/contents/macos/") == std::string::npos)
++                continue;
++            if (procLower.find("launcher") != std::string::npos)
++                continue;
++
++            const std::string procBase = baseNameLower(procPath);
++            looksLikeGame =
++                procBase == "otclient" ||
++                (!selfBaseLower.empty() && procBase == selfBaseLower) ||
++                procBase.find("otclient") != std::string::npos ||
++                procBase.find("xxxots") != std::string::npos;
++        }
++        if (looksLikeGame && isStartedBeforeSelf(pid, hasSelfStart, selfSec, selfUsec, selfPid)) {
++            ++others;
++        }
++    }
++    return others;
++}
++
++static void logFromBackgroundSafe(std::string message, const bool isError = false)
++{
++    if (g_app.isTerminated() || g_app.isStopping())
++        return;
++    g_dispatcher.addEvent([msg = std::move(message), isError]() {
++        if (!g_app.isTerminated() && !g_app.isStopping()) {
++            if (isError) {
++                g_logger.error("{}", msg);
++            } else {
++                g_logger.info("{}", msg);
++            }
++        }
++    });
++}
++
++} // namespace otc_macos_preload
++
++struct SpriteAppearances::PreloadSession {
++    std::shared_ptr<SpriteAppearances::SyncState> syncState;
++    std::string basePath;
++    std::string diskBasePath;
++    std::vector<SpriteSheetPtr> sheets;
++    size_t prioritySheetCount = 0;
++    uint64_t systemRamGb = 0;
++    uint64_t ramLimitGb = 0;
++    uint64_t softStopBytes = 0;
++    int mcWindowIndex = 1;
++    std::string mode;
++    std::chrono::steady_clock::time_point startTime;
++    dispatch_group_t group = nullptr;
++    std::atomic<size_t> nextIndex{ 0 };
++    std::atomic<size_t> loadedCount{ 0 };
++    std::atomic<size_t> alreadyLoadedCount{ 0 };
++    std::atomic<size_t> failedCount{ 0 };
++    std::atomic<bool> cancelled{ false };
++    std::atomic<bool> ramLimitHit{ false };
++    std::atomic<uint64_t> peakFootprintMb{ 0 };
++    std::atomic<int> remainingWorkers{ 0 };
++
++    ~PreloadSession()
++    {
++        if (group) {
++#if !OS_OBJECT_USE_OBJC
++            dispatch_release(group);
++#endif
++            group = nullptr;
++        }
++    }
++};
++
++struct SpriteAppearances::PreloadWorkerArg {
++    std::shared_ptr<SpriteAppearances::PreloadSession> session;
++};
++
++extern "C" void otcMacPreloadWorkerTrampoline(void* rawCtx)
++{
++    SpriteAppearances::runPreloadWorker(rawCtx);
++}
++
++void SpriteAppearances::runPreloadWorker(void* rawCtx)
++{
++    std::unique_ptr<PreloadWorkerArg> arg(static_cast<PreloadWorkerArg*>(rawCtx));
++    auto session = std::move(arg->session);
++    if (!session || !session->syncState)
++        return;
++
++    auto scratch = std::make_unique<uint8_t[]>(LZMA_UNCOMPRESSED_SIZE);
++    size_t localIter = 0;
++
++    while (!session->cancelled.load(std::memory_order_acquire) &&
++           !session->ramLimitHit.load(std::memory_order_acquire)) {
++        if ((localIter & 3u) == 0u) {
++            const uint64_t fp = otc_macos_preload::getCurrentPhysFootprintBytes();
++            const uint64_t fpMb = fp / (1024ULL * 1024ULL);
++            uint64_t prevPeak = session->peakFootprintMb.load(std::memory_order_relaxed);
++            while (fpMb > prevPeak && !session->peakFootprintMb.compare_exchange_weak(prevPeak, fpMb, std::memory_order_relaxed)) {}
++            if (fp >= session->softStopBytes) {
++                session->ramLimitHit.store(true, std::memory_order_release);
++                break;
++            }
++        }
++        ++localIter;
++
++        const size_t idx = session->nextIndex.fetch_add(1, std::memory_order_relaxed);
++        if (idx >= session->sheets.size())
++            break;
++
++        const auto& sheet = session->sheets[idx];
++        if (!sheet)
++            continue;
++
++        const SpriteLoadState st = sheet->m_loadingState.load(std::memory_order_acquire);
++        if (st == SpriteLoadState::LOADED) {
++            session->alreadyLoadedCount.fetch_add(1, std::memory_order_relaxed);
++            continue;
++        }
++        if (st == SpriteLoadState::LOADING)
++            continue;
++
++        if (SpriteAppearances::loadSpriteSheetInternal(session->syncState, sheet, session->basePath, session->diskBasePath, false, true, scratch.get())) {
++            session->loadedCount.fetch_add(1, std::memory_order_relaxed);
++        } else if (sheet->m_loadingState.load(std::memory_order_acquire) == SpriteLoadState::NONE) {
++            session->failedCount.fetch_add(1, std::memory_order_relaxed);
++        }
++    }
++
++    if (session->remainingWorkers.fetch_sub(1, std::memory_order_acq_rel) == 1) {
++        if (!session->cancelled.load(std::memory_order_acquire)) {
++            const auto elapsedMs = std::chrono::duration_cast<std::chrono::milliseconds>(
++                std::chrono::steady_clock::now() - session->startTime
++            ).count();
++            const uint64_t finalMb = otc_macos_preload::getCurrentPhysFootprintBytes() / (1024ULL * 1024ULL);
++            const uint64_t peakMb = std::max(finalMb, session->peakFootprintMb.load(std::memory_order_relaxed));
++            const char* reason = session->ramLimitHit.load(std::memory_order_acquire) ? "ram_limit" : "completed";
++            std::string msg = fmt::format(
++                "OT_MAC_PRELOAD_DONE: reason={} elapsed_ms={} loaded={}/{} (priority={}, already={}, failed={}) phys_footprint={}MB peak_footprint={}MB limit={}GB mc_window=#{} sys_ram={}GB",
++                reason,
++                elapsedMs,
++                session->loadedCount.load(std::memory_order_relaxed),
++                session->sheets.size(),
++                session->prioritySheetCount,
++                session->alreadyLoadedCount.load(std::memory_order_relaxed),
++                session->failedCount.load(std::memory_order_relaxed),
++                finalMb,
++                peakMb,
++                session->ramLimitGb,
++                session->mcWindowIndex,
++                session->systemRamGb
++            );
++            otc_macos_preload::logFromBackgroundSafe(std::move(msg));
++        }
++    }
++}
++#endif
++
+ bool SpriteAppearances::loadSpriteSheet(const SpriteSheetPtr& sheet) const
+ {
+-    if (sheet->m_loadingState.load(std::memory_order_acquire) == SpriteLoadState::LOADING)
++    return loadSpriteSheetInternal(m_syncState, sheet, m_path, std::string(), true, false, nullptr);
++}
++
++bool SpriteAppearances::loadSpriteSheetInternal(
++    const std::shared_ptr<SyncState>& syncState,
++    const SpriteSheetPtr& sheet,
++    const std::string& basePath,
++    const std::string& diskBasePath,
++    const bool waitIfLoading,
++    const bool isBackground,
++    uint8_t* externalScratch)
++{
++    if (!sheet || !syncState)
+         return false;
+ 
+-    if (sheet->data)
++    const auto waitForInFlight = [&]() -> bool {
++        std::unique_lock<std::mutex> lk(syncState->stateMutex);
++        const bool finished = syncState->stateCv.wait_for(lk, std::chrono::milliseconds(2000), [&]() {
++            return sheet->m_loadingState.load(std::memory_order_acquire) != SpriteLoadState::LOADING;
++        });
++        if (!finished && !isBackground) {
++            g_logger.warning("OT_MAC_PRELOAD_WAIT_TIMEOUT: sheet '{}' still loading after 2000ms", sheet->file);
++        }
++        return sheet->m_loadingState.load(std::memory_order_acquire) == SpriteLoadState::LOADED;
++    };
++
++    SpriteLoadState state = sheet->m_loadingState.load(std::memory_order_acquire);
++    if (state == SpriteLoadState::LOADED)
+         return true;
+ 
+-    if (sheet->m_loadingState.exchange(SpriteLoadState::LOADING, std::memory_order_acq_rel) == SpriteLoadState::LOADING)
++    if (state == SpriteLoadState::LOADING) {
++        if (!waitIfLoading)
++            return false;
++        if (waitForInFlight())
++            return true;
++        state = sheet->m_loadingState.load(std::memory_order_acquire);
++        if (state == SpriteLoadState::LOADING)
++            return false;
++    }
++
++    SpriteLoadState expected = SpriteLoadState::NONE;
++    if (!sheet->m_loadingState.compare_exchange_strong(expected, SpriteLoadState::LOADING, std::memory_order_acq_rel, std::memory_order_acquire)) {
++        if (expected == SpriteLoadState::LOADED)
++            return true;
++        if (waitIfLoading && expected == SpriteLoadState::LOADING)
++            return waitForInFlight();
+         return false;
++    }
++
++    struct LoadingStateGuard {
++        const SpriteSheetPtr& sheetRef;
++        std::mutex& stateMtx;
++        std::condition_variable& stateCv;
++        bool committed = false;
++
++        ~LoadingStateGuard()
++        {
++            if (!committed) {
++                {
++                    std::lock_guard<std::mutex> lk(stateMtx);
++                    sheetRef->m_loadingState.store(SpriteLoadState::NONE, std::memory_order_release);
++                }
++                stateCv.notify_all();
++            }
++        }
++    } guard{ sheet, syncState->stateMutex, syncState->stateCv, false };
+ 
+     try {
+-        const auto& path = fmt::format("{}{}", g_spriteAppearances.getPath(), sheet->file);
+-        if (!g_resources.fileExists(path))
+-            return false;
++        FileStreamPtr fin;
++        std::vector<uint8_t> diskBuffer;
++        const uint8_t* inputData = nullptr;
++        size_t inputSize = 0;
+ 
+-        const auto& fin = g_resources.openFile(path);
+-        fin->cache(true);
++#ifdef __APPLE__
++        if (isBackground) {
++            if (diskBasePath.empty())
++                return false;
++            const std::string diskPath = fmt::format("{}{}", diskBasePath, sheet->file);
++            std::ifstream in(diskPath, std::ios::binary | std::ios::ate);
++            if (!in.is_open())
++                return false;
++            const std::streamoff fileSize = in.tellg();
++            if (fileSize <= 0 || fileSize > static_cast<std::streamoff>(64 * 1024 * 1024))
++                return false;
++            diskBuffer.resize(static_cast<size_t>(fileSize));
++            in.seekg(0, std::ios::beg);
++            if (!in.read(reinterpret_cast<char*>(diskBuffer.data()), fileSize))
++                return false;
++            inputData = diskBuffer.data();
++            inputSize = diskBuffer.size();
++        } else
++#else
++        (void)diskBasePath;
++        (void)isBackground;
++#endif
++        {
++            const auto path = fmt::format("{}{}", basePath, sheet->file);
++            if (!g_resources.fileExists(path))
++                return false;
++            fin = g_resources.openFile(path);
++            fin->cache(true);
++            inputData = fin->m_data.data();
++            inputSize = fin->m_data.size();
++        }
+ 
+-        thread_local static std::array<uint8_t, LZMA_UNCOMPRESSED_SIZE> decompressBuffer;
++        uint8_t* decompressPtr = externalScratch;
++        if (!decompressPtr) {
++            thread_local std::unique_ptr<uint8_t[]> threadScratch;
++            if (!threadScratch) {
++                threadScratch = std::make_unique<uint8_t[]>(LZMA_UNCOMPRESSED_SIZE);
++            }
++            decompressPtr = threadScratch.get();
++        }
+ 
+         /*
+            CIP's header, always 32 (0x20) bytes.
+@@ -138,11 +638,23 @@ bool SpriteAppearances::loadSpriteSheet(const SpriteSheetPtr& sheet) const
+            [X + 0x05, 0x20]:   LZMA file size (Note: excluding the 32 bytes of this header) encoded as a 7-bit integer
+        */
+ 
+-        while (fin->getU8() == 0x00);
+-        fin->skip(4);
+-        while ((fin->getU8() & 0x80) == 0x80);
++        size_t pos = 0;
++        const auto readU8 = [&]() -> uint8_t {
++            if (pos >= inputSize)
++                throw stdext::exception("unexpected end of sprite sheet header");
++            return inputData[pos++];
++        };
++        const auto skipBytes = [&](const size_t n) {
++            if (n > inputSize - pos)
++                throw stdext::exception("unexpected end of sprite sheet header");
++            pos += n;
++        };
++
++        while (readU8() == 0x00);
++        skipBytes(4);
++        while ((readU8() & 0x80) == 0x80);
+ 
+-        const uint8_t lclppb = fin->getU8();
++        const uint8_t lclppb = readU8();
+ 
+         lzma_options_lzma options{};
+         options.lc = lclppb % 9;
+@@ -153,12 +665,12 @@ bool SpriteAppearances::loadSpriteSheet(const SpriteSheetPtr& sheet) const
+ 
+         uint32_t dictionarySize = 0;
+         for (uint8_t i = 0; i < 4; ++i) {
+-            dictionarySize += fin->getU8() << (i * 8);
++            dictionarySize += static_cast<uint32_t>(readU8()) << (i * 8);
+         }
+ 
+         options.dict_size = dictionarySize;
+ 
+-        fin->skip(8); // cip compressed size
++        skipBytes(8); // cip compressed size
+ 
+         lzma_stream stream = LZMA_STREAM_INIT;
+ 
+@@ -172,10 +684,10 @@ bool SpriteAppearances::loadSpriteSheet(const SpriteSheetPtr& sheet) const
+             throw stdext::exception(fmt::format("failed to initialize lzma raw decoder result: {}", ret));
+         }
+ 
+-        stream.next_in = &fin->m_data[fin->tell()];
+-        stream.avail_in = fin->size() - fin->tell();
+-        stream.next_out = decompressBuffer.data();
+-        stream.avail_out = decompressBuffer.size();
++        stream.next_in = inputData + pos;
++        stream.avail_in = inputSize - pos;
++        stream.next_out = decompressPtr;
++        stream.avail_out = LZMA_UNCOMPRESSED_SIZE;
+ 
+         const auto result = lzma_code(&stream, LZMA_RUN);
+         lzma_end(&stream);
+@@ -184,7 +696,7 @@ bool SpriteAppearances::loadSpriteSheet(const SpriteSheetPtr& sheet) const
+             throw stdext::exception("LZMA decompression failed");
+ 
+         // pixel offset
+-        const uint8_t* bmpOffsetPtr = decompressBuffer.data() + 10;
++        const uint8_t* bmpOffsetPtr = decompressPtr + 10;
+         const uint32_t bmpDataOffset =
+             bmpOffsetPtr[0] |
+             (bmpOffsetPtr[1] << 8) |
+@@ -195,9 +707,9 @@ bool SpriteAppearances::loadSpriteSheet(const SpriteSheetPtr& sheet) const
+         if (bmpDataOffset + BYTES_IN_SPRITE_SHEET > LZMA_UNCOMPRESSED_SIZE)
+             throw stdext::exception("sprite sheet image offset out of bounds");
+ 
+-        uint8_t* bufferStart = decompressBuffer.data() + bmpDataOffset;
++        uint8_t* bufferStart = decompressPtr + bmpDataOffset;
+ 
+-        // swap BGR ? RGB and fix magenta
++        // swap BGR -> RGB and fix magenta
+         for (int i = 0; i < BYTES_IN_SPRITE_SHEET; i += 4) {
+             std::swap(bufferStart[i], bufferStart[i + 2]); // B <-> R
+ 
+@@ -225,17 +737,238 @@ bool SpriteAppearances::loadSpriteSheet(const SpriteSheetPtr& sheet) const
+         sheet->data = std::make_unique<uint8_t[]>(BYTES_IN_SPRITE_SHEET);
+         std::memcpy(sheet->data.get(), bufferStart, BYTES_IN_SPRITE_SHEET);
+ 
+-        sheet->m_loadingState.store(SpriteLoadState::LOADED, std::memory_order_release);
++        {
++            std::lock_guard<std::mutex> lk(syncState->stateMutex);
++            sheet->m_loadingState.store(SpriteLoadState::LOADED, std::memory_order_release);
++            guard.committed = true;
++        }
++        syncState->stateCv.notify_all();
+         return true;
+     } catch (const std::exception& e) {
+-        sheet->m_loadingState.store(SpriteLoadState::NONE, std::memory_order_release);
++#ifdef __APPLE__
++        if (isBackground) {
++            otc_macos_preload::logFromBackgroundSafe(
++                fmt::format("Failed to load single sprite sheet '{}': {}", sheet->file, e.what()),
++                true
++            );
++            return false;
++        }
++#endif
+         g_logger.error("Failed to load single sprite sheet '{}': {}", sheet->file, e.what());
+         return false;
+     }
+ }
+ 
++void SpriteAppearances::startBackgroundPreload(std::vector<uint32_t> prioritySpriteIds)
++{
++#ifndef __APPLE__
++    (void)prioritySpriteIds;
++#else
++    stopBackgroundPreload(true);
++
++    if (m_sheets.empty())
++        return;
++
++    const auto cfg = otc_macos_preload::loadPreloadConfig();
++    const uint64_t ramBytes = otc_macos_preload::getPhysicalRamBytes();
++    const uint64_t ramGb = ramBytes / otc_macos_preload::kOneGiB;
++
++    if (cfg.mode == "off") {
++        g_logger.info("OT_MAC_PRELOAD_SKIP: mode=off sys_ram={}GB", ramGb);
++        return;
++    }
++
++    if (cfg.mode == "auto" && (ramBytes == 0 || ramBytes < otc_macos_preload::kAutoMinSystemRamBytes)) {
++        g_logger.info("OT_MAC_PRELOAD_SKIP: mode=auto sys_ram={}GB (< 16GB threshold or unknown)", ramGb);
++        return;
++    }
++
++    const int otherClients = otc_macos_preload::countOtherRunningOTClients();
++    const int mcWindowIndex = otherClients + 1;
++    const bool useReducedMcLimit = (otherClients > 0 && cfg.mcReduceRam);
++    const uint64_t effectiveLimitGb = useReducedMcLimit ? cfg.mcRamLimitGb : cfg.mainRamLimitGb;
++
++    if (effectiveLimitGb == 0) {
++        g_logger.info("OT_MAC_PRELOAD_SKIP: mc_window=#{} mc_reduce=1 mc_limit=0GB sys_ram={}GB", mcWindowIndex, ramGb);
++        return;
++    }
++
++    // Build priority-ordered sheet snapshot (Items/Effects/Missiles first, remaining sheets after)
++    std::vector<SpriteSheetPtr> orderedSheets;
++    orderedSheets.reserve(m_sheets.size());
++    size_t prioritySheetCount = 0;
++
++    if (!prioritySpriteIds.empty()) {
++        struct SheetRange {
++            int firstId;
++            int lastId;
++            size_t idx;
++        };
++        std::vector<SheetRange> ranges;
++        ranges.reserve(m_sheets.size());
++        for (size_t i = 0; i < m_sheets.size(); ++i) {
++            if (m_sheets[i]) {
++                ranges.push_back({ m_sheets[i]->firstId, m_sheets[i]->lastId, i });
++            }
++        }
++        std::sort(ranges.begin(), ranges.end(), [](const SheetRange& a, const SheetRange& b) {
++            return a.firstId < b.firstId;
++        });
++
++        std::vector<uint8_t> isPriority(m_sheets.size(), 0);
++        for (const uint32_t sprId : prioritySpriteIds) {
++            if (sprId == 0) continue;
++            const int target = static_cast<int>(sprId);
++            auto it = std::upper_bound(ranges.begin(), ranges.end(), target, [](const int val, const SheetRange& r) {
++                return val < r.firstId;
++            });
++            if (it != ranges.begin()) {
++                --it;
++                if (target >= it->firstId && target <= it->lastId) {
++                    isPriority[it->idx] = 1;
++                }
++            }
++        }
++
++        for (size_t i = 0; i < m_sheets.size(); ++i) {
++            if (m_sheets[i] && isPriority[i]) {
++                orderedSheets.push_back(m_sheets[i]);
++            }
++        }
++        prioritySheetCount = orderedSheets.size();
++        for (size_t i = 0; i < m_sheets.size(); ++i) {
++            if (m_sheets[i] && !isPriority[i]) {
++                orderedSheets.push_back(m_sheets[i]);
++            }
++        }
++    } else {
++        orderedSheets = m_sheets;
++    }
++
++    if (orderedSheets.empty())
++        return;
++
++    // Resolve real filesystem directory on the main thread so background workers read via std::ifstream
++    // without touching PhysFS/g_resources concurrently with the main thread.
++    const std::string resolvedBase = g_resources.resolvePath(m_path);
++    std::string relBase = resolvedBase;
++    while (!relBase.empty() && relBase.front() == '/') {
++        relBase.erase(relBase.begin());
++    }
++    if (!relBase.empty() && relBase.back() != '/') {
++        relBase.push_back('/');
++    }
++    std::string diskBaseDir;
++    for (const auto& candidate : orderedSheets) {
++        if (!candidate || candidate->file.empty())
++            continue;
++        const std::string sampleVirtual = g_resources.resolvePath(fmt::format("{}{}", m_path, candidate->file));
++        const std::string realDir = g_resources.getRealDir(sampleVirtual);
++        if (!realDir.empty()) {
++            std::error_code ec;
++            const std::filesystem::path candidateBase = std::filesystem::path(realDir) / relBase;
++            const std::filesystem::path candidateFile = candidateBase / candidate->file;
++            if (std::filesystem::is_regular_file(candidateFile, ec)) {
++                diskBaseDir = candidateBase.generic_string();
++                if (!diskBaseDir.empty() && diskBaseDir.back() != '/') {
++                    diskBaseDir.push_back('/');
++                }
++            }
++        }
++        break;
++    }
++    if (diskBaseDir.empty()) {
++        g_logger.info("OT_MAC_PRELOAD_SKIP: reason=non_disk_archive sheets={}", orderedSheets.size());
++        return;
++    }
++
++    const int pCores = otc_macos_preload::getPerformanceCoreCount();
++    const int desiredWorkers = std::clamp(pCores - 1, 2, 4);
++    const int workerCount = static_cast<int>(std::min<size_t>(static_cast<size_t>(desiredWorkers), orderedSheets.size()));
++
++    const uint64_t limitBytes = effectiveLimitGb * otc_macos_preload::kOneGiB;
++    const uint64_t softStopBytes = (limitBytes > otc_macos_preload::kSoftStopHeadroomBytes)
++        ? (limitBytes - otc_macos_preload::kSoftStopHeadroomBytes)
++        : limitBytes;
++
++    auto session = std::make_shared<PreloadSession>();
++    session->syncState = m_syncState;
++    session->basePath = m_path;
++    session->diskBasePath = std::move(diskBaseDir);
++    session->sheets = std::move(orderedSheets);
++    session->prioritySheetCount = prioritySheetCount;
++    session->systemRamGb = ramGb;
++    session->ramLimitGb = effectiveLimitGb;
++    session->softStopBytes = softStopBytes;
++    session->mcWindowIndex = mcWindowIndex;
++    session->mode = cfg.mode;
++    session->startTime = std::chrono::steady_clock::now();
++    session->group = dispatch_group_create();
++    session->remainingWorkers.store(workerCount, std::memory_order_relaxed);
++
++    {
++        std::lock_guard<std::mutex> lk(m_preloadMutex);
++        m_preloadSession = session;
++    }
++
++    g_logger.info(
++        "OT_MAC_PRELOAD_START: mode={} sys_ram={}GB p_cores={} workers={} sheets={} (priority={}) mc_window=#{} limit={}GB",
++        cfg.mode,
++        ramGb,
++        pCores,
++        workerCount,
++        session->sheets.size(),
++        prioritySheetCount,
++        mcWindowIndex,
++        effectiveLimitGb
++    );
++
++    dispatch_queue_t q = dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0);
++    for (int i = 0; i < workerCount; ++i) {
++        auto* arg = new PreloadWorkerArg{ session };
++        dispatch_group_async_f(session->group, q, arg, &otcMacPreloadWorkerTrampoline);
++    }
++#endif
++}
++
++void SpriteAppearances::stopBackgroundPreload(const bool wait)
++{
++#ifndef __APPLE__
++    (void)wait;
++#else
++    std::shared_ptr<PreloadSession> session;
++    {
++        std::lock_guard<std::mutex> lk(m_preloadMutex);
++        session = std::move(m_preloadSession);
++    }
++    if (!session)
++        return;
++
++    const bool wasRunning = session->remainingWorkers.load(std::memory_order_acquire) > 0;
++    session->cancelled.store(true, std::memory_order_release);
++
++    if (wait && session->group) {
++        (void)dispatch_group_wait(session->group, DISPATCH_TIME_FOREVER);
++    }
++
++    if (wasRunning && !g_app.isTerminated()) {
++        const auto elapsedMs = std::chrono::duration_cast<std::chrono::milliseconds>(
++            std::chrono::steady_clock::now() - session->startTime
++        ).count();
++        g_logger.info(
++            "OT_MAC_PRELOAD_CANCELLED: elapsed_ms={} loaded={}/{} mc_window=#{}",
++            elapsedMs,
++            session->loadedCount.load(std::memory_order_relaxed),
++            session->sheets.size(),
++            session->mcWindowIndex
++        );
++    }
++#endif
++}
++
+ void SpriteAppearances::unload()
+ {
++    stopBackgroundPreload(true);
+     m_spritesCount = 0;
+     m_sheets.clear();
+ }
+diff --git a/src/client/spriteappearances.h b/src/client/spriteappearances.h
+index c84a56d..2f8f9d4 100644
+--- a/src/client/spriteappearances.h
++++ b/src/client/spriteappearances.h
+@@ -22,6 +22,12 @@
+ 
+ #pragma once
+ 
++#include <chrono>
++#include <condition_variable>
++#include <cstdint>
++#include <memory>
++#include <mutex>
++#include <vector>
+ #include <framework/graphics/declarations.h>
+ #include <framework/luaengine/luaobject.h>
+ 
+@@ -101,10 +107,17 @@ public:
+     std::string file;
+ };
+ 
++#ifdef __APPLE__
++extern "C" void otcMacPreloadWorkerTrampoline(void* rawCtx);
++#endif
++
+ //@bindsingleton g_spriteAppearances
+ class SpriteAppearances
+ {
+ public:
++    SpriteAppearances() = default;
++    ~SpriteAppearances();
++
+     void init();
+     void terminate();
+ 
+@@ -117,6 +130,8 @@ public:
+     std::string getPath() const { return m_path; }
+ 
+     bool loadSpriteSheet(const SpriteSheetPtr& sheet) const;
++    void startBackgroundPreload(std::vector<uint32_t> prioritySpriteIds = {});
++    void stopBackgroundPreload(bool wait = true);
+     void saveSheetToFileBySprite(int id, const std::string& file);
+     void saveSheetToFile(const SpriteSheetPtr& sheet, const std::string& file);
+     SpriteSheetPtr getSheetBySpriteId(int id, bool load = true) {
+@@ -135,9 +150,34 @@ public:
+     void saveSpriteToFile(int id, const std::string& file);
+ 
+ private:
++    struct SyncState {
++        std::mutex stateMutex;
++        std::condition_variable stateCv;
++    };
++
++    static bool loadSpriteSheetInternal(
++        const std::shared_ptr<SyncState>& syncState,
++        const SpriteSheetPtr& sheet,
++        const std::string& basePath,
++        const std::string& diskBasePath,
++        bool waitIfLoading,
++        bool isBackground,
++        uint8_t* externalScratch);
++#ifdef __APPLE__
++    struct PreloadSession;
++    struct PreloadWorkerArg;
++    friend void ::otcMacPreloadWorkerTrampoline(void* rawCtx);
++    static void runPreloadWorker(void* rawCtx);
++#endif
++
+     uint32_t m_spritesCount{ 0 };
+     std::vector<SpriteSheetPtr> m_sheets;
+     std::string m_path;
++    std::shared_ptr<SyncState> m_syncState{ std::make_shared<SyncState>() };
++#ifdef __APPLE__
++    std::mutex m_preloadMutex;
++    std::shared_ptr<PreloadSession> m_preloadSession;
++#endif
+ };
+ 
+ extern SpriteAppearances g_spriteAppearances;
+diff --git a/src/client/thingtypemanager.cpp b/src/client/thingtypemanager.cpp
+index 0d4ec3d..873f862 100644
+--- a/src/client/thingtypemanager.cpp
++++ b/src/client/thingtypemanager.cpp
+@@ -233,6 +233,19 @@ bool ThingTypeManager::loadAppearances(const std::string& file)
+             }
+             m_datLoaded = true;
+             m_proficiencyThingsCacheDirty = true;
++#ifdef __APPLE__
++            {
++                std::vector<uint32_t> prioritySpriteIds;
++                for (const int cat : { ThingCategoryItem, ThingCategoryEffect, ThingCategoryMissile }) {
++                    for (const auto& type : m_thingTypes[cat]) {
++                        if (!type || type->isNull()) continue;
++                        const auto& sprites = type->getSprites();
++                        prioritySpriteIds.insert(prioritySpriteIds.end(), sprites.begin(), sprites.end());
++                    }
++                }
++                g_spriteAppearances.startBackgroundPreload(std::move(prioritySpriteIds));
++            }
++#endif
+         } else {
+             std::stringstream datFileStream;
+             auto appearancesLib = appearances::Appearances();

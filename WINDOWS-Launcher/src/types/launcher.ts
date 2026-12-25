@@ -69,6 +69,20 @@ export interface ServerRuntimeState {
 export const LAUNCHER_RELEASES_URL =
   'https://github.com/barbeldsgn/xxxOTS-Launcher-unofficial/releases/latest';
 
+export const LAUNCHER_CHANGELOG_RAW_URL =
+  'https://raw.githubusercontent.com/barbeldsgn/xxxOTS-Launcher-unofficial/main/CHANGELOG.md';
+
+export const LAUNCHER_CHANGELOG_WEB_URL =
+  'https://github.com/barbeldsgn/xxxOTS-Launcher-unofficial/blob/main/CHANGELOG.md';
+
+export const BARBEL_MODS_CHANGELOG_RAW_URL =
+  'https://raw.githubusercontent.com/barbeldsgn/xxxOTS-Client-unofficial/main/CHANGELOG.md';
+
+export const BARBEL_MODS_CHANGELOG_WEB_URL =
+  'https://github.com/barbeldsgn/xxxOTS-Client-unofficial/blob/main/CHANGELOG.md';
+
+export type ChangelogSource = 'launcher' | 'barbelMods';
+
 export type LayoutTransitionDirection =
   | 'toSingle'
   | 'toDual'

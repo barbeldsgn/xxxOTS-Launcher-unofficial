@@ -10,6 +10,7 @@ import {
   EyeOff,
   FileCode2,
   FilePlus2,
+  FileText,
   FolderOpen,
   Info,
   Monitor,
@@ -20,13 +21,17 @@ import {
   Shield,
   ShieldCheck,
   SlidersHorizontal,
+  Sparkles,
   Terminal,
   Trash2,
   Wrench,
   X,
 } from 'lucide-react';
 import {
+  BARBEL_MODS_CHANGELOG_WEB_URL,
+  ChangelogSource,
   DEFAULT_LAUNCHER_SETTINGS,
+  LAUNCHER_CHANGELOG_WEB_URL,
   LauncherSettings,
   LogLine,
   ProtectionRuleSet,
@@ -40,7 +45,6 @@ import {
   settingsEqual,
 } from '../types/launcher';
 import {
-  BARBEL_MODS_REPO_URL,
   CURRENT_PROTECTION_RULES_VERSION,
   formatBarbelModsServerList,
   getBarbelModsToggleChanges,
@@ -52,6 +56,7 @@ interface InlineSettingsViewProps {
   isOpen: boolean;
   isUltraTheme: boolean;
   launcherVersion: string;
+  availableLauncherVersion: string | null;
   draft: LauncherSettings;
   savedSettings: LauncherSettings;
   protectionDraft: ProtectionRuleSet;
@@ -73,6 +78,7 @@ interface InlineSettingsViewProps {
   onClearLogs: () => void;
   onOpenProtectionFile: () => void;
   onOpenExternalUrl: (url: string) => void;
+  onOpenChangelog: (source: ChangelogSource, targetVersion?: string | null) => void;
   onBrowseProtectionPath: (pickFolder: boolean) => Promise<string | null>;
   onRequestFullUninstall: () => void;
   onRequestRestoreProtectionDefaults: () => void;
@@ -363,6 +369,7 @@ export const InlineSettingsView: React.FC<InlineSettingsViewProps> = ({
   isOpen,
   isUltraTheme,
   launcherVersion,
+  availableLauncherVersion,
   draft,
   savedSettings,
   protectionDraft,
@@ -384,6 +391,7 @@ export const InlineSettingsView: React.FC<InlineSettingsViewProps> = ({
   onClearLogs,
   onOpenProtectionFile,
   onOpenExternalUrl,
+  onOpenChangelog,
   onBrowseProtectionPath,
   onRequestFullUninstall,
   onRequestRestoreProtectionDefaults,
@@ -1112,8 +1120,8 @@ export const InlineSettingsView: React.FC<InlineSettingsViewProps> = ({
               </span>
             </div>
 
-            <div className="flex flex-col justify-between gap-[8px] px-[12px] py-[10px] flex-1 min-h-0">
-              <div className="flex flex-col gap-[8px]">
+            <div className="flex flex-col justify-between gap-[6px] px-[11px] py-[7.5px] flex-1 min-h-0 overflow-y-auto custom-scrollbar">
+              <div className="flex flex-col gap-[6px]">
                 <SettingsOptionRow
                   isOn={draft.autoCheckLauncherUpdates}
                   title="Automatyczne aktualizacje launchera"
@@ -1128,19 +1136,70 @@ export const InlineSettingsView: React.FC<InlineSettingsViewProps> = ({
                   }
                 />
 
+                {/* Launcher Version + Zmiany / Pełny changelog Strip */}
+                <div className="flex items-center justify-between gap-[6px] px-[8px] py-[4px] rounded-[6px] bg-black/32 border border-white/[0.09]">
+                  <div className="flex items-center gap-[5px] min-w-0">
+                    <Sparkles
+                      className="w-[10px] h-[10px] shrink-0"
+                      style={{ color: accentColor }}
+                    />
+                    <span
+                      className="font-mono-tabular text-[9.2px] font-bold truncate"
+                      style={{
+                        color: availableLauncherVersion
+                          ? accentColor
+                          : 'rgba(255, 255, 255, 0.76)',
+                      }}
+                    >
+                      {availableLauncherVersion
+                        ? `Nowa: v${availableLauncherVersion}`
+                        : `Wersja: v${launcherVersion}`}
+                    </span>
+                  </div>
+                  <div className="flex items-center gap-[5px] shrink-0">
+                    <button
+                      type="button"
+                      onClick={() =>
+                        onOpenChangelog('launcher', availableLauncherVersion ?? launcherVersion)
+                      }
+                      title="Pokaż zmiany ostatniej wersji launchera"
+                      className="spring-btn flex items-center gap-[4px] h-[21px] px-[7.5px] rounded-[5px] text-[9.2px] font-bold text-white/94 cursor-pointer whitespace-nowrap"
+                      style={{
+                        backgroundColor: `${accentColor}24`,
+                        border: `1px solid ${accentColor}73`,
+                      }}
+                    >
+                      <FileText
+                        className="w-[9.5px] h-[9.5px] shrink-0"
+                        style={{ color: accentColor }}
+                      />
+                      <span>Zmiany</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => onOpenExternalUrl(LAUNCHER_CHANGELOG_WEB_URL)}
+                      title="Otwórz pełny CHANGELOG.md launchera na GitHubie"
+                      className="spring-btn flex items-center gap-[4px] h-[21px] px-[7.5px] rounded-[5px] bg-white/[0.08] hover:bg-white/[0.15] border border-white/16 text-[9.2px] font-bold text-white/88 cursor-pointer whitespace-nowrap"
+                    >
+                      <ExternalLink className="w-[9.5px] h-[9.5px] shrink-0" />
+                      <span>Pełny changelog</span>
+                    </button>
+                  </div>
+                </div>
+
                 <div className="w-full h-[1px] bg-white/[0.08]" />
 
-                <div className="flex flex-col gap-[6px] p-[9px] rounded-[8px] bg-white/[0.03] border border-white/[0.09]">
+                <div className="flex flex-col gap-[4.5px] p-[7.5px] rounded-[8px] bg-white/[0.03] border border-white/[0.09]">
                   <div className="flex items-center justify-between gap-[6px]">
-                    <span className="text-[10.4px] font-bold text-white/90">
+                    <span className="text-[10.2px] font-bold text-white/90">
                       Naprawa plików klienta ({repairServerTitle})
                     </span>
-                    <span className="font-mono-tabular text-[8.8px] text-cyan-200/80 px-[5px] py-[1px] rounded-[4px] bg-cyan-500/12 border border-cyan-400/30 truncate max-w-[140px]">
+                    <span className="font-mono-tabular text-[8.6px] text-cyan-200/80 px-[5px] py-[0.5px] rounded-[4px] bg-cyan-500/12 border border-cyan-400/30 truncate max-w-[140px]">
                       {repairExecutableName}
                     </span>
                   </div>
 
-                  <p className="text-[9.2px] text-white/58 leading-[1.34]">
+                  <p className="text-[9px] text-white/58 leading-[1.3]">
                     Weryfikuje sumy SHA-256 i pobiera uszkodzony plik{' '}
                     <span className="font-mono-tabular text-white/80">.exe</span> oraz brakujące
                     pliki gry bez kasowania Twoich ustawień ani nakładki BarbelMods.
@@ -1151,23 +1210,23 @@ export const InlineSettingsView: React.FC<InlineSettingsViewProps> = ({
                     disabled={!canRepairExe}
                     onClick={onRepairExe}
                     title={repairTooltip}
-                    className="spring-btn mt-[2px] flex items-center justify-center gap-[6px] h-[32px] px-[12px] rounded-[6px] bg-cyan-500/16 hover:bg-cyan-400/24 border border-cyan-400/45 text-[11px] font-bold text-cyan-100 disabled:opacity-40 disabled:pointer-events-none cursor-pointer whitespace-nowrap"
+                    className="spring-btn mt-[1px] flex items-center justify-center gap-[6px] h-[28px] px-[12px] rounded-[6px] bg-cyan-500/16 hover:bg-cyan-400/24 border border-cyan-400/45 text-[10.6px] font-bold text-cyan-100 disabled:opacity-40 disabled:pointer-events-none cursor-pointer whitespace-nowrap"
                   >
-                    <Wrench className="w-[12px] h-[12px] text-cyan-300 shrink-0" />
+                    <Wrench className="w-[11.5px] h-[11.5px] text-cyan-300 shrink-0" />
                     <span>{getRepairButtonLabel(repairServerId, 'windows')}</span>
                   </button>
 
                   {!canRepairExe && (
-                    <span className="text-[8.8px] text-amber-300/80 leading-snug">
+                    <span className="text-[8.6px] text-amber-300/80 leading-snug">
                       {repairTooltip}
                     </span>
                   )}
                 </div>
               </div>
 
-              <div className="flex items-center gap-[7px] px-[9px] py-[5.5px] rounded-[6px] bg-white/[0.025] border border-white/[0.07] shrink-0">
-                <Info className="w-[11px] h-[11px] text-white/46 shrink-0" />
-                <span className="text-[8.8px] text-white/54 leading-snug">
+              <div className="flex items-center gap-[6px] px-[8px] py-[4px] rounded-[6px] bg-white/[0.025] border border-white/[0.07] shrink-0">
+                <Info className="w-[10.5px] h-[10.5px] text-white/46 shrink-0" />
+                <span className="text-[8.6px] text-white/54 leading-snug">
                   Zmień serwer w górnym selektorze „Domyślny serwer”, aby naprawić Long lub ULTRA.
                 </span>
               </div>
@@ -1218,7 +1277,7 @@ export const InlineSettingsView: React.FC<InlineSettingsViewProps> = ({
                   </span>
                 </div>
 
-                <div className="flex flex-col justify-between gap-[6px] px-[12px] py-[8.5px] flex-1 min-h-0">
+                <div className="flex flex-col justify-between gap-[6px] px-[12px] py-[8.5px] flex-1 min-h-0 overflow-y-auto custom-scrollbar">
                   <div className="flex flex-col gap-[6.5px]">
                     {/* Per-Server Toggle 1: XXXOTS Long (default ON) */}
                     <div className="flex flex-col gap-[6px] p-[8px] rounded-[8px] bg-white/[0.028] border border-white/[0.08]">
@@ -1324,14 +1383,14 @@ export const InlineSettingsView: React.FC<InlineSettingsViewProps> = ({
                     )}
                   </div>
 
-                  {/* Compact Remote Version + GitHub Footer Strip */}
-                  <div className="flex items-center justify-between gap-[8px] pt-[5px] border-t border-white/[0.08] shrink-0">
-                    <div className="flex items-center gap-[5px] min-w-0">
-                      <span className="text-[8.8px] text-white/48 whitespace-nowrap">
-                        GitHub:
+                  {/* Compact Remote Version + Zmiany / Pełny changelog Footer Strip */}
+                  <div className="flex items-center justify-between gap-[6px] px-[8px] py-[5px] rounded-[6px] bg-black/32 border border-white/[0.09] shrink-0">
+                    <div className="flex items-center gap-[4.5px] min-w-0">
+                      <span className="text-[8.8px] text-white/50 whitespace-nowrap">
+                        Dostępna:
                       </span>
                       <span
-                        className="font-mono-tabular text-[9.6px] font-bold truncate"
+                        className="font-mono-tabular text-[9.4px] font-bold truncate"
                         style={{ color: barbelModsError ? '#FCA5A5' : accentColor }}
                       >
                         {barbelModsRemoteVersion
@@ -1341,19 +1400,45 @@ export const InlineSettingsView: React.FC<InlineSettingsViewProps> = ({
                             : '—'}
                       </span>
                       {barbelModsWikiDate && (
-                        <span className="font-mono-tabular text-[8.4px] text-white/42 truncate">
+                        <span className="font-mono-tabular text-[8.2px] text-white/44 truncate">
                           · {barbelModsWikiDate}
                         </span>
                       )}
                     </div>
-                    <button
-                      type="button"
-                      onClick={() => onOpenExternalUrl(BARBEL_MODS_REPO_URL)}
-                      className="spring-btn flex items-center gap-[4px] h-[22px] px-[8px] rounded-[5px] bg-white/[0.08] hover:bg-white/[0.15] border border-white/14 text-[9.2px] font-semibold text-white/88 cursor-pointer whitespace-nowrap shrink-0"
-                    >
-                      <ExternalLink className="w-[10px] h-[10px]" />
-                      <span>Otwórz GitHub</span>
-                    </button>
+                    <div className="flex items-center gap-[5px] shrink-0">
+                      <button
+                        type="button"
+                        onClick={() =>
+                          onOpenChangelog(
+                            'barbelMods',
+                            barbelModsRemoteVersion ??
+                              barbelModsLongInstalledVersion ??
+                              barbelModsUltraInstalledVersion
+                          )
+                        }
+                        title="Pokaż zmiany ostatniej wersji BarbelMods"
+                        className="spring-btn flex items-center gap-[4px] h-[22px] px-[7.5px] rounded-[5px] text-[9.2px] font-bold text-white/94 cursor-pointer whitespace-nowrap"
+                        style={{
+                          backgroundColor: `${accentColor}24`,
+                          border: `1px solid ${accentColor}73`,
+                        }}
+                      >
+                        <FileText
+                          className="w-[9.5px] h-[9.5px] shrink-0"
+                          style={{ color: accentColor }}
+                        />
+                        <span>Zmiany</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => onOpenExternalUrl(BARBEL_MODS_CHANGELOG_WEB_URL)}
+                        title="Otwórz pełny CHANGELOG.md BarbelMods na GitHubie"
+                        className="spring-btn flex items-center gap-[4px] h-[22px] px-[7.5px] rounded-[5px] bg-white/[0.08] hover:bg-white/[0.15] border border-white/16 text-[9.2px] font-bold text-white/88 cursor-pointer whitespace-nowrap"
+                      >
+                        <ExternalLink className="w-[9.5px] h-[9.5px] shrink-0" />
+                        <span>Pełny changelog</span>
+                      </button>
+                    </div>
                   </div>
                 </div>
               </div>

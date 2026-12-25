@@ -1,14 +1,13 @@
 diff --git a/src/client/game.cpp b/src/client/game.cpp
-index 87fedd3..ab78b70 100644
+index 87fedd3..506fd70 100644
 --- a/src/client/game.cpp
 +++ b/src/client/game.cpp
-@@ -168,9 +168,23 @@ void Game::processEnterGame()
+@@ -168,9 +168,16 @@ void Game::processEnterGame()
      g_lua.callGlobalField("g_game", "onEnterGame");
  }
  
 +#ifdef __APPLE__
 +extern "C" void otclientSetGameOnline(bool online);
-+extern "C" void otclientSetCharacterInfo(const char* name, uint16_t level, int vocation);
 +#endif
 +
  void Game::processGameStart()
@@ -16,17 +15,11 @@ index 87fedd3..ab78b70 100644
      m_online = true;
 +#ifdef __APPLE__
 +    otclientSetGameOnline(true);
-+    {
-+        const std::string hudName = !m_characterName.empty() ? m_characterName : (m_localPlayer ? m_localPlayer->getName() : "");
-+        const uint16_t hudLvl = m_localPlayer ? m_localPlayer->getLevel() : 0;
-+        const int hudVoc = m_localPlayer ? static_cast<int>(m_localPlayer->getVocation()) : -1;
-+        otclientSetCharacterInfo(hudName.c_str(), hudLvl, hudVoc);
-+    }
 +#endif
      g_app.resetTargetFps();
  
      // synchronize fight modes with the server
-@@ -195,6 +209,9 @@ void Game::processGameStart()
+@@ -195,6 +202,9 @@ void Game::processGameStart()
  
  void Game::processGameEnd()
  {
@@ -35,55 +28,4 @@ index 87fedd3..ab78b70 100644
 +#endif
      // FPS fixed at 60 for when UI is rendering alone.
      g_app.setTargetFps(60u);
- 
-diff --git a/src/client/localplayer.cpp b/src/client/localplayer.cpp
-index 77c75e7..9d54fe7 100644
---- a/src/client/localplayer.cpp
-+++ b/src/client/localplayer.cpp
-@@ -22,6 +22,10 @@
- 
- #include "localplayer.h"
- 
-+#ifdef __APPLE__
-+extern "C" void otclientSetCharacterInfo(const char* name, uint16_t level, int vocation);
-+#endif
-+
- #include "container.h"
- #include "game.h"
- #include "item.h"
-@@ -374,6 +378,11 @@ void LocalPlayer::setLevel(const uint16_t level, const uint16_t levelPercent)
-     m_level = level;
-     m_levelPercent = levelPercent;
- 
-+#ifdef __APPLE__
-+    if (level != oldLevel)
-+        otclientSetCharacterInfo(getName().c_str(), level, static_cast<int>(getVocation()));
-+#endif
-+
-     callLuaField("onLevelChange", level, levelPercent, oldLevel, oldLevelPercent);
- }
- 
-diff --git a/src/client/protocolgameparse.cpp b/src/client/protocolgameparse.cpp
-index 307de60..422b4a1 100644
---- a/src/client/protocolgameparse.cpp
-+++ b/src/client/protocolgameparse.cpp
-@@ -29,6 +29,9 @@
- #include "item.h"
- #include "localplayer.h"
- #include "protocolgame.h"
-+#ifdef __APPLE__
-+extern "C" void otclientSetCharacterVocation(int vocation);
-+#endif
- #include "protocolcodes.h"
- #include "luavaluecasts_client.h"
- #include "map.h"
-@@ -2579,6 +2582,9 @@ void ProtocolGame::parsePlayerInfo(const InputMessagePtr& msg) const
- 
-     m_localPlayer->setPremium(premium);
-     m_localPlayer->setVocation(vocation);
-+#ifdef __APPLE__
-+    otclientSetCharacterVocation(static_cast<int>(m_localPlayer->getVocation()));
-+#endif
-     m_localPlayer->setSpells(spells);
- }
  

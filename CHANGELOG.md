@@ -2,8 +2,61 @@
 
 | System | Najnowsza wersja | Data | Link |
 | :--- | :---: | :---: | :--- |
-| 🍎 **macOS** | `v1.2.1` | 2026-12-25 | [Przejdź do zmian](#v1-2-1) |
-| 🪟 **Windows** | `v1.2.1` | 2026-12-25 | [Przejdź do zmian](#v1-2-1) |
+| 🍎 **macOS** | `v1.2.2` | 2026-12-26 | [Przejdź do zmian](#v1-2-2) |
+| 🪟 **Windows** | `v1.2.2` | 2026-12-26 | [Przejdź do zmian](#v1-2-2) |
+| 🧩 **macOS `game.app`** *(custom OTClient)* | `v1.2.1` *(kanał `game-release`, dynamicznie z `CHANGELOG.md`)* | 2026-12-25 | [Ostatnie zmiany silnika](#v1-2-1-game-app) |
+
+---
+
+<a id="v1-2-2"></a>
+## 🌐 macOS & Windows — `v1.2.2` [2026-12-26]
+
+**Wbudowany podgląd zmian (Changelog Modal), kierunkowa animacja przełączania serwerów `Long ↔ ULTRA`, Admin EXE Radar (CI), nowe ustawienia okna i preloadu mapy na macOS oraz scalenie historii `game.app` do głównego `CHANGELOG.md`**
+
+### 🌐 Wspólne zmiany (macOS & Windows)
+
+#### ✨ Dodano
+
+* **Wbudowany podgląd zmian (Changelog Modal) w `Ustawienia → Aktualizacje`:**
+  * Przy kartach launchera i nakładki **BarbelMods** pojawiły się przyciski **`Zmiany`** (otwiera czytelny modal z najnowszymi zmianami bez opuszczania launchera) oraz **`Pełny changelog`** (otwiera `CHANGELOG.md` na GitHubie).
+  * Bezpieczne pobieranie z GitHuba ze ścisłą białą listą adresów URL, limitem rozmiaru **512 KB**, timeoutem **8 s**, sesyjnym cache (odświeżanym po kliknięciu **`Odśwież`**) oraz zamykaniem przez `ESC` lub kliknięcie tła.
+  * Własny parser Markdown poprawnie renderuje pogrubienia, kod inline (w tym wzorce glob typu `mods/barbel_mods/**` i `*.exe`), listy zagnieżdżone, usuwa kotwice HTML/linki oraz automatycznie ukrywa sekcje przeznaczone wyłącznie dla drugiej platformy.
+* **Kierunkowa animacja przełączania serwerów (`Long ↔ ULTRA`) w trybie jednego serwera:**
+  * Zmiana domyślnego serwera przy włączonym trybie **`Ukryj drugi serwer`** (`singleServerMode`) zapisuje jednorazową flagę `pendingLayoutTransition` (`"switchToUltra"` / `"switchToLong"`) i odtwarza płynne kierunkowe przejście z iskrami po zamknięciu Ustawień lub jednorazowo po restarcie launchera (z pełnym poszanowaniem ustawienia `enableAnimations`).
+* **Automatyczny Admin EXE Radar (`.github/workflows/watch-admin-exe.yml`):**
+  * Nowy workflow GitHub Actions co 12 godzin (lub ręcznie przez `workflow_dispatch` z opcjami `force_report` i `reset_baseline`) monitoruje binarki `.exe` oficjalnych serwerów **Naroxx Long** i **Naroxx ULTRA**.
+  * Skrypt `.github/scripts/exe_radar.py` (z 10 testami jednostkowymi w `test_exe_radar.py`) pobiera sam plik `.exe` przez HTTP Range wyłącznie po zmianie SHA-256, wydobywa identyfikatory C++/Lua/protokołu (z filtrem szumu bibliotek zewnętrznych), kategoryzuje je pod analizę w Ghidra, tworzy lub aktualizuje alerty w GitHub Issues (`exe-radar`, `game-app`, bez obniżania priorytetu `🔴 → 🟡`), przechowuje stan w zamkniętym Issue `exe-radar-state` i GHA Cache oraz zapisuje artefakty (`report.md`, `report.json`, `ghidra_targets.txt` — bez przechowywania samego pliku `.exe`).
+
+#### 🔧 Zmieniono i uporządkowano
+
+* **Scalenie changeloga `game.app` do głównego `CHANGELOG.md`:**
+  * Całą historię natywnego silnika klienta macOS `game.app` przeniesiono z `MACOS-Launcher/xxxots-app/CHANGELOG.md` (zarchiwizowanego poza GitHubem jako `changelog-app.md`) do głównego `CHANGELOG.md` jako oddzielną sekcję **`🧩 Tylko macOS — game.app (custom OTClient)`** — zmiany `game.app v1.0.0` trafiły do **`v1.2.0`**, a `game.app v1.1.0` do **`v1.2.1`**.
+* **Dokumentacja architektury i struktury projektu:**
+  * Dodano dedykowaną dokumentację silnika [`MACOS-Launcher/xxxots-app/ARCHITEKTURA_game_app.md`](MACOS-Launcher/xxxots-app/ARCHITEKTURA_game_app.md) oraz zaktualizowano `README.md`, `ARCHITEKTURA_macos.md`, `ARCHITEKTURA_windows.md` i `STRUKTURA_PROJEKTU.md`.
+
+### 🍎 Tylko macOS
+
+* **Nowa sekcja `OKNO GRY` w `Ustawienia → Ogólne` (rozdzielczość, monitor, pozycja):**
+  * Dodano wybór presetu rozdzielczości (`Auto`, `1280×720`, `1600×900`, `1920×1080`, `2560×1440`, `3840×2160`), wybór monitora przy 2+ ekranach (`Główny monitor`, `Monitor z kursorem myszy` lub konkretny ekran po ID/nazwie), tryb położenia (`Auto`, `Lewa`, `Środek`, `Prawa`) oraz opcję **`Kontroluj pozycję okna na wybranym monitorze`** (`window_position_multi_monitor`).
+  * Dodano pasek **`Wymuś na otwartych oknach`** wysyłający natywną notyfikację Darwin **`com.xxxots.launcher.macWindowGeometryApply`** do otwartych instancji `game.app`.
+* **Nowa sekcja `PRELOAD MAPY (APPLE SILICON)` w `Ustawienia → Ogólne`:**
+  * Dodano sterowanie trybem preloadu (`Auto` / `Włączony` / `Wyłączony`), limitem RAM głównego okna (`2..12 GB`, domyślnie `6 GB`), redukcją RAM dla 2.+ okien MC (`preload_mc_reduce_ram`, `0..6 GB`, domyślnie `3 GB`) oraz ostrzeżeniami przy `< 16 GB RAM` lub limicie przekraczającym 75% pamięci Mac.
+  * Łączna liczba kluczy zapisywanych do `mac_options.cfg` wzrosła z 8 do **18** (`WindowGeometryPresets`, `MapPreloadPresets`, `ConnectedDisplayInfo` w `Core/Models.swift`).
+* **3-zakładkowy modal changeloga i modularna rozbudowa do 30 plików `.swift`:**
+  * Dodano `Core/ChangelogParser.swift`, `Model/LauncherModel+Changelog.swift` i `UI/ChangelogModalView.swift` z trzema zakładkami (**`Launcher`**, **`BarbelMods`**, **`Silnik game.app`**) oraz fallbackiem metadanych (`fallbackGameEngineSection`) z manifestu `mac_client.json`.
+  * Dodano `SingleSwitchParticlesView` w `UI/ParticlesFX.swift` oraz obsługę `invalidateRefreshGeneration(for:)` w `Model/LauncherModel+Networking.swift` i kartę statusu silnika (`gameAppEngineStatusCard`) oraz przypomnienie o *Dostępności* (`accessibilityReminderCard`) w `UI/Settings/SettingsUpdatesTab.swift`.
+* **Dynamiczne wersjonowanie `game.app` i przepięcie pod główny `CHANGELOG.md`:**
+  * Usunięto wpisaną na sztywno zmienną `MAC_CLIENT_VERSION="1.1.0"` z `MACOS-Launcher/xxxots-app/upstream.conf` — wersja silnika jest teraz wyznaczana dynamicznie z głównego `CHANGELOG.md` (najnowsza sekcja zawierająca podsekcję **`game.app`**, obecnie **`v1.2.1`**) przez nowe komendy `resolve-game-app` i `extract-game-app` w `.github/scripts/changelog_tool.py` (używane przez `build_macos_template.sh` i `.github/workflows/build-macos-game-engine.yml`, w tym wykluczenie `!MACOS-Launcher/xxxots-app/*.md` w triggerze CI).
+  * Przepięto `Tuning.swift`, `ChangelogParser.swift` i `LauncherModel+Changelog.swift` na główny `CHANGELOG.md` (ze współdzieleniem cache między zakładkami **`Launcher`** i **`Silnik game.app`**), dzięki czemu modal odczytuje bezpośrednio podsekcję `game.app`.
+  * Utworzono kompletną dokumentację techniczną silnika `MACOS-Launcher/xxxots-app/ARCHITEKTURA_game_app.md` (szczegółowy opis `upstream.conf`, `build_macos_template.sh`, 5 łatek `01..05`, 18 kluczy `mac_options.cfg`, Darwin Notifications i CI `game-release`). Brak nowych zmian w kodzie silnika względem wydania [`v1.2.1`](#v1-2-1-game-app).
+
+### 🪟 Tylko Windows
+
+* **Wbudowany podgląd changeloga (1:1 z macOS):**
+  * Dodano moduł `src/utils/changelogParser.ts` wraz z 9 testami jednostkowymi w `src/utils/changelogParser.test.ts` (uruchamianymi w `npm test` oraz w CI), komponent `src/components/ChangelogModal.tsx` oraz przyciski **`Zmiany`** / **`Pełny changelog`** w `InlineSettingsView.tsx`.
+  * Dodano komendę Tauri `fetch_changelog` z białą listą źródeł `resolve_changelog_url` (limit 512 KB + 2 testy jednostkowe w `src-tauri/src/lib.rs`) oraz lokalne dev-proxy `/api/changelog` w `vite.config.ts` (z fallbackiem do lokalnego `CHANGELOG.md`).
+* **Animacja `SingleSwitchFX` w trybie jednego serwera:**
+  * Dodano komponent `SingleSwitchFX` w `src/components/LayoutTransitionFX.tsx` oraz obsługę `switchToUltra` / `switchToLong` w `App.tsx`, `types/launcher.ts` i `services/bridge.ts` (w tym parametr podglądu `?previewTransition=switchToUltra|switchToLong`).
 
 ---
 
@@ -28,6 +81,24 @@
   * Zablokowano na sztywno wysokość sekcji głównej oraz dolnego paska stopki, skompaktowano odstępy i wysokości kontrolek w lewej kolumnie **`DODAJ REGUŁĘ I NARZĘDZIA`** oraz dodano bezpieczne przewijanie (`ScrollView`) w kartach **`Zaawansowane`** i **`Aktualizacje`**, całkowicie eliminując wystawanie zawartości poza górną i dolną krawędź okna.
 * **Naprawiony pipeline silnika gry `game.app`:**
   * Przeniesiono konfigurację źródeł silnika do `MACOS-Launcher/xxxots-app/upstream.conf`, naprawiono obsługę ścieżek roboczych w `.github/workflows/build-macos-game-engine.yml` oraz zaktualizowano akcje CI do Node.js 24.
+
+### 🧩 Tylko macOS — `game.app` (custom OTClient) <a id="v1-2-1-game-app"></a>
+
+*(Przeniesione z wcześniejszego wydania silnika **`game.app v1.1.0`** [2026-12-25])*
+
+#### ✨ Dodano
+
+* **Geometria okna i obsługa wielu monitorów (`01-cocoa-window-and-options.patch`):**
+  * Konfigurowalne presety rozdzielczości (`Auto`, `1280x720`, `1600x900`, `1920x1080`, `2560x1440`, `3840x2160`), wybór monitora (`Główny`, `Z kursorem myszy` lub konkretny ekran po ID/nazwie) oraz tryby położenia (`Auto`, `Lewa`, `Środek`, `Prawa`).
+  * Natychmiastowe wymuszenie geometrii na otwartych oknach przez Darwin Notification (`com.xxxots.launcher.macWindowGeometryApply`) z odświeżeniem kontekstu OpenGL przy przejściu między ekranami Retina/non-Retina.
+  * Zapamiętywanie ostatniej pozycji i rozmiaru okna także na 2+ monitorach przy wyłączonym sztywnym wyrównaniu (`window_position_multi_monitor=0`) bez nadpisywania zapisanej ramki przez presety lub przycisk „Wymuś”.
+* **Natywny preload arkuszy mapy na Apple Silicon (`05-macos-native-perf.patch`):**
+  * Równoległe rozpakowywanie arkuszy `.bmp.lzma` na rdzeniach P-cores (priorytetowo przedmioty, efekty i pociski) w trybach `auto` / `on` / `off` z kontrolą limitu pamięci (`phys_footprint` i `peak_footprint`) oraz opcjonalną redukcją RAM dla 2.+ okien MC.
+
+#### 🔧 Naprawiono
+
+* **Brak mignięcia okna przy starcie:** ustawianie skonfigurowanej geometrii okna odbywa się przed jego pokazaniem (`setIsVisible:YES`).
+* **Bezpieczeństwo wątkowe preloadu:** pełne zatrzymanie wątków roboczych przy `unload()` i zamykaniu aplikacji (`~SpriteAppearances()`, `DISPATCH_TIME_FOREVER`, współdzielony stan synchronizacji przez `std::shared_ptr`), bezpośredni odczyt plików z dysku w wątkach tła (`std::ifstream`), bezpieczne logowanie błędów przez `g_dispatcher`, `thread_local` bufor dekompresji, **2000 ms** limit oczekiwania `waitForInFlight`, deterministyczna kolejność instancji MC oraz bezpieczne pominięcie preloadu w trybie `auto` przy nieznanym rozmiarze RAM.
 
 ### 🪟 Tylko Windows
 
@@ -105,6 +176,21 @@
   * Dodano w **`Ustawienia → Aktualizacje`** przełącznik **`Automatyczne aktualizacje klienta (.app)`** (`autoUpdateGameApp`, domyślnie `true`, zapis w `launcher_mac_options.json` z pełną kompatybilnością wsteczną), status zainstalowanej i dostępnej wersji/daty `game.app` oraz ręczne wywołanie aktualizacji/naprawy.
   * Dodano 4-etapową, animowaną aktualizację `.app` (`downloading` → `verifying` → `replacing` → `done`) z weryfikacją SHA-256 i automatycznym odroczeniem (`.deferredRunning`), gdy działa okno klienta gry.
   * Po każdej podmianie lub naprawie binarki `.app` (zmiana podpisu ad-hoc / `CDHash` dla `CGEventTap`) launcher wyświetla dyskretny baner z przyciskiem szybkiego otwarcia **Ustawienia systemowe → Prywatność i ochrona → Dostępność** (`Privacy_Accessibility`) oraz zapisuje przypomnienie w logu.
+
+### 🧩 Tylko macOS — `game.app` (custom OTClient) <a id="v1-2-0-game-app"></a>
+
+*(Przeniesione z wcześniejszego wydania silnika **`game.app v1.0.0`** [2026-12-25])*
+
+#### ✨ Dodano
+
+* **Silnik OTClient 4.2 (C++23 / protokół 15.23):** pierwsze wydanie natywnego szablonu `OTClientTemplate.app` budowanego pod Apple Silicon (`arm64`, macOS 14.0+) bezpośrednio z przypiętego commita `opentibiabr/otclient`.
+* **Event-driven Live-Reload opcji macOS:** otwarte okna gry (w tym MC) odbierają natywne powiadomienia systemowe **Darwin Notification** (`com.xxxots.launcher.macOptionsChanged`) i przeładowują `mac_options.cfg`, mapę klawiszy (`internalInitKeyMap`) oraz strażnika `Control + Strzałki` na żywo — bez restartu i z 0% narzutu CPU/GPU.
+* **Poprawki okna Cocoa i wejścia macOS (`01..03`):**
+  * Prawidłowe skalowanie kursora myszki na ekranach Retina/HiDPI oraz obsługa geometrii okien 4K.
+  * Poprawka fokusu i skrótów tekstowych (`⌘`/`⌃`) w polach `UITextEdit` (także na ekranie logowania).
+  * Bezpieczna blokada skrótów systemowych `Control + Strzałki` (tryb SkyLight oraz opcjonalny tryb PRO `CGEventTap`).
+  * Hooki stanu online (`Game::processGameStart` / `Game::processGameEnd`) dla blokady `⌘Q` po zalogowaniu oraz skrótów tekstowych na ekranie logowania.
+* **Kompatybilność protokołu XXXOTS i weryfikacja SHA-256 (`04-xxxots-server-compat.patch`, kanał `game-release`):** obsługa `rewardChestCollect`, `taskHuntingAction`, `httplogin` (`statusRequest`), konwersji `cp1250ToUnicode` w fontach TTF, `g_window.setGeometry` / `setRect` oraz automatyczna publikacja `OTClientTemplate.app.zip` i manifestu `mac_client.json` całkowicie niezależna od wydań launchera.
 
 ### 🪟 Tylko Windows
 

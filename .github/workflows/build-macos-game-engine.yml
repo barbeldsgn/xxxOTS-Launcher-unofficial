@@ -6,6 +6,7 @@ on:
       - main
     paths:
       - 'MACOS-Launcher/xxxots-app/**'
+      - '!MACOS-Launcher/xxxots-app/*.md'
       - '.github/workflows/build-macos-game-engine.yml'
   workflow_dispatch:
     inputs:
@@ -111,11 +112,21 @@ jobs:
             exit 1
           fi
 
+          # Wersja game.app jest wyznaczana dynamicznie z głównego CHANGELOG.md (jak launcher macOS/Windows)
+          RESOLVED_GAME_APP="$(GITHUB_OUTPUT="" python3 .github/scripts/changelog_tool.py resolve-game-app --changelog CHANGELOG.md)"
+          MAC_CLIENT_VERSION="$(echo "$RESOLVED_GAME_APP" | awk -F= '/^game_app_version=/{print $2; exit}')"
+          GAME_APP_ANCHOR="$(echo "$RESOLVED_GAME_APP" | awk -F= '/^game_app_anchor=/{print $2; exit}')"
+          if [ -z "$MAC_CLIENT_VERSION" ]; then
+            echo "ERROR: Nie udało się wyznaczyć wersji game.app z głównego CHANGELOG.md" >&2
+            exit 1
+          fi
+
           {
             echo "otclient_repo=${OTCLIENT_REPO}"
             echo "otclient_commit=${OTCLIENT_COMMIT}"
             echo "vcpkg_baseline=${VCPKG_BASELINE}"
             echo "mac_client_version=${MAC_CLIENT_VERSION}"
+            echo "game_app_anchor=${GAME_APP_ANCHOR}"
             echo "macos_arch=${MACOS_ARCH}"
             echo "macos_deployment_target=${MACOS_DEPLOYMENT_TARGET}"
             echo "vcpkg_triplet=${VCPKG_TRIPLET}"
@@ -129,6 +140,7 @@ jobs:
             echo "OTCLIENT_COMMIT=${OTCLIENT_COMMIT}"
             echo "VCPKG_BASELINE=${VCPKG_BASELINE}"
             echo "MAC_CLIENT_VERSION=${MAC_CLIENT_VERSION}"
+            echo "GAME_APP_ANCHOR=${GAME_APP_ANCHOR}"
             echo "MACOS_ARCH=${MACOS_ARCH}"
             echo "MACOS_DEPLOYMENT_TARGET=${MACOS_DEPLOYMENT_TARGET}"
             echo "VCPKG_TRIPLET=${VCPKG_TRIPLET}"
@@ -137,7 +149,7 @@ jobs:
             echo "MANIFEST_FILE_NAME=${MANIFEST_FILE_NAME}"
           } >> "$GITHUB_ENV"
 
-          echo "Załadowano upstream.conf: OTC=${OTCLIENT_COMMIT:0:12}, vcpkg=${VCPKG_BASELINE:0:12}, triplet=${VCPKG_TRIPLET}, macOS=${MACOS_DEPLOYMENT_TARGET}+, tag=${GAME_RELEASE_TAG}"
+          echo "Załadowano upstream.conf + CHANGELOG.md: v=${MAC_CLIENT_VERSION}, anchor=${GAME_APP_ANCHOR}, OTC=${OTCLIENT_COMMIT:0:12}, vcpkg=${VCPKG_BASELINE:0:12}, triplet=${VCPKG_TRIPLET}, macOS=${MACOS_DEPLOYMENT_TARGET}+, tag=${GAME_RELEASE_TAG}"
 
       - name: Ensure build tools (cmake, ninja, ccache, pkg-config)
         shell: bash
@@ -238,6 +250,7 @@ jobs:
           bash MACOS-Launcher/xxxots-app/build_macos_template.sh \
             --work-dir "$WORK_DIR" \
             --out-dir "$OUT_DIR" \
+            --version "$MAC_CLIENT_VERSION" \
             --vcpkg-root "${WORK_DIR}/vcpkg" \
             --template-url "$TEMPLATE_URL" \
             "${EXTRA_ARGS[@]}"
@@ -367,6 +380,27 @@ jobs:
           | **Rozmiar \`${TEMPLATE_ARCHIVE_NAME}\`** | \`${TEMPLATE_SIZE_MB}\` (\`${TEMPLATE_SIZE}\` B) |
           | **Workflow Run** | [#${GITHUB_RUN_NUMBER}](https://github.com/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}) |
           EOF
+
+          GAME_NOTES_TMP="${RUNNER_TEMP}/game_app_section.md"
+          rm -f "$GAME_NOTES_TMP"
+          if [ -f "CHANGELOG.md" ] && python3 .github/scripts/changelog_tool.py extract-game-app \
+            --changelog CHANGELOG.md \
+            --version "$BUILD_VERSION" \
+            --out "$GAME_NOTES_TMP" && [ -s "$GAME_NOTES_TMP" ]; then
+            {
+              echo ""
+              echo "### Zmiany w tej wersji"
+              echo ""
+              cat "$GAME_NOTES_TMP"
+              echo ""
+              if [ -n "${GAME_APP_ANCHOR:-}" ]; then
+                echo "📋 [Pełny changelog (sekcja game.app)](https://github.com/${GITHUB_REPOSITORY}/blob/main/CHANGELOG.md#${GAME_APP_ANCHOR})"
+              else
+                echo "📋 [Pełny changelog projektu](https://github.com/${GITHUB_REPOSITORY}/blob/main/CHANGELOG.md)"
+              fi
+            } >> "$NOTES_FILE"
+          fi
+          rm -f "$GAME_NOTES_TMP"
 
           if ! gh release view "$GAME_RELEASE_TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
             echo "Tworzenie nowego płaskiego Pre-release '${GAME_RELEASE_TAG}' (bez --latest)..."

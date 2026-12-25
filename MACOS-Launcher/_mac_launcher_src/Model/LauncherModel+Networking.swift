@@ -302,10 +302,9 @@ extension LauncherModel {
     func refreshAll(includeLauncherUpdate: Bool = true) {
         refreshOnlinePlayers()
         invalidateBarbelModsManifestCache()
+        invalidateChangelogCache()
+        invalidateRemoteGameAppManifestCache()
         refreshLocalGameAppVersionDisplay()
-        if currentOptions().autoUpdateGameApp {
-            checkAndApplyGameAppUpdateIfNeeded(forceRefresh: true, isManual: false)
-        }
         if includeLauncherUpdate {
             checkForLauncherUpdate(showOverlayIfAvailable: true)
         }
@@ -438,8 +437,33 @@ extension LauncherModel {
                     }
                 }
 
-                let totalDeltaCount = officialDeltaCount + barbelDeltaCount
-                let totalDeltaBytes = officialDeltaBytes + barbelDeltaBytes
+                var gameAppNeedsUpdate = false
+                var gameAppDeltaBytes: Int64 = 0
+                var gameAppRemoteVer: String? = nil
+
+                if self.currentOptions().autoUpdateGameApp, (hasFiles || hasBundle) {
+                    if let gm = self.fetchRemoteClientManifest(forceRefresh: false, allowWhenCancelled: true) {
+                        gameAppRemoteVer = gm.version
+                        let expectedSha = gm.templateSha256.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+                        let meta = self.readMacMeta()
+                        let installedSha = meta.installedTemplateSha256[p.id]?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() ?? ""
+                        if !expectedSha.isEmpty && (installedSha != expectedSha || !hasBundle) {
+                            gameAppNeedsUpdate = true
+                            let fmCheck = FileManager.default
+                            let alreadyCachedZip: Bool = {
+                                guard fmCheck.fileExists(atPath: self.cachedTemplateZipURL.path),
+                                      let localZipSha = try? sha256File(at: self.cachedTemplateZipURL) else {
+                                    return false
+                                }
+                                return localZipSha.lowercased() == expectedSha
+                            }()
+                            gameAppDeltaBytes = alreadyCachedZip ? 0 : max(0, gm.templateSize ?? 0)
+                        }
+                    }
+                }
+
+                let totalDeltaCount = officialDeltaCount + barbelDeltaCount + (gameAppNeedsUpdate ? 1 : 0)
+                let totalDeltaBytes = officialDeltaBytes + barbelDeltaBytes + gameAppDeltaBytes
 
                 finishWithMinDelay {
                     var st = self.states[p.id] ?? ServerRuntimeState()
@@ -458,6 +482,9 @@ extension LauncherModel {
                     st.barbelModsRemoteVersion = barbelRemoteVer
                     st.barbelModsWikiDate = barbelWikiDate
                     st.barbelModsError = barbelErr
+                    st.gameAppNeedsUpdate = gameAppNeedsUpdate
+                    st.gameAppDeltaDownloadBytes = gameAppDeltaBytes
+                    st.gameAppRemoteVersion = gameAppRemoteVer
                     st.deltaFilesCount = totalDeltaCount
                     st.deltaDownloadBytes = totalDeltaBytes
                     st.cppExeChangedWarning = exeChanged
@@ -466,12 +493,13 @@ extension LauncherModel {
                     self.states[p.id] = st
                 }
 
-                if officialDeltaCount > 0 && (barbelDeltaCount > 0 || barbelStaleCount > 0) {
-                    self.log("\(p.title): v\(otc.version) • do pobrania \(officialDeltaCount) plików klienta + \(barbelDeltaCount) BarbelMods (\(formatBytes(totalDeltaBytes)))")
-                } else if officialDeltaCount > 0 {
-                    self.log("\(p.title): v\(otc.version) • do pobrania \(officialDeltaCount) plików (\(formatBytes(officialDeltaBytes)))")
-                } else if barbelDeltaCount > 0 || barbelStaleCount > 0 {
-                    self.log("\(p.title): klient v\(otc.version) aktualny • BarbelMods v\(barbelRemoteVer ?? "?") do aktualizacji (\(barbelDeltaCount) plików, \(formatBytes(barbelDeltaBytes)))")
+                var summaryParts: [String] = []
+                if officialDeltaCount > 0 { summaryParts.append("\(officialDeltaCount) plików klienta") }
+                if gameAppNeedsUpdate { summaryParts.append("Silnik game.app v\(gameAppRemoteVer ?? "?")") }
+                if barbelDeltaCount > 0 || barbelStaleCount > 0 { summaryParts.append("BarbelMods v\(barbelRemoteVer ?? "?") (\(barbelDeltaCount) plików)") }
+
+                if !summaryParts.isEmpty {
+                    self.log("\(p.title): do aktualizacji \(summaryParts.joined(separator: " + ")) (\(formatBytes(totalDeltaBytes)))")
                 } else {
                     self.log("\(p.title): aktualny (v\(otc.version), całość ~\(otc.sizeMb ?? 0) MB)")
                 }

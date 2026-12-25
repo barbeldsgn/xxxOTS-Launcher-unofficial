@@ -13,8 +13,11 @@ import {
   X,
 } from 'lucide-react';
 import {
+  BARBEL_MODS_CHANGELOG_WEB_URL,
+  ChangelogSource,
   DEFAULT_LAUNCHER_SETTINGS,
   EMPTY_RUNNING_COUNTS,
+  LAUNCHER_CHANGELOG_WEB_URL,
   LAUNCHER_RELEASES_URL,
   LauncherSelfUpdateProgressPayload,
   LauncherSettings,
@@ -44,12 +47,20 @@ import {
   getBarbelModsToggleChanges,
   shouldRemoveSharedBarbelModsProtection,
 } from './utils/barbelMods';
+import {
+  ChangelogModalRequest,
+  getCachedChangelogRaw,
+  invalidateChangelogCache,
+  parseChangelogSection,
+  setCachedChangelogRaw,
+} from './utils/changelogParser';
 import { ServerTile } from './components/ServerTile';
 import { MainActionButton } from './components/MainActionButton';
 import { SingleServerView } from './components/SingleServerView';
 import { LayoutTransitionFX, SingleSwitchFX } from './components/LayoutTransitionFX';
 import { InlineSettingsView } from './components/InlineSettingsView';
 import { SelfUpdateOverlay } from './components/SelfUpdateOverlay';
+import { ChangelogLoadState, ChangelogModal } from './components/ChangelogModal';
 import { ConfirmModal } from './components/ConfirmModal';
 
 const EMPTY_SERVER_STATE = (id: ServerId): ServerRuntimeState => {
@@ -141,6 +152,10 @@ export default function App() {
   const [showFullUninstallModal, setShowFullUninstallModal] = useState(false);
   const [showDiscardModal, setShowDiscardModal] = useState(false);
   const [showRestoreProtectionModal, setShowRestoreProtectionModal] = useState(false);
+  const [changelogRequest, setChangelogRequest] = useState<ChangelogModalRequest | null>(null);
+  const [changelogLoadState, setChangelogLoadState] = useState<ChangelogLoadState>({
+    status: 'loading',
+  });
   const [pendingBarbelModsDisableServers, setPendingBarbelModsDisableServers] = useState<
     ServerId[]
   >([]);
@@ -163,6 +178,7 @@ export default function App() {
   const celebrationTimerRef = useRef<number | null>(null);
   const actionErrorTimerRef = useRef<number | null>(null);
   const startupCheckInFlightRef = useRef(false);
+  const changelogGenRef = useRef(0);
   const pendingInSessionTransitionRef = useRef<LayoutTransitionDirection | null>(null);
   const startupPendingTransitionRef = useRef<{
     direction: LayoutTransitionDirection;
@@ -381,20 +397,21 @@ export default function App() {
 
   useEffect(() => {
     mountedRef.current = true;
+    let cancelled = false;
     let unlisten: (() => void) | null = null;
 
     (async () => {
-      unlisten = await subscribeLauncherEvents({
+      const dispose = await subscribeLauncherEvents({
         onStateUpdate: (serverId, nextState) => {
-          if (!mountedRef.current) return;
+          if (cancelled || !mountedRef.current) return;
           setStates((prev) => ({ ...prev, [serverId]: nextState }));
         },
         onProgress: (payload) => {
-          if (!mountedRef.current) return;
+          if (cancelled || !mountedRef.current) return;
           setProgress(payload);
         },
         onSelfUpdateProgress: (payload) => {
-          if (!mountedRef.current) return;
+          if (cancelled || !mountedRef.current) return;
           setSelfUpdateProgress(payload);
           if (payload.stage === 'cancelled') {
             setStartupPhase('ready');
@@ -410,25 +427,30 @@ export default function App() {
           }
         },
         onRunningCounts: (counts) => {
-          if (!mountedRef.current) return;
+          if (cancelled || !mountedRef.current) return;
           setRunningCounts(counts);
         },
         onLog: (line) => {
-          if (!mountedRef.current) return;
+          if (cancelled || !mountedRef.current) return;
           setLogs((prev) => [...prev.slice(-249), line]);
         },
         onCompleted: (serverId) => {
-          if (!mountedRef.current) return;
+          if (cancelled || !mountedRef.current) return;
           setRecentlyCompletedId(serverId);
           window.setTimeout(() => {
-            if (!mountedRef.current) return;
+            if (cancelled || !mountedRef.current) return;
             setRecentlyCompletedId((cur) => (cur === serverId ? null : cur));
           }, 2150);
         },
       });
+      if (cancelled) {
+        dispose();
+        return;
+      }
+      unlisten = dispose;
 
       const initial = await launcherApi.getInitialState();
-      if (!mountedRef.current) return;
+      if (cancelled || !mountedRef.current) return;
       if (initial.launcherVersion) {
         setLauncherVersion(initial.launcherVersion);
       }
@@ -492,6 +514,7 @@ export default function App() {
     })();
 
     return () => {
+      cancelled = true;
       mountedRef.current = false;
       clearLayoutTimers();
       if (celebrationTimerRef.current !== null) {
@@ -586,9 +609,86 @@ export default function App() {
     }
   }, [hasUnsavedOptions, finishCloseSettings]);
 
+  const loadChangelog = useCallback(
+    async (source: ChangelogSource, targetVersion: string | null, forceRefresh = false) => {
+      const gen = ++changelogGenRef.current;
+
+      if (!forceRefresh) {
+        const cached = getCachedChangelogRaw(source);
+        if (cached) {
+          const parsed = parseChangelogSection(cached, source, targetVersion);
+          if (parsed) {
+            setChangelogLoadState({ status: 'loaded', section: parsed });
+            return;
+          }
+        }
+      }
+
+      setChangelogLoadState({ status: 'loading' });
+
+      try {
+        const raw = await launcherApi.fetchChangelog(source);
+        if (!mountedRef.current || changelogGenRef.current !== gen) return;
+        const parsed = parseChangelogSection(raw, source, targetVersion);
+        if (parsed) {
+          setCachedChangelogRaw(source, raw);
+          setChangelogLoadState({ status: 'loaded', section: parsed });
+        } else {
+          setChangelogLoadState({
+            status: 'error',
+            message:
+              'Nie udało się odczytać sekcji wersji z pliku CHANGELOG.md — otwórz pełną historię na GitHubie.',
+          });
+        }
+      } catch (err) {
+        if (!mountedRef.current || changelogGenRef.current !== gen) return;
+        const msg =
+          typeof err === 'string'
+            ? err
+            : err instanceof Error
+              ? err.message
+              : 'Nie udało się pobrać listy zmian z GitHuba.';
+        setChangelogLoadState({
+          status: 'error',
+          message: `${msg} Możesz otworzyć pełny changelog w przeglądarce.`,
+        });
+      }
+    },
+    []
+  );
+
+  const openChangelog = useCallback(
+    (source: ChangelogSource, targetVersion: string | null = null, isUltraAccent = false) => {
+      setChangelogRequest({ source, targetVersion, isUltraAccent });
+      void loadChangelog(source, targetVersion, false);
+    },
+    [loadChangelog]
+  );
+
+  const closeChangelogModal = useCallback(() => {
+    changelogGenRef.current += 1;
+    setChangelogRequest(null);
+  }, []);
+
+  const openFullChangelogGitHub = useCallback(
+    (source: ChangelogSource) => {
+      const url =
+        source === 'barbelMods' ? BARBEL_MODS_CHANGELOG_WEB_URL : LAUNCHER_CHANGELOG_WEB_URL;
+      runSafeAction(
+        launcherApi.openExternalUrl(url),
+        'Nie udało się otworzyć strony CHANGELOG.md na GitHubie.'
+      );
+    },
+    [runSafeAction]
+  );
+
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
+        if (changelogRequest) {
+          closeChangelogModal();
+          return;
+        }
         if (startupPhase !== 'ready') return;
         if (showBarbelModsCleanupModal && !isApplyingBarbelModsCleanup) {
           setPendingBarbelModsDisableServers([]);
@@ -608,6 +708,8 @@ export default function App() {
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [
+    changelogRequest,
+    closeChangelogModal,
     startupPhase,
     showSettings,
     showDiscardModal,
@@ -1156,7 +1258,15 @@ export default function App() {
                       );
                     }
                   }}
+                  onOpenUpdateChangelog={() =>
+                    openChangelog(
+                      'barbelMods',
+                      singleState.barbelModsRemoteVersion ?? singleState.barbelModsInstalledVersion,
+                      singleProfile.isUltra
+                    )
+                  }
                   onRefresh={() => {
+                    invalidateChangelogCache();
                     runSafeAction(
                       launcherApi.refreshAll(),
                       'Nie udało się odświeżyć statusu serwerów.'
@@ -1315,6 +1425,14 @@ export default function App() {
                             );
                           }
                         }}
+                        onOpenUpdateChangelog={() =>
+                          openChangelog(
+                            'barbelMods',
+                            selectedState.barbelModsRemoteVersion ??
+                              selectedState.barbelModsInstalledVersion,
+                            selectedProfile.isUltra
+                          )
+                        }
                       />
                     </div>
 
@@ -1336,6 +1454,7 @@ export default function App() {
                         type="button"
                         disabled={anyOperationBusy || isAnyChecking}
                         onClick={() => {
+                          invalidateChangelogCache();
                           runSafeAction(
                             launcherApi.refreshAll(),
                             'Nie udało się odświeżyć statusu serwerów.'
@@ -1471,6 +1590,7 @@ export default function App() {
                 isOpen={showSettings}
                 isUltraTheme={displayIsUltra}
                 launcherVersion={launcherVersion}
+                availableLauncherVersion={launcherUpdate?.version ?? null}
                 draft={settingsDraft}
                 savedSettings={settings}
                 protectionDraft={protectionDraft}
@@ -1512,6 +1632,9 @@ export default function App() {
                     launcherApi.openExternalUrl(url),
                     'Nie udało się otworzyć linku w przeglądarce.'
                   )
+                }
+                onOpenChangelog={(source, targetVersion) =>
+                  openChangelog(source, targetVersion ?? null, displayIsUltra)
                 }
                 onBrowseProtectionPath={(pickFolder) =>
                   launcherApi.pickProtectionPath(settingsThemeId, pickFolder)
@@ -1640,6 +1763,13 @@ export default function App() {
               runSafeAction(
                 launcherApi.openExternalUrl(LAUNCHER_RELEASES_URL),
                 'Nie udało się otworzyć strony GitHub Releases.'
+              )
+            }
+            onOpenChangelog={() =>
+              openChangelog(
+                'launcher',
+                launcherUpdate?.version ?? launcherVersion,
+                settings.defaultServerId === 'ultra'
               )
             }
           />
@@ -1902,6 +2032,20 @@ export default function App() {
             </div>
           </div>
         )}
+
+        {/* Embedded Changelog Modal (highest z-index inside 880x520 frame, works over SelfUpdateOverlay & Settings) */}
+        <ChangelogModal
+          request={changelogRequest}
+          loadState={changelogLoadState}
+          animOn={animOn}
+          onRetry={() => {
+            if (changelogRequest) {
+              void loadChangelog(changelogRequest.source, changelogRequest.targetVersion, true);
+            }
+          }}
+          onOpenGitHub={openFullChangelogGitHub}
+          onClose={closeChangelogModal}
+        />
       </div>
     </div>
   );
