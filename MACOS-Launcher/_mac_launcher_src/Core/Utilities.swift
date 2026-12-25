@@ -92,22 +92,63 @@ func barbelModsUpdateScopeSummary(state: ServerRuntimeState, enableBarbelMods: B
         || (state.remoteConfig != nil && state.localVersion != state.remoteConfig?.version)
         || state.officialDeltaFilesCount > 0
     let hasBarbel = enableBarbelMods && (state.barbelModsDeltaFilesCount > 0 || state.barbelModsStaleCount > 0)
+    let hasEngine = state.gameAppNeedsUpdate
+
     let barbelLabel: String = {
         if let rv = state.barbelModsRemoteVersion?.trimmingCharacters(in: .whitespacesAndNewlines), !rv.isEmpty {
             return rv.lowercased().hasPrefix("v") ? "BarbelMods \(rv)" : "BarbelMods v\(rv)"
         }
         return "BarbelMods"
     }()
+
+    let engineShortLabel: String = {
+        if let ev = state.gameAppRemoteVersion?.trimmingCharacters(in: .whitespacesAndNewlines), !ev.isEmpty {
+            return ev.lowercased().hasPrefix("v") ? "Silnik \(ev)" : "Silnik v\(ev)"
+        }
+        return "Silnik .app"
+    }()
+
+    let engineSoloLabel: String = {
+        if let ev = state.gameAppRemoteVersion?.trimmingCharacters(in: .whitespacesAndNewlines), !ev.isEmpty {
+            return ev.lowercased().hasPrefix("v") ? "Silnik gry \(ev)" : "Silnik gry v\(ev)"
+        }
+        return "Silnik gry (.app)"
+    }()
+
+    if hasOfficial && hasEngine && hasBarbel {
+        return "Klient + Silnik + BarbelMods"
+    }
     if hasOfficial && hasBarbel {
         return "Klient gry + \(barbelLabel)"
     }
+    if hasOfficial && hasEngine {
+        return "Klient gry + \(engineShortLabel)"
+    }
+    if hasEngine && hasBarbel {
+        return "\(engineShortLabel) + \(barbelLabel)"
+    }
     if hasBarbel {
         return barbelLabel
+    }
+    if hasEngine {
+        return engineSoloLabel
     }
     if hasOfficial {
         return "Klient gry"
     }
     return nil
+}
+
+func updateChangelogTabs(state: ServerRuntimeState, enableBarbelMods: Bool) -> [ChangelogTabItem] {
+    var tabs: [ChangelogTabItem] = []
+    let hasBarbel = enableBarbelMods && (state.barbelModsDeltaFilesCount > 0 || state.barbelModsStaleCount > 0)
+    if hasBarbel {
+        tabs.append(ChangelogTabItem(source: .barbelMods, targetVersion: state.barbelModsRemoteVersion))
+    }
+    if state.gameAppNeedsUpdate {
+        tabs.append(ChangelogTabItem(source: .gameEngine, targetVersion: state.gameAppRemoteVersion))
+    }
+    return tabs
 }
 
 // MARK: - Sciezki, formatowanie, procesy i zasoby

@@ -227,6 +227,165 @@ func compareSemver(_ lhs: String, _ rhs: String) -> Int {
     }
 }
 
+struct ConnectedDisplayInfo: Identifiable, Equatable {
+    let displayId: UInt32
+    let index: Int
+    let localizedName: String
+    let visibleWidth: Int
+    let visibleHeight: Int
+    let backingScaleFactor: Double
+    let isPrimary: Bool
+
+    var id: UInt32 { displayId }
+
+    var menuTitle: String {
+        let baseName = localizedName.trimmingCharacters(in: .whitespacesAndNewlines)
+        let namePart = baseName.isEmpty ? "Ekran \(index + 1)" : baseName
+        let primaryTag = isPrimary ? " • główny" : ""
+        return "Monitor \(index + 1) — \(namePart) (\(visibleWidth)×\(visibleHeight) pt\(primaryTag))"
+    }
+}
+
+enum WindowGeometryPresets {
+    struct ResolutionOption: Identifiable, Equatable {
+        let id: String
+        let label: String
+        let width: Int?
+        let height: Int?
+    }
+
+    struct PositionOption: Identifiable, Equatable {
+        let id: String
+        let label: String
+        let shortHint: String
+    }
+
+    static let resolutions: [ResolutionOption] = [
+        ResolutionOption(id: "auto", label: "Auto (dopasuj do ekranu)", width: nil, height: nil),
+        ResolutionOption(id: "1280x720", label: "1280 × 720 (HD)", width: 1280, height: 720),
+        ResolutionOption(id: "1600x900", label: "1600 × 900", width: 1600, height: 900),
+        ResolutionOption(id: "1920x1080", label: "1920 × 1080 (Full HD)", width: 1920, height: 1080),
+        ResolutionOption(id: "2560x1440", label: "2560 × 1440 (QHD / 2K)", width: 2560, height: 1440),
+        ResolutionOption(id: "3840x2160", label: "3840 × 2160 (4K UHD)", width: 3840, height: 2160)
+    ]
+
+    static let positions: [PositionOption] = [
+        PositionOption(id: "auto", label: "Auto", shortHint: "Zapamiętuje ostatnią pozycję i rozmiar okna przed zamknięciem."),
+        PositionOption(id: "left", label: "Lewa", shortHint: "Ustawia okno przy lewej krawędzi wybranego ekranu."),
+        PositionOption(id: "center", label: "Środek", shortHint: "Wyśrodkowuje okno w obszarze roboczym wybranego ekranu."),
+        PositionOption(id: "right", label: "Prawa", shortHint: "Ustawia okno przy prawej krawędzi wybranego ekranu.")
+    ]
+
+    static func normalizeResolution(_ raw: String?) -> String {
+        let val = (raw ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        if resolutions.contains(where: { $0.id == val }) {
+            return val
+        }
+        return "auto"
+    }
+
+    static func normalizeMonitorMode(_ raw: String?) -> String {
+        let val = (raw ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        switch val {
+        case "primary", "mouse", "display":
+            return val
+        default:
+            return "primary"
+        }
+    }
+
+    static func normalizePosition(_ raw: String?) -> String {
+        let val = (raw ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        switch val {
+        case "auto", "left", "center", "right":
+            return val
+        default:
+            return "auto"
+        }
+    }
+
+    static func sanitizeMonitorName(_ raw: String?) -> String {
+        guard let raw = raw else { return "" }
+        let cleaned = raw
+            .replacingOccurrences(of: "\r", with: " ")
+            .replacingOccurrences(of: "\n", with: " ")
+            .replacingOccurrences(of: "\0", with: "")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        return String(cleaned.prefix(128))
+    }
+
+    static func dimensions(for presetId: String) -> (width: Int, height: Int)? {
+        guard let opt = resolutions.first(where: { $0.id == presetId }),
+              let w = opt.width, let h = opt.height else {
+            return nil
+        }
+        return (w, h)
+    }
+}
+
+enum MapPreloadPresets {
+    struct ModeOption: Identifiable, Equatable {
+        let id: String
+        let label: String
+    }
+
+    static let modes: [ModeOption] = [
+        ModeOption(id: "auto", label: "Auto"),
+        ModeOption(id: "on", label: "Włączony"),
+        ModeOption(id: "off", label: "Wyłączony")
+    ]
+
+    static let mainRamOptionsGb: [Int] = [2, 3, 4, 6, 8, 10, 12]
+    static let mcRamOptionsGb: [Int] = [0, 1, 2, 3, 4, 6]
+
+    static func systemPhysicalRamGb() -> Int {
+        let bytes = ProcessInfo.processInfo.physicalMemory
+        return max(1, Int(bytes / (1024 * 1024 * 1024)))
+    }
+
+    static func normalizeMode(_ raw: String?) -> String {
+        let val = (raw ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        switch val {
+        case "auto", "on", "off":
+            return val
+        case "1", "true":
+            return "on"
+        case "0", "false":
+            return "off"
+        default:
+            return "auto"
+        }
+    }
+
+    static func normalizeMainRamGb(_ raw: Int?) -> Int {
+        guard let raw = raw else { return 6 }
+        if mainRamOptionsGb.contains(raw) { return raw }
+        let clamped = max(2, min(12, raw))
+        return mainRamOptionsGb.min(by: { abs($0 - clamped) < abs($1 - clamped) }) ?? 6
+    }
+
+    static func normalizeMcRamGb(_ raw: Int?, mainLimitGb: Int) -> Int {
+        let safeMain = normalizeMainRamGb(mainLimitGb)
+        let allowed = mcRamOptionsGb.filter { $0 <= safeMain }
+        guard let raw = raw else {
+            return allowed.contains(3) ? 3 : (allowed.last ?? 0)
+        }
+        let clamped = max(0, min(safeMain, raw))
+        if allowed.contains(clamped) { return clamped }
+        return allowed.min(by: { abs($0 - clamped) < abs($1 - clamped) }) ?? 0
+    }
+
+    static func mainRamLabel(for gb: Int) -> String {
+        return gb == 6 ? "6 GB (Zalecane)" : "\(gb) GB"
+    }
+
+    static func mcRamLabel(for gb: Int) -> String {
+        if gb == 0 { return "Wyłącz preload (0 GB)" }
+        if gb == 3 { return "3 GB (Zalecane)" }
+        return "\(gb) GB"
+    }
+}
+
 struct AppPatchOptions: Codable, Equatable {
     var fixMouseScaling: Bool = true
     var customMcForceExit: Bool = true
@@ -246,6 +405,16 @@ struct AppPatchOptions: Codable, Equatable {
     var enableBarbelModsUltra: Bool = false
     var defaultServerId: String = "long"
     var singleServerMode: Bool = false
+    var windowResolutionPreset: String = "auto"
+    var windowMonitorMode: String = "primary"
+    var windowMonitorId: UInt32 = 0
+    var windowMonitorName: String = ""
+    var windowPositionMode: String = "auto"
+    var windowPositionMultiMonitor: Bool = false
+    var preloadMapSprites: String = "auto"
+    var preloadRamLimitGb: Int = 6
+    var preloadMcReduceRam: Bool = false
+    var preloadMcRamLimitGb: Int = 3
 
     func isBarbelModsEnabled(for serverId: String) -> Bool {
         return (serverId == "ultra") ? enableBarbelModsUltra : enableBarbelModsLong
@@ -255,8 +424,19 @@ struct AppPatchOptions: Codable, Equatable {
         return enableBarbelModsLong || enableBarbelModsUltra
     }
 
+    func hasSameWindowGeometry(as other: AppPatchOptions) -> Bool {
+        return windowResolutionPreset == other.windowResolutionPreset
+            && windowMonitorMode == other.windowMonitorMode
+            && windowMonitorId == other.windowMonitorId
+            && windowMonitorName == other.windowMonitorName
+            && windowPositionMode == other.windowPositionMode
+            && windowPositionMultiMonitor == other.windowPositionMultiMonitor
+    }
+
     enum CodingKeys: String, CodingKey {
         case fixMouseScaling, customMcForceExit, swapCtrlCmd, rotateCtrlOnly, separateHotkeyMods, keepCmdTextShortcuts, allowCtrlTextShortcuts, blockCtrlArrows, autoCloseOnPlay, reactivateOnClientsClosed, relaunchOnClientsClosed, enableAnimations, autoCheckLauncherUpdates, autoUpdateGameApp, enableBarbelModsLong, enableBarbelModsUltra, defaultServerId, singleServerMode
+        case windowResolutionPreset, windowMonitorMode, windowMonitorId, windowMonitorName, windowPositionMode, windowPositionMultiMonitor
+        case preloadMapSprites, preloadRamLimitGb, preloadMcReduceRam, preloadMcRamLimitGb
     }
 
     private enum LegacyCodingKeys: String, CodingKey {
@@ -281,7 +461,17 @@ struct AppPatchOptions: Codable, Equatable {
         enableBarbelModsLong: Bool = true,
         enableBarbelModsUltra: Bool = false,
         defaultServerId: String = "long",
-        singleServerMode: Bool = false
+        singleServerMode: Bool = false,
+        windowResolutionPreset: String = "auto",
+        windowMonitorMode: String = "primary",
+        windowMonitorId: UInt32 = 0,
+        windowMonitorName: String = "",
+        windowPositionMode: String = "auto",
+        windowPositionMultiMonitor: Bool = false,
+        preloadMapSprites: String = "auto",
+        preloadRamLimitGb: Int = 6,
+        preloadMcReduceRam: Bool = false,
+        preloadMcRamLimitGb: Int = 3
     ) {
         self.fixMouseScaling = fixMouseScaling
         self.customMcForceExit = customMcForceExit
@@ -301,6 +491,17 @@ struct AppPatchOptions: Codable, Equatable {
         self.enableBarbelModsUltra = enableBarbelModsUltra
         self.defaultServerId = (defaultServerId == "ultra") ? "ultra" : "long"
         self.singleServerMode = singleServerMode
+        self.windowResolutionPreset = WindowGeometryPresets.normalizeResolution(windowResolutionPreset)
+        self.windowMonitorMode = WindowGeometryPresets.normalizeMonitorMode(windowMonitorMode)
+        self.windowMonitorId = (self.windowMonitorMode == "display") ? windowMonitorId : 0
+        self.windowMonitorName = (self.windowMonitorMode == "display") ? WindowGeometryPresets.sanitizeMonitorName(windowMonitorName) : ""
+        self.windowPositionMode = WindowGeometryPresets.normalizePosition(windowPositionMode)
+        self.windowPositionMultiMonitor = windowPositionMultiMonitor
+        self.preloadMapSprites = MapPreloadPresets.normalizeMode(preloadMapSprites)
+        let normMainRam = MapPreloadPresets.normalizeMainRamGb(preloadRamLimitGb)
+        self.preloadRamLimitGb = normMainRam
+        self.preloadMcReduceRam = preloadMcReduceRam
+        self.preloadMcRamLimitGb = MapPreloadPresets.normalizeMcRamGb(preloadMcRamLimitGb, mainLimitGb: normMainRam)
     }
 
     init(from decoder: Decoder) throws {
@@ -326,6 +527,32 @@ struct AppPatchOptions: Codable, Equatable {
         let rawDef = try c.decodeIfPresent(String.self, forKey: .defaultServerId) ?? "long"
         defaultServerId = (rawDef == "ultra") ? "ultra" : "long"
         singleServerMode = try c.decodeIfPresent(Bool.self, forKey: .singleServerMode) ?? false
+        windowResolutionPreset = WindowGeometryPresets.normalizeResolution(
+            try c.decodeIfPresent(String.self, forKey: .windowResolutionPreset)
+        )
+        windowMonitorMode = WindowGeometryPresets.normalizeMonitorMode(
+            try c.decodeIfPresent(String.self, forKey: .windowMonitorMode)
+        )
+        let rawMonId = try c.decodeIfPresent(UInt32.self, forKey: .windowMonitorId) ?? 0
+        windowMonitorId = (windowMonitorMode == "display") ? rawMonId : 0
+        let rawMonName = try c.decodeIfPresent(String.self, forKey: .windowMonitorName)
+        windowMonitorName = (windowMonitorMode == "display") ? WindowGeometryPresets.sanitizeMonitorName(rawMonName) : ""
+        windowPositionMode = WindowGeometryPresets.normalizePosition(
+            try c.decodeIfPresent(String.self, forKey: .windowPositionMode)
+        )
+        windowPositionMultiMonitor = try c.decodeIfPresent(Bool.self, forKey: .windowPositionMultiMonitor) ?? false
+        preloadMapSprites = MapPreloadPresets.normalizeMode(
+            try c.decodeIfPresent(String.self, forKey: .preloadMapSprites)
+        )
+        let normMainRam = MapPreloadPresets.normalizeMainRamGb(
+            try c.decodeIfPresent(Int.self, forKey: .preloadRamLimitGb)
+        )
+        preloadRamLimitGb = normMainRam
+        preloadMcReduceRam = try c.decodeIfPresent(Bool.self, forKey: .preloadMcReduceRam) ?? false
+        preloadMcRamLimitGb = MapPreloadPresets.normalizeMcRamGb(
+            try c.decodeIfPresent(Int.self, forKey: .preloadMcRamLimitGb),
+            mainLimitGb: normMainRam
+        )
     }
 }
 
@@ -464,6 +691,9 @@ struct ServerRuntimeState {
     var barbelModsRemoteVersion: String? = nil
     var barbelModsWikiDate: String? = nil
     var barbelModsError: String? = nil
+    var gameAppNeedsUpdate: Bool = false
+    var gameAppDeltaDownloadBytes: Int64 = 0
+    var gameAppRemoteVersion: String? = nil
     var cppExeChangedWarning: Bool = false
     var isChecking: Bool = false
     var errorText: String? = nil
@@ -475,6 +705,9 @@ struct ServerRuntimeState {
             return true
         }
         if barbelModsDeltaFilesCount > 0 || barbelModsStaleCount > 0 {
+            return true
+        }
+        if gameAppNeedsUpdate {
             return true
         }
         return false

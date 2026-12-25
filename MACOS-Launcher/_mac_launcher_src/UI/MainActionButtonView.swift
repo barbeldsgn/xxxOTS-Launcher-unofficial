@@ -8,6 +8,8 @@ struct ExeProgressBarView: View {
     let totalBytes: Int64
     let speedMBps: Double
     let isUltra: Bool
+    var barWidth: CGFloat = 184
+    var barHeight: CGFloat = 54
 
     @Environment(\.launcherAnimationsEnabled) private var animOn
     @State private var sweepPhase: CGFloat = -0.45
@@ -140,6 +142,7 @@ struct ExeProgressBarView: View {
                         if speedMBps > 0.05 {
                             Text(String(format: "%.1f MB/s", speedMBps))
                                 .font(.system(size: 9.5, weight: .semibold, design: .monospaced))
+                                .monospacedDigit()
                                 .foregroundColor(Color(white: 0.90))
                         }
                     }
@@ -159,7 +162,7 @@ struct ExeProgressBarView: View {
                 .animation(animOn ? .easeOut(duration: 0.14) : nil, value: isDeterminate)
             }
         }
-        .frame(width: 184, height: 54)
+        .frame(width: barWidth, height: barHeight)
         .clipShape(RoundedRectangle(cornerRadius: 4))
         .overlay(
             RoundedRectangle(cornerRadius: 4)
@@ -237,6 +240,7 @@ struct MainActionButtonView: View {
     let enableBarbelMods: Bool
     let onTap: () -> Void
     let onRightTap: () -> Void
+    let onOpenUpdateChangelog: () -> Void
 
     @Environment(\.launcherAnimationsEnabled) private var animOn
     @State private var isHovered = false
@@ -285,6 +289,11 @@ struct MainActionButtonView: View {
         return barbelModsUpdateScopeSummary(state: state, enableBarbelMods: enableBarbelMods)
     }
 
+    private var updateChangelogItems: [ChangelogTabItem] {
+        guard mode == .update else { return [] }
+        return updateChangelogTabs(state: state, enableBarbelMods: enableBarbelMods)
+    }
+
     private var ultraGreen: Color { Color(red: 0.545, green: 0.890, blue: 0.227) }
     private var ultraGreenBright: Color { Color(red: 0.74, green: 1.00, blue: 0.46) }
     private var longAmber: Color { Color(red: 0.910, green: 0.690, blue: 0.290) }
@@ -319,7 +328,6 @@ struct MainActionButtonView: View {
             return "GRA JEST URUCHOMIONA"
         }
         switch mode {
-        case .update: return "WYKRYTO AKTUALIZACJĘ"
         case .completed: return "KLIENT GOTOWY DO GRY"
         default: return nil
         }
@@ -330,10 +338,6 @@ struct MainActionButtonView: View {
             return "Zamknij otwarte okna, aby zaktualizować"
         }
         switch mode {
-        case .update:
-            return state.deltaDownloadBytes > 0
-                ? "Do pobrania: \(formatBytes(state.deltaDownloadBytes))"
-                : "Nowa wersja do pobrania"
         case .download:
             if state.deltaDownloadBytes > 0 {
                 return "Do pobrania: \(formatBytes(state.deltaDownloadBytes))"
@@ -348,8 +352,8 @@ struct MainActionButtonView: View {
 
     private var drawerTargetHeight: CGFloat {
         if mode == .working { return 66 }
-        if mode == .update && !isUpdateLockedByRunningClient && updateScopeText != nil {
-            return drawerSubText != nil ? 74 : 56
+        if mode == .update && !isUpdateLockedByRunningClient {
+            return updateScopeText != nil ? 58 : 38
         }
         if drawerBadgeText != nil && drawerSubText != nil { return 58 }
         if drawerBadgeText != nil { return 38 }
@@ -919,6 +923,57 @@ struct MainActionButtonView: View {
                         .onHover { isCancelHovered = $0 }
                     }
                     .frame(width: 196)
+                } else if mode == .update && !isUpdateLockedByRunningClient {
+                    VStack(spacing: 5) {
+                        HStack(spacing: 6) {
+                            HStack(spacing: 4) {
+                                Image(systemName: "arrow.down.circle.fill")
+                                    .font(.system(size: 9.2, weight: .bold))
+                                Text(state.deltaDownloadBytes > 0 ? formatBytes(state.deltaDownloadBytes) : "Aktualizacja")
+                                    .font(.system(size: 9.8, weight: .heavy, design: .monospaced))
+                                    .lineLimit(1)
+                            }
+                            .foregroundColor(.black)
+                            .padding(.horizontal, 8)
+                            .frame(height: 22)
+                            .background(profile.isUltra ? ultraGreen : Color(red: 0.98, green: 0.78, blue: 0.16))
+                            .cornerRadius(5)
+
+                            if !updateChangelogItems.isEmpty {
+                                Button(action: onOpenUpdateChangelog) {
+                                    HStack(spacing: 3.5) {
+                                        Image(systemName: "doc.text.fill")
+                                            .font(.system(size: 9.0, weight: .bold))
+                                        Text("Zmiany")
+                                            .font(.system(size: 9.8, weight: .bold))
+                                            .lineLimit(1)
+                                    }
+                                    .foregroundColor(.white.opacity(0.95))
+                                    .padding(.horizontal, 8)
+                                    .frame(height: 22)
+                                    .background(Color.white.opacity(0.10))
+                                    .overlay(
+                                        RoundedRectangle(cornerRadius: 5)
+                                            .stroke((profile.isUltra ? ultraGreen : Color(red: 0.98, green: 0.78, blue: 0.16)).opacity(0.58), lineWidth: 1)
+                                    )
+                                    .cornerRadius(5)
+                                }
+                                .buttonStyle(.plain)
+                                .launcherHover(profile.isUltra ? ultraGreen : .yellow)
+                                .help("Zobacz listę zmian przed aktualizacją")
+                            }
+                        }
+
+                        if let scope = updateScopeText {
+                            Text(scope)
+                                .font(.system(size: 10.0, weight: .bold))
+                                .foregroundColor(.white.opacity(0.90))
+                                .lineLimit(1)
+                                .minimumScaleFactor(0.78)
+                                .shadow(color: .black, radius: 2)
+                        }
+                    }
+                    .frame(width: 204)
                 } else {
                     if let badge = drawerBadgeText {
                         HStack(spacing: 4) {
@@ -938,22 +993,13 @@ struct MainActionButtonView: View {
                         .cornerRadius(4)
                     }
 
-                    if !isUpdateLockedByRunningClient, let scope = updateScopeText {
-                        Text(scope)
-                            .font(.system(size: 10.0, weight: .bold))
-                            .foregroundColor(.white.opacity(0.92))
-                            .lineLimit(1)
-                            .minimumScaleFactor(0.82)
-                            .shadow(color: .black, radius: 2)
-                    }
-
                     if let sub = drawerSubText {
                         Text(sub)
                             .font(.system(size: 10.2, weight: .semibold, design: .monospaced))
                             .foregroundColor(
                                 isUpdateLockedByRunningClient
                                     ? Color(red: 1.0, green: 0.80, blue: 0.48)
-                                    : (mode == .update ? (profile.isUltra ? ultraGreen : .yellow) : accentForMode)
+                                    : accentForMode
                             )
                             .lineLimit(1)
                             .minimumScaleFactor(0.80)

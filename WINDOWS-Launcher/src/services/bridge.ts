@@ -1,7 +1,10 @@
 import {
+  BARBEL_MODS_CHANGELOG_RAW_URL,
+  ChangelogSource,
   DEFAULT_LAUNCHER_SETTINGS,
   DisableBarbelModsResult,
   InitialLauncherPayload,
+  LAUNCHER_CHANGELOG_RAW_URL,
   LauncherSelfUpdateProgressPayload,
   LauncherSettings,
   LauncherUpdateInfo,
@@ -1465,6 +1468,51 @@ export const launcherApi = {
       return;
     }
     return tauriInvoke<void>('open_external_url', { url });
+  },
+
+  async fetchChangelog(source: ChangelogSource): Promise<string> {
+    if (isTauriRuntime()) {
+      return tauriInvoke<string>('fetch_changelog', { source });
+    }
+    const maxBytes = 512 * 1024;
+    const directUrl =
+      source === 'barbelMods' ? BARBEL_MODS_CHANGELOG_RAW_URL : LAUNCHER_CHANGELOG_RAW_URL;
+    const candidates = [
+      `/api/changelog?source=${encodeURIComponent(source)}&_t=${Date.now()}`,
+      directUrl,
+    ];
+    let lastError: Error | null = null;
+    for (const url of candidates) {
+      const ctrl = new AbortController();
+      const timer = window.setTimeout(() => ctrl.abort(), 8000);
+      try {
+        const resp = await fetch(url, { cache: 'no-store', signal: ctrl.signal });
+        if (!resp.ok) {
+          lastError = new Error(`Serwer zwrócił kod HTTP ${resp.status}.`);
+          continue;
+        }
+        const contentType = (resp.headers.get('content-type') || '').toLowerCase();
+        if (contentType.includes('text/html')) {
+          lastError = new Error('Otrzymano odpowiedź HTML zamiast pliku Markdown.');
+          continue;
+        }
+        const text = await resp.text();
+        const trimmedStart = text.trimStart().toLowerCase();
+        if (trimmedStart.startsWith('<!doctype html') || trimmedStart.startsWith('<html')) {
+          lastError = new Error('Otrzymano stronę HTML zamiast pliku Markdown.');
+          continue;
+        }
+        if (new TextEncoder().encode(text).length > maxBytes) {
+          throw new Error('Plik listy zmian przekracza dozwolony limit rozmiaru.');
+        }
+        return text;
+      } catch (err) {
+        lastError = err instanceof Error ? err : new Error(String(err));
+      } finally {
+        window.clearTimeout(timer);
+      }
+    }
+    throw lastError ?? new Error('Nie udało się pobrać listy zmian.');
   },
 
   async uninstallServer(serverId: ServerId): Promise<void> {

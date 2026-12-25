@@ -18,6 +18,34 @@ extension InlineOptionsView {
                             animOn: animOn
                         ) { EmptyView() }
 
+                        HStack(spacing: 6) {
+                            HStack(spacing: 5) {
+                                Image(systemName: "sparkles")
+                                    .font(.system(size: 9.2, weight: .bold))
+                                    .foregroundColor(accentColor.opacity(0.90))
+                                Text(availableLauncherVersion.map { "Nowa: v\($0)" } ?? "Wersja: v\(launcherAppVersion)")
+                                    .font(.system(size: 9.0, weight: .bold, design: .monospaced))
+                                    .foregroundColor(availableLauncherVersion != nil ? accentColor : .white.opacity(0.74))
+                                    .lineLimit(1)
+                            }
+                            Spacer(minLength: 4)
+                            changelogCompactButton(label: "Zmiany", symbol: "doc.text.fill", accent: accentColor) {
+                                onOpenChangelog(.launcher, availableLauncherVersion ?? launcherAppVersion)
+                            }
+                            fullChangelogWebButton(accent: accentColor) {
+                                onOpenFullChangelogWeb(.launcher)
+                            }
+                        }
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 5)
+                        .background(Color.black.opacity(0.30))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 6)
+                                .stroke(Color.white.opacity(0.09), lineWidth: 1)
+                                .allowsHitTesting(false)
+                        )
+                        .cornerRadius(6)
+
                         Rectangle().fill(Color.white.opacity(0.08)).frame(height: 1)
 
                         SettingsOptionRow(
@@ -90,127 +118,112 @@ extension InlineOptionsView {
             }()
 
             sectionCard(icon: "puzzlepiece.extension.fill", title: "BARBELMODS (NAKŁADKA)", badge: barbelHeaderBadge) {
-                VStack(alignment: .leading, spacing: 7.5) {
-                    SettingsOptionRow(
-                        isOn: $draft.enableBarbelModsLong,
-                        title: "XXXOTS Long — BarbelMods",
-                        subtitle: "Domyślnie włączone. Automatycznie pobiera i aktualizuje nakładkę (SHA-256) dla Long.",
-                        accentColor: Color(red: 0.94, green: 0.72, blue: 0.28),
-                        animOn: animOn
-                    ) {
-                        Text(barbelModsLongInstalledVersion.map { "v\($0)" } ?? "brak")
-                            .font(.system(size: 8.8, weight: .bold, design: .monospaced))
-                            .foregroundColor(barbelModsLongInstalledVersion != nil ? Color(red: 0.98, green: 0.82, blue: 0.42) : .white.opacity(0.45))
-                            .padding(.horizontal, 5)
-                            .padding(.vertical, 1.5)
-                            .background(Color.white.opacity(0.06))
-                            .cornerRadius(4)
-                    }
+                ScrollView(.vertical, showsIndicators: false) {
+                    VStack(alignment: .leading, spacing: 7.5) {
+                        SettingsOptionRow(
+                            isOn: $draft.enableBarbelModsLong,
+                            title: "XXXOTS Long — BarbelMods",
+                            subtitle: "Domyślnie włączone. Automatycznie pobiera i aktualizuje nakładkę (SHA-256) dla Long.",
+                            accentColor: Color(red: 0.94, green: 0.72, blue: 0.28),
+                            animOn: animOn
+                        ) {
+                            Text(barbelModsLongInstalledVersion.map { "v\($0)" } ?? "brak")
+                                .font(.system(size: 8.8, weight: .bold, design: .monospaced))
+                                .foregroundColor(barbelModsLongInstalledVersion != nil ? Color(red: 0.98, green: 0.82, blue: 0.42) : .white.opacity(0.45))
+                                .padding(.horizontal, 5)
+                                .padding(.vertical, 1.5)
+                                .background(Color.white.opacity(0.06))
+                                .cornerRadius(4)
+                        }
 
-                    Rectangle().fill(Color.white.opacity(0.08)).frame(height: 1)
+                        Rectangle().fill(Color.white.opacity(0.08)).frame(height: 1)
 
-                    SettingsOptionRow(
-                        isOn: $draft.enableBarbelModsUltra,
-                        title: "XXXOTS ULTRA — BarbelMods",
-                        subtitle: "Domyślnie wyłączone. Opcjonalne — część modów może nie działać na ULTRA.",
-                        accentColor: Color(red: 0.49, green: 0.94, blue: 0.25),
-                        animOn: animOn
-                    ) {
-                        Text(barbelModsUltraInstalledVersion.map { "v\($0)" } ?? "brak")
-                            .font(.system(size: 8.8, weight: .bold, design: .monospaced))
-                            .foregroundColor(barbelModsUltraInstalledVersion != nil ? Color(red: 0.56, green: 0.96, blue: 0.42) : .white.opacity(0.45))
-                            .padding(.horizontal, 5)
-                            .padding(.vertical, 1.5)
-                            .background(Color.white.opacity(0.06))
-                            .cornerRadius(4)
-                    }
+                        SettingsOptionRow(
+                            isOn: $draft.enableBarbelModsUltra,
+                            title: "XXXOTS ULTRA — BarbelMods",
+                            subtitle: "Domyślnie wyłączone. Opcjonalne — część modów może nie działać na ULTRA.",
+                            accentColor: Color(red: 0.49, green: 0.94, blue: 0.25),
+                            animOn: animOn
+                        ) {
+                            Text(barbelModsUltraInstalledVersion.map { "v\($0)" } ?? "brak")
+                                .font(.system(size: 8.8, weight: .bold, design: .monospaced))
+                                .foregroundColor(barbelModsUltraInstalledVersion != nil ? Color(red: 0.56, green: 0.96, blue: 0.42) : .white.opacity(0.45))
+                                .padding(.horizontal, 5)
+                                .padding(.vertical, 1.5)
+                                .background(Color.white.opacity(0.06))
+                                .cornerRadius(4)
+                        }
 
-                    HStack(alignment: .top, spacing: 7) {
-                        Image(systemName: "exclamationmark.triangle.fill")
-                            .font(.system(size: 10.5, weight: .bold))
-                            .foregroundColor(Color(red: 1.0, green: 0.78, blue: 0.30))
-                            .padding(.top, 1)
-                        VStack(alignment: .leading, spacing: 1.5) {
-                            Text("Kompatybilność Long / ULTRA")
-                                .font(.system(size: 9.4, weight: .bold))
+                        HStack(alignment: .top, spacing: 7) {
+                            Image(systemName: "exclamationmark.triangle.fill")
+                                .font(.system(size: 10.5, weight: .bold))
+                                .foregroundColor(Color(red: 1.0, green: 0.78, blue: 0.30))
+                                .padding(.top, 1)
+                            VStack(alignment: .leading, spacing: 1.5) {
+                                Text("Kompatybilność Long / ULTRA")
+                                    .font(.system(size: 9.4, weight: .bold))
+                                    .foregroundColor(Color(red: 1.0, green: 0.84, blue: 0.45))
+                                Text("BarbelMods powstaje głównie pod XXXOTS Long — na ULTRA niektóre moduły mogą nie działać lub być niepożądane.")
+                                    .font(.system(size: 8.9))
+                                    .foregroundColor(.white.opacity(0.70))
+                                    .fixedSize(horizontal: false, vertical: true)
+                            }
+                        }
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 6)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .background(Color(red: 0.96, green: 0.68, blue: 0.16).opacity(0.11))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 6)
+                                .stroke(Color(red: 0.98, green: 0.72, blue: 0.24).opacity(0.38), lineWidth: 1)
+                                .allowsHitTesting(false)
+                        )
+                        .cornerRadius(6)
+
+                        if !pendingDisabledNames.isEmpty {
+                            Text("Po kliknięciu Zapisz zapytamy, czy usunąć pozostałości BarbelMods dla: \(pendingDisabledNames.joined(separator: " i ")).")
+                                .font(.system(size: 8.9, weight: .semibold))
                                 .foregroundColor(Color(red: 1.0, green: 0.84, blue: 0.45))
-                            Text("BarbelMods powstaje głównie pod XXXOTS Long — na ULTRA niektóre moduły mogą nie działać lub być niepożądane.")
-                                .font(.system(size: 8.9))
-                                .foregroundColor(.white.opacity(0.70))
                                 .fixedSize(horizontal: false, vertical: true)
                         }
-                    }
-                    .padding(.horizontal, 8)
-                    .padding(.vertical, 6)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .background(Color(red: 0.96, green: 0.68, blue: 0.16).opacity(0.11))
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 6)
-                            .stroke(Color(red: 0.98, green: 0.72, blue: 0.24).opacity(0.38), lineWidth: 1)
-                            .allowsHitTesting(false)
-                    )
-                    .cornerRadius(6)
 
-                    if !pendingDisabledNames.isEmpty {
-                        Text("Po kliknięciu Zapisz zapytamy, czy usunąć pozostałości BarbelMods dla: \(pendingDisabledNames.joined(separator: " i ")).")
-                            .font(.system(size: 8.9, weight: .semibold))
-                            .foregroundColor(Color(red: 1.0, green: 0.84, blue: 0.45))
-                            .fixedSize(horizontal: false, vertical: true)
-                    }
-
-                    Spacer(minLength: 2)
-
-                    HStack(spacing: 8) {
-                        HStack(spacing: 5) {
-                            Text("Dostępna:")
-                                .font(.system(size: 9.4))
-                                .foregroundColor(.white.opacity(0.55))
-                            Text(barbelModsRemoteVersion.map { "v\($0)" } ?? (barbelModsError != nil ? "błąd sieci" : "—"))
-                                .font(.system(size: 9.8, weight: .bold, design: .monospaced))
-                                .foregroundColor(barbelModsRemoteVersion != nil ? accentColor : .white.opacity(0.55))
-                            if let wiki = barbelModsWikiDate, !wiki.isEmpty {
-                                Text("· Wiki \(wiki)")
-                                    .font(.system(size: 8.8, design: .monospaced))
-                                    .foregroundColor(.white.opacity(0.46))
-                                    .lineLimit(1)
+                        HStack(spacing: 8) {
+                            HStack(spacing: 5) {
+                                Text("Dostępna:")
+                                    .font(.system(size: 9.4))
+                                    .foregroundColor(.white.opacity(0.55))
+                                Text(barbelModsRemoteVersion.map { "v\($0)" } ?? (barbelModsError != nil ? "błąd sieci" : "—"))
+                                    .font(.system(size: 9.8, weight: .bold, design: .monospaced))
+                                    .foregroundColor(barbelModsRemoteVersion != nil ? accentColor : .white.opacity(0.55))
+                                if let wiki = barbelModsWikiDate, !wiki.isEmpty {
+                                    Text("· Wiki \(wiki)")
+                                        .font(.system(size: 8.8, design: .monospaced))
+                                        .foregroundColor(.white.opacity(0.46))
+                                        .lineLimit(1)
+                                }
+                            }
+                            Spacer(minLength: 4)
+                            changelogCompactButton(label: "Zmiany", symbol: "doc.text.fill", accent: accentColor) {
+                                let target = barbelModsRemoteVersion ?? barbelModsLongInstalledVersion ?? barbelModsUltraInstalledVersion
+                                onOpenChangelog(.barbelMods, target)
+                            }
+                            fullChangelogWebButton(accent: accentColor) {
+                                onOpenFullChangelogWeb(.barbelMods)
                             }
                         }
-                        Spacer(minLength: 4)
-                        Button {
-                            if let url = URL(string: Tuning.barbelModsRepoURL) {
-                                NSWorkspace.shared.open(url)
-                            }
-                        } label: {
-                            HStack(spacing: 4) {
-                                Image(systemName: "arrow.up.right.square")
-                                    .font(.system(size: 9.8, weight: .semibold))
-                                Text("GitHub")
-                                    .font(.system(size: 9.8, weight: .bold))
-                            }
-                            .foregroundColor(.white.opacity(0.90))
-                            .padding(.horizontal, 8)
-                            .frame(height: 24)
-                            .background(Color.white.opacity(0.08))
-                            .overlay(
-                                RoundedRectangle(cornerRadius: 6)
-                                    .stroke(Color.white.opacity(0.16), lineWidth: 1)
-                            )
-                            .cornerRadius(6)
-                        }
-                        .buttonStyle(.plain)
-                        .launcherHover(accentColor)
-                        .help("Otwórz repozytorium BarbelMods na GitHubie")
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 6)
+                        .background(Color.black.opacity(0.32))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 6)
+                                .stroke(Color.white.opacity(0.09), lineWidth: 1)
+                                .allowsHitTesting(false)
+                        )
+                        .cornerRadius(6)
                     }
-                    .padding(.horizontal, 8)
-                    .padding(.vertical, 6)
-                    .background(Color.black.opacity(0.32))
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 6)
-                            .stroke(Color.white.opacity(0.09), lineWidth: 1)
-                            .allowsHitTesting(false)
-                    )
-                    .cornerRadius(6)
+                    .padding(.vertical, 1)
                 }
+                .frame(maxWidth: .infinity, minHeight: 0, maxHeight: .infinity)
             }
         }
         .transition(animOn ? .opacity.combined(with: .offset(x: 6)) : .identity)
@@ -370,10 +383,12 @@ extension InlineOptionsView {
                             if gameAppUpdateStage == .downloading && gameAppUpdateBytesTotal > 0 {
                                 Text("\(formatBytes(gameAppUpdateBytesDone)) / \(formatBytes(gameAppUpdateBytesTotal))")
                                     .font(.system(size: 8.5, weight: .medium, design: .monospaced))
+                                    .monospacedDigit()
                                     .foregroundColor(.white.opacity(0.66))
                             } else {
                                 Text("\(Int((clampedProgress * 100).rounded()))%")
                                     .font(.system(size: 8.8, weight: .bold, design: .monospaced))
+                                    .monospacedDigit()
                                     .foregroundColor(isDone ? Color(red: 0.50, green: 0.96, blue: 0.60) : accentColor)
                             }
                         }
@@ -425,9 +440,11 @@ extension InlineOptionsView {
                 HStack(spacing: 6) {
                     if let remote = remoteGameAppManifest {
                         let dateStr = shortBuildDate(remote.buildDate).map { " · \($0)" } ?? ""
-                        Text("Kanał \(Tuning.gameReleaseTag): v\(remote.version)\(dateStr)")
-                            .font(.system(size: 8.8, weight: .medium, design: .monospaced))
-                            .foregroundColor(.white.opacity(0.72))
+                        Text(hasGameAppUpdateAvailable
+                             ? "Dostępna aktualizacja v\(remote.version)\(dateStr)"
+                             : "Kanał \(Tuning.gameReleaseTag): v\(remote.version)\(dateStr)")
+                            .font(.system(size: 8.8, weight: hasGameAppUpdateAvailable ? .bold : .medium, design: .monospaced))
+                            .foregroundColor(hasGameAppUpdateAvailable ? Color(red: 1.0, green: 0.84, blue: 0.42) : .white.opacity(0.72))
                             .lineLimit(1)
                     } else {
                         Text("Kanał: \(Tuning.gameReleaseTag) (SHA-256)")
@@ -437,8 +454,18 @@ extension InlineOptionsView {
                     }
                     Spacer(minLength: 4)
                     if savedOptions.autoUpdateGameApp {
-                        gameAppCheckButton(label: "Sprawdź")
+                        gameAppCheckButton(label: hasGameAppUpdateAvailable ? "Zaktualizuj" : "Sprawdź")
                     }
+                }
+            }
+
+            HStack(spacing: 6) {
+                Spacer(minLength: 0)
+                changelogCompactButton(label: "Zmiany", symbol: "doc.text.fill", accent: Color(red: 0.30, green: 0.84, blue: 0.96)) {
+                    onOpenChangelog(.gameEngine, remoteGameAppManifest?.version ?? localGameAppVersion)
+                }
+                fullChangelogWebButton(accent: Color(red: 0.30, green: 0.84, blue: 0.96)) {
+                    onOpenFullChangelogWeb(.gameEngine)
                 }
             }
         }
@@ -480,6 +507,55 @@ extension InlineOptionsView {
         .opacity(canCheckGameAppUpdate ? 1.0 : 0.42)
         .launcherHover(accentColor, enabled: canCheckGameAppUpdate)
         .help("Sprawdź i zaktualizuj silnik game.app z kanału \(Tuning.gameReleaseTag)")
+    }
+
+    private func changelogCompactButton(label: String, symbol: String, accent: Color, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            HStack(spacing: 3.5) {
+                Image(systemName: symbol)
+                    .font(.system(size: 8.8, weight: .bold))
+                    .foregroundColor(accent)
+                Text(label)
+                    .font(.system(size: 9.0, weight: .bold))
+                    .foregroundColor(.white.opacity(0.92))
+                    .lineLimit(1)
+            }
+            .padding(.horizontal, 7)
+            .frame(height: 22)
+            .background(accent.opacity(0.14))
+            .overlay(
+                RoundedRectangle(cornerRadius: 5)
+                    .stroke(accent.opacity(0.45), lineWidth: 0.9)
+            )
+            .cornerRadius(5)
+        }
+        .buttonStyle(.plain)
+        .launcherHover(accent)
+        .help("Pokaż zmiany ostatniej wersji wewnątrz launchera")
+    }
+
+    private func fullChangelogWebButton(accent: Color, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            HStack(spacing: 3.5) {
+                Image(systemName: "arrow.up.right.square")
+                    .font(.system(size: 8.8, weight: .semibold))
+                Text("Pełny changelog")
+                    .font(.system(size: 9.0, weight: .bold))
+                    .lineLimit(1)
+            }
+            .foregroundColor(.white.opacity(0.88))
+            .padding(.horizontal, 7)
+            .frame(height: 22)
+            .background(Color.white.opacity(0.08))
+            .overlay(
+                RoundedRectangle(cornerRadius: 5)
+                    .stroke(Color.white.opacity(0.16), lineWidth: 0.9)
+            )
+            .cornerRadius(5)
+        }
+        .buttonStyle(.plain)
+        .launcherHover(accent)
+        .help("Otwórz pełny CHANGELOG.md na GitHubie")
     }
 
     private func accessibilityReminderCard() -> some View {

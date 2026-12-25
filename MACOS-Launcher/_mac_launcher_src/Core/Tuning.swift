@@ -30,8 +30,10 @@ enum Tuning {
     static let macClientManifestURL = "https://github.com/barbeldsgn/xxxOTS-Launcher-unofficial/releases/download/game-release/mac_client.json"
     /// Opcjonalna zmienna środowiskowa nadpisująca URL `mac_client.json` (np. do lokalnych testów na `http://127.0.0.1:8080/mac_client.json`).
     static let macClientManifestEnvVar = "XXXOTS_MAC_CLIENT_JSON_URL"
-    /// Nazwa Darwin Notification dla natychmiastowego Live-Reload 8/8 opcji w działającym `game.app`.
+    /// Nazwa Darwin Notification dla natychmiastowego Live-Reload opcji `mac_options.cfg` w działającym `game.app`.
     static let macOptionsChangedNotification = "com.xxxots.launcher.macOptionsChanged"
+    /// Nazwa Darwin Notification dla przycisku „Wymuś na otwartych oknach” (rozmiar, pozycja i monitor okna gry).
+    static let macWindowGeometryApplyNotification = "com.xxxots.launcher.macWindowGeometryApply"
     /// Bezpośredni link do panelu Ustawienia systemowe → Prywatność i ochrona → Dostępność.
     static let accessibilitySettingsURL = "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility"
 
@@ -63,6 +65,18 @@ enum Tuning {
     static let emptySHA256 = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
     static let barbelModsManifestURL = "https://github.com/barbeldsgn/xxxOTS-Client-unofficial/releases/latest/download/mods-manifest.json"
     static let barbelModsRepoURL = "https://github.com/barbeldsgn/xxxOTS-Client-unofficial"
+    static let launcherChangelogRawURL = "https://raw.githubusercontent.com/barbeldsgn/xxxOTS-Launcher-unofficial/main/CHANGELOG.md"
+    static let launcherChangelogWebURL = "https://github.com/barbeldsgn/xxxOTS-Launcher-unofficial/blob/main/CHANGELOG.md"
+    static let barbelModsChangelogRawURL = "https://raw.githubusercontent.com/barbeldsgn/xxxOTS-Client-unofficial/main/CHANGELOG.md"
+    static let barbelModsChangelogWebURL = "https://github.com/barbeldsgn/xxxOTS-Client-unofficial/blob/main/CHANGELOG.md"
+    static let gameEngineChangelogRawURL = "https://raw.githubusercontent.com/barbeldsgn/xxxOTS-Launcher-unofficial/main/CHANGELOG.md"
+    static let gameEngineChangelogWebURL = "https://github.com/barbeldsgn/xxxOTS-Launcher-unofficial/blob/main/CHANGELOG.md"
+    static let allowedChangelogURLPrefixes: [String] = [
+        "https://raw.githubusercontent.com/barbeldsgn/xxxOTS-Launcher-unofficial/",
+        "https://raw.githubusercontent.com/barbeldsgn/xxxOTS-Client-unofficial/"
+    ]
+    static let maxChangelogBytes: Int64 = 524_288
+    static let changelogTimeout: TimeInterval = 8.0
     static let allowedBarbelModsURLPrefixes: [String] = [
         "https://raw.githubusercontent.com/barbeldsgn/xxxOTS-Client-unofficial/",
         "https://github.com/barbeldsgn/xxxOTS-Client-unofficial/"

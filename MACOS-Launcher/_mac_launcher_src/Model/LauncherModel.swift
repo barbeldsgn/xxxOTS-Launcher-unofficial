@@ -132,6 +132,10 @@ final class LauncherModel: ObservableObject {
     @Published var localGameAppBuildDate: String? = nil
     @Published var showAccessibilityReminder: Bool = false
     @Published var accessibilityReminderApps: [String] = []
+    @Published var changelogModalRequest: ChangelogModalRequest? = nil
+    @Published var activeChangelogSource: ChangelogSource = .launcher
+    @Published var changelogLoadState: ChangelogLoadState = .idle
+    @Published var connectedScreens: [ConnectedDisplayInfo] = []
 
     let httpClient = RangeHTTPClient()
     let launchedFromGameExit: Bool = CommandLine.arguments.contains("--from-game-exit")
@@ -168,6 +172,9 @@ final class LauncherModel: ObservableObject {
     let startupCheckLock = NSLock()
     var isRunningStartupCheck = false
     var hasStartedInitialServerRefresh = false
+    let changelogCacheLock = NSLock()
+    var changelogRawCache: [ChangelogSource: String] = [:]
+    var changelogLoadGeneration: UInt64 = 0
 
     private let cancelLock = NSLock()
     private var cancelRequested = false
@@ -179,10 +186,15 @@ final class LauncherModel: ObservableObject {
     var refreshGeneration: [String: UInt64] = [:]
 
     var workspaceTokens: [NSObjectProtocol] = []
+    private var screenParametersToken: NSObjectProtocol? = nil
     var runningFallbackTimer: Timer? = nil
     var offlineRetryTimer: Timer? = nil
     var pendingRunningWorkItem: DispatchWorkItem? = nil
     var previousTotalRunningCount: Int = 0
+
+    var totalRunningClientCount: Int {
+        profiles.reduce(0) { $0 + (runningCounts[$1.id] ?? 0) }
+    }
 
     var selectedProfile: ServerProfile {
         profiles.first(where: { $0.id == selectedId }) ?? profiles[0]
@@ -214,6 +226,8 @@ final class LauncherModel: ObservableObject {
         loadAppOptions()
         loadProtectionRules()
         selectedId = (appOptions.defaultServerId == "ultra") ? "ultra" : "long"
+        refreshConnectedScreens()
+        setupScreenParametersObserver()
         refreshLocalGameAppVersionDisplay()
         updateRunningCounts(notifyOnAllClosed: false)
         setupRunningObservers()
@@ -258,6 +272,53 @@ final class LauncherModel: ObservableObject {
         let wsnc = NSWorkspace.shared.notificationCenter
         for tok in workspaceTokens {
             wsnc.removeObserver(tok)
+        }
+        if let screenTok = screenParametersToken {
+            NotificationCenter.default.removeObserver(screenTok)
+        }
+    }
+
+    private func setupScreenParametersObserver() {
+        screenParametersToken = NotificationCenter.default.addObserver(
+            forName: NSApplication.didChangeScreenParametersNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            self?.refreshConnectedScreens()
+        }
+    }
+
+    func refreshConnectedScreens() {
+        let buildList = { () -> [ConnectedDisplayInfo] in
+            let screens = NSScreen.screens
+            return screens.enumerated().map { idx, screen in
+                let rawNum = screen.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber
+                let displayId = rawNum?.uint32Value ?? UInt32(idx + 1)
+                let vis = screen.visibleFrame
+                let name = WindowGeometryPresets.sanitizeMonitorName(screen.localizedName)
+                return ConnectedDisplayInfo(
+                    displayId: displayId,
+                    index: idx,
+                    localizedName: name.isEmpty ? "Monitor \(idx + 1)" : name,
+                    visibleWidth: max(1, Int(floor(vis.size.width))),
+                    visibleHeight: max(1, Int(floor(vis.size.height))),
+                    backingScaleFactor: Double(screen.backingScaleFactor),
+                    isPrimary: idx == 0
+                )
+            }
+        }
+        if Thread.isMainThread {
+            let next = buildList()
+            if connectedScreens != next {
+                connectedScreens = next
+            }
+        } else {
+            DispatchQueue.main.async {
+                let next = buildList()
+                if self.connectedScreens != next {
+                    self.connectedScreens = next
+                }
+            }
         }
     }
 
@@ -488,7 +549,19 @@ final class LauncherModel: ObservableObject {
             nil,
             true
         )
-        log("Live-Reload 8/8: wysłano Darwin Notification (\(Tuning.macOptionsChangedNotification)).")
+        log("Live-Reload: wysłano Darwin Notification (\(Tuning.macOptionsChangedNotification)).")
+    }
+
+    func postMacWindowGeometryApplyDarwinNotification() {
+        let name = CFNotificationName(rawValue: Tuning.macWindowGeometryApplyNotification as CFString)
+        CFNotificationCenterPostNotification(
+            CFNotificationCenterGetDarwinNotifyCenter(),
+            name,
+            nil,
+            nil,
+            true
+        )
+        log("Okno gry: wysłano Darwin Notification (\(Tuning.macWindowGeometryApplyNotification)) do otwartych okien.")
     }
 
     func openAccessibilitySettings() {
@@ -539,8 +612,8 @@ final class LauncherModel: ObservableObject {
             updateMeta { $0.pendingLayoutTransition = dir }
         }
         saveAndApplyAppOptions()
-        if !prevAutoGameApp && nextOptions.autoUpdateGameApp {
-            checkAndApplyGameAppUpdateIfNeeded(forceRefresh: true, isManual: false)
+        if prevAutoGameApp != nextOptions.autoUpdateGameApp {
+            refreshAll(includeLauncherUpdate: false)
         }
     }
 
@@ -551,7 +624,7 @@ final class LauncherModel: ObservableObject {
         do {
             let data = try enc.encode(optsSnapshot)
             try data.write(to: optionsMetaURL, options: .atomic)
-            log("Zapisano ustawienia (mysz=\(optsSnapshot.fixMouseScaling ? "ON" : "OFF"), MC/XLog=\(optsSnapshot.customMcForceExit ? "ON" : "OFF"), Ctrl↔Cmd=\(optsSnapshot.swapCtrlCmd ? "ON" : "OFF"), rotCtrl=\(optsSnapshot.rotateCtrlOnly ? "ON" : "OFF"), sepHK=\(optsSnapshot.separateHotkeyMods ? "ON" : "OFF"), ⌘Text=\(optsSnapshot.keepCmdTextShortcuts ? "ON" : "OFF"), ⌃Text=\(optsSnapshot.allowCtrlTextShortcuts ? "ON" : "OFF"), Ctrl+Strzałki=\(optsSnapshot.blockCtrlArrows ? "ON" : "OFF"), autoClose=\(optsSnapshot.autoCloseOnPlay ? "ON" : "OFF"), relaunch=\(optsSnapshot.relaunchOnClientsClosed ? "ON" : "OFF"), reactivate=\(optsSnapshot.reactivateOnClientsClosed ? "ON" : "OFF"), autoUpd=\(optsSnapshot.autoCheckLauncherUpdates ? "ON" : "OFF"), autoGameApp=\(optsSnapshot.autoUpdateGameApp ? "ON" : "OFF"), barbelLong=\(optsSnapshot.enableBarbelModsLong ? "ON" : "OFF"), barbelUltra=\(optsSnapshot.enableBarbelModsUltra ? "ON" : "OFF"), def=\(optsSnapshot.defaultServerId), single=\(optsSnapshot.singleServerMode ? "ON" : "OFF"))")
+            log("Zapisano ustawienia (mysz=\(optsSnapshot.fixMouseScaling ? "ON" : "OFF"), MC/XLog=\(optsSnapshot.customMcForceExit ? "ON" : "OFF"), Ctrl↔Cmd=\(optsSnapshot.swapCtrlCmd ? "ON" : "OFF"), rotCtrl=\(optsSnapshot.rotateCtrlOnly ? "ON" : "OFF"), sepHK=\(optsSnapshot.separateHotkeyMods ? "ON" : "OFF"), ⌘Text=\(optsSnapshot.keepCmdTextShortcuts ? "ON" : "OFF"), ⌃Text=\(optsSnapshot.allowCtrlTextShortcuts ? "ON" : "OFF"), Ctrl+Strzałki=\(optsSnapshot.blockCtrlArrows ? "ON" : "OFF"), okno=\(optsSnapshot.windowResolutionPreset)/\(optsSnapshot.windowMonitorMode)/\(optsSnapshot.windowPositionMode)/multiPos=\(optsSnapshot.windowPositionMultiMonitor ? "ON" : "OFF"), preload=\(optsSnapshot.preloadMapSprites)/\(optsSnapshot.preloadRamLimitGb)GB/mcRed=\(optsSnapshot.preloadMcReduceRam ? "\(optsSnapshot.preloadMcRamLimitGb)GB" : "OFF"), autoClose=\(optsSnapshot.autoCloseOnPlay ? "ON" : "OFF"), relaunch=\(optsSnapshot.relaunchOnClientsClosed ? "ON" : "OFF"), reactivate=\(optsSnapshot.reactivateOnClientsClosed ? "ON" : "OFF"), autoUpd=\(optsSnapshot.autoCheckLauncherUpdates ? "ON" : "OFF"), autoGameApp=\(optsSnapshot.autoUpdateGameApp ? "ON" : "OFF"), barbelLong=\(optsSnapshot.enableBarbelModsLong ? "ON" : "OFF"), barbelUltra=\(optsSnapshot.enableBarbelModsUltra ? "ON" : "OFF"), def=\(optsSnapshot.defaultServerId), single=\(optsSnapshot.singleServerMode ? "ON" : "OFF"))")
         } catch {
             log("BŁĄD zapisu launcher_mac_options.json: \(error.localizedDescription)")
         }
@@ -565,13 +638,21 @@ final class LauncherModel: ObservableObject {
             gameAppUpdateLock.lock()
             deferredGameAppManifest = nil
             gameAppUpdateLock.unlock()
-            templateManifestLock.lock()
-            cachedRemoteTemplateManifest = nil
-            templateManifestLock.unlock()
+            invalidateRemoteGameAppManifestCache()
             remoteGameAppManifest = nil
             if !gameAppUpdateStage.isActive {
                 gameAppUpdateStage = .idle
                 gameAppUpdateStatusText = ""
+            }
+            for p in profiles {
+                if var st = states[p.id], st.gameAppNeedsUpdate {
+                    st.deltaDownloadBytes = max(0, st.deltaDownloadBytes - st.gameAppDeltaDownloadBytes)
+                    st.deltaFilesCount = max(0, st.deltaFilesCount - 1)
+                    st.gameAppNeedsUpdate = false
+                    st.gameAppDeltaDownloadBytes = 0
+                    st.gameAppRemoteVersion = nil
+                    states[p.id] = st
+                }
             }
         }
 
@@ -579,42 +660,22 @@ final class LauncherModel: ObservableObject {
             writeRuntimeOptionsConfig(for: p)
         }
         postMacOptionsChangedDarwinNotification()
-
-        guard optsSnapshot.autoUpdateGameApp else {
-            return
-        }
-
-        let runningSnapshot = runningCounts
-        DispatchQueue.global(qos: .userInitiated).async {
-            if self.isBusyNow() {
-                self.log("Inna operacja w toku — pomijam weryfikację/przebudowę .app po zmianie opcji.")
-                return
-            }
-            let fm = FileManager.default
-            for p in self.profiles {
-                if self.isBusyNow() {
-                    self.log("Inna operacja w toku — pomijam weryfikację/przebudowę \(p.appName).")
-                    return
-                }
-                let isRunning = (runningSnapshot[p.id] ?? 0) > 0
-                    || !NSRunningApplication.runningApplications(withBundleIdentifier: p.bundleId).isEmpty
-                if isRunning {
-                    self.log("Pominięto weryfikację/przebudowę \(p.appName) — okno gry jest uruchomione (opcje przeładowane na żywo).")
-                    continue
-                }
-                let dir = self.folderURL(for: p)
-                if fm.fileExists(atPath: dir.appendingPathComponent("init.lua").path) {
-                    _ = self.ensureHealthyApp(for: p, rebuildLog: "Przebudowa \(p.appName) po zmianie opcji...")
-                    self.writeRuntimeOptionsConfig(for: p)
-                }
-            }
-        }
     }
 
     func writeRuntimeOptionsConfig(for p: ServerProfile) {
         let dir = folderURL(for: p)
         guard FileManager.default.fileExists(atPath: dir.path) else { return }
         let opts = currentOptions()
+        let res = WindowGeometryPresets.normalizeResolution(opts.windowResolutionPreset)
+        let monMode = WindowGeometryPresets.normalizeMonitorMode(opts.windowMonitorMode)
+        let monId: UInt32 = (monMode == "display") ? opts.windowMonitorId : 0
+        let monName: String = (monMode == "display") ? WindowGeometryPresets.sanitizeMonitorName(opts.windowMonitorName) : ""
+        let posMode = WindowGeometryPresets.normalizePosition(opts.windowPositionMode)
+        let posMulti = opts.windowPositionMultiMonitor ? 1 : 0
+        let preloadMode = MapPreloadPresets.normalizeMode(opts.preloadMapSprites)
+        let preloadMainGb = MapPreloadPresets.normalizeMainRamGb(opts.preloadRamLimitGb)
+        let preloadMcReduce = opts.preloadMcReduceRam ? 1 : 0
+        let preloadMcGb = MapPreloadPresets.normalizeMcRamGb(opts.preloadMcRamLimitGb, mainLimitGb: preloadMainGb)
         let cfg = """
 fix_mouse_scaling=\(opts.fixMouseScaling ? 1 : 0)
 custom_mc_force_exit=\(opts.customMcForceExit ? 1 : 0)
@@ -624,6 +685,16 @@ separate_hotkey_mods=\(opts.separateHotkeyMods ? 1 : 0)
 keep_cmd_text_shortcuts=\(opts.keepCmdTextShortcuts ? 1 : 0)
 allow_ctrl_text_shortcuts=\(opts.allowCtrlTextShortcuts ? 1 : 0)
 block_ctrl_arrows=\(opts.blockCtrlArrows ? 1 : 0)
+window_resolution=\(res)
+window_monitor_mode=\(monMode)
+window_monitor_id=\(monId)
+window_monitor_name=\(monName)
+window_position=\(posMode)
+window_position_multi_monitor=\(posMulti)
+preload_map_sprites=\(preloadMode)
+preload_ram_limit_gb=\(preloadMainGb)
+preload_mc_reduce_ram=\(preloadMcReduce)
+preload_mc_ram_limit_gb=\(preloadMcGb)
 """
         do {
             try cfg.write(to: dir.appendingPathComponent("mac_options.cfg"), atomically: true, encoding: .utf8)

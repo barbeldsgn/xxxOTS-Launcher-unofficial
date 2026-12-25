@@ -9,7 +9,7 @@
     "build": "vite build",
     "preview": "vite preview",
     "lint": "tsc --noEmit",
-    "test": "npx --yes tsx --test src/utils/barbelMods.test.ts",
+    "test": "npx --yes tsx --test src/utils/barbelMods.test.ts src/utils/changelogParser.test.ts",
     "tauri": "npx --yes @tauri-apps/cli@^2",
     "build:win": "npx --yes @tauri-apps/cli@^2 build --bundles nsis"
   },

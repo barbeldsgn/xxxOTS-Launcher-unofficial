@@ -1,0 +1,309 @@
+name: Watch Admin EXE (Radar)
+
+on:
+  schedule:
+    - cron: '17 */12 * * *'
+  workflow_dispatch:
+    inputs:
+      force_report:
+        description: 'Wygeneruj bezpieczny raport [TEST] (nie zmienia baseline ani istniejącego alertu)'
+        type: boolean
+        required: false
+        default: false
+      reset_baseline:
+        description: 'Zresetuj baseline po cichu (ignoruje GHA Cache i zapisuje świeży stan Long/ULTRA)'
+        type: boolean
+        required: false
+        default: false
+
+permissions:
+  contents: read
+  issues: write
+
+concurrency:
+  group: watch-admin-exe
+  cancel-in-progress: false
+
+jobs:
+  watch-admin-exe:
+    name: Monitor Naroxx Long & ULTRA OTClient .exe
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+
+    steps:
+      - name: Initialize runner temp directories
+        shell: bash
+        run: |
+          set -euo pipefail
+          IN_DIR="${RUNNER_TEMP}/exe-radar-in"
+          OUT_DIR="${RUNNER_TEMP}/exe-radar-out"
+          CACHE_DIR="${RUNNER_TEMP}/exe-radar-cache"
+          mkdir -p "$IN_DIR" "$OUT_DIR" "$CACHE_DIR"
+          {
+            echo "RADAR_IN_DIR=${IN_DIR}"
+            echo "RADAR_OUT_DIR=${OUT_DIR}"
+            echo "RADAR_CACHE_DIR=${CACHE_DIR}"
+          } >> "$GITHUB_ENV"
+
+      - name: Checkout repository
+        uses: actions/checkout@v5
+
+      - name: Ensure required repository labels exist
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          EXISTING_JSON="$(gh label list --repo "$GITHUB_REPOSITORY" --limit 200 --json name)"
+          python3 - "$EXISTING_JSON" "$GITHUB_REPOSITORY" <<'PYEOF'
+          import json
+          import subprocess
+          import sys
+
+          existing = {item["name"].lower() for item in json.loads(sys.argv[1])}
+          repo = sys.argv[2]
+          required = [
+              ("exe-radar", "D93F0B", "Alerty radaru zmian binarki .exe admina (Long & ULTRA)"),
+              ("game-app", "1D76DB", "Silnik gry macOS game.app / OTClient"),
+              ("exe-radar-state", "6E7781", "Trwaly zamkniety Issue stanu wewnetrznego EXE Radaru"),
+              ("exe-radar-test", "FBCA04", "Raport testowy EXE Radaru (force_report)"),
+          ]
+          for name, color, desc in required:
+              if name.lower() not in existing:
+                  print(f"Tworzenie etykiety '{name}'...")
+                  subprocess.run(
+                      [
+                          "gh", "label", "create", name,
+                          "--repo", repo,
+                          "--color", color,
+                          "--description", desc,
+                      ],
+                      check=True,
+                  )
+          PYEOF
+
+      - name: Restore GHA Cache state (skipped on reset_baseline)
+        if: ${{ inputs.reset_baseline != true }}
+        uses: actions/cache/restore@v5
+        with:
+          path: ${{ runner.temp }}/exe-radar-cache
+          key: exe-radar-state-v1-${{ github.run_id }}
+          restore-keys: |
+            exe-radar-state-v1-
+
+      - name: Fetch state Issue and open real alert Issue
+        id: github_state
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          STATE_JSON="$(gh issue list --repo "$GITHUB_REPOSITORY" --state all --label "exe-radar-state" --limit 10 --json number,state,updatedAt,body)"
+          ALERTS_JSON="$(gh issue list --repo "$GITHUB_REPOSITORY" --state open --label "exe-radar" --limit 20 --json number,title,body,updatedAt,labels)"
+
+          python3 - "$STATE_JSON" "$ALERTS_JSON" "$RADAR_IN_DIR" "$GITHUB_OUTPUT" <<'PYEOF'
+          import json
+          import sys
+          from pathlib import Path
+
+          state_issues = json.loads(sys.argv[1])
+          open_alerts = json.loads(sys.argv[2])
+          in_dir = Path(sys.argv[3])
+          out_path = Path(sys.argv[4])
+
+          # Pick most recently updated state Issue (primary source of truth)
+          state_issues.sort(key=lambda x: x.get("updatedAt") or "", reverse=True)
+          state_num = ""
+          state_status = ""
+          if state_issues:
+              chosen_state = state_issues[0]
+              state_num = str(chosen_state["number"])
+              state_status = str(chosen_state.get("state") or "")
+              (in_dir / "state_issue_body.md").write_text(chosen_state.get("body") or "", encoding="utf-8")
+
+          # Pick most recently updated OPEN real alert Issue (exclude [TEST] issues labeled exe-radar-test)
+          real_alerts = [
+              iss for iss in open_alerts
+              if "exe-radar-test" not in {lbl.get("name", "").lower() for lbl in (iss.get("labels") or [])}
+          ]
+          real_alerts.sort(key=lambda x: x.get("updatedAt") or "", reverse=True)
+          alert_num = ""
+          if real_alerts:
+              chosen_alert = real_alerts[0]
+              alert_num = str(chosen_alert["number"])
+              (in_dir / "open_alert_title.txt").write_text(chosen_alert.get("title") or "", encoding="utf-8")
+              (in_dir / "open_alert_body.md").write_text(chosen_alert.get("body") or "", encoding="utf-8")
+
+          with out_path.open("a", encoding="utf-8") as out:
+              out.write(f"state_issue_number={state_num}\n")
+              out.write(f"state_issue_state={state_status}\n")
+              out.write(f"open_alert_number={alert_num}\n")
+
+          print(f"State Issue: #{state_num or 'none'} ({state_status or 'n/a'}) | Open real alert: #{alert_num or 'none'}")
+          PYEOF
+
+      - name: Run EXE Radar analyzer (Long & ULTRA)
+        id: radar
+        shell: bash
+        env:
+          FORCE_REPORT: ${{ inputs.force_report == true && '1' || '0' }}
+          RESET_BASELINE: ${{ inputs.reset_baseline == true && '1' || '0' }}
+          RUN_URL: https://github.com/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          set -euo pipefail
+          ARGS=(
+            --out-dir "$RADAR_OUT_DIR"
+            --run-url "$RUN_URL"
+          )
+
+          if [ -f "${RADAR_IN_DIR}/state_issue_body.md" ]; then
+            ARGS+=(--state-issue-body "${RADAR_IN_DIR}/state_issue_body.md")
+          fi
+
+          if [ "$RESET_BASELINE" != "1" ] && [ -f "${RADAR_CACHE_DIR}/state.json" ]; then
+            ARGS+=(--cache-state "${RADAR_CACHE_DIR}/state.json")
+          fi
+
+          if [ -f "${RADAR_IN_DIR}/open_alert_body.md" ]; then
+            ARGS+=(--open-alert-body "${RADAR_IN_DIR}/open_alert_body.md")
+          fi
+
+          if [ -f "${RADAR_IN_DIR}/open_alert_title.txt" ]; then
+            OPEN_TITLE="$(cat "${RADAR_IN_DIR}/open_alert_title.txt")"
+            ARGS+=(--open-alert-title "$OPEN_TITLE")
+          fi
+
+          if [ "$FORCE_REPORT" = "1" ]; then
+            ARGS+=(--force-report)
+          fi
+
+          if [ "$RESET_BASELINE" = "1" ]; then
+            ARGS+=(--reset-baseline)
+          fi
+
+          python3 .github/scripts/exe_radar.py "${ARGS[@]}"
+
+          python3 - "${RADAR_OUT_DIR}/decision.json" "$GITHUB_OUTPUT" <<'PYEOF'
+          import json
+          import sys
+
+          data = json.load(open(sys.argv[1], encoding="utf-8"))
+          with open(sys.argv[2], "a", encoding="utf-8") as out:
+              out.write(f"action={data['action']}\n")
+              out.write(f"update_state={'true' if data['update_state'] else 'false'}\n")
+              out.write(f"has_artifact={'true' if data['has_artifact'] else 'false'}\n")
+              out.write(f"effective_severity={data['effective_severity']}\n")
+              out.write(f"ghidra_targets_count={data['ghidra_targets_count']}\n")
+          PYEOF
+
+      - name: Upload radar report artifact (report.md, report.json, ghidra_targets.txt)
+        if: ${{ steps.radar.outputs.has_artifact == 'true' }}
+        uses: actions/upload-artifact@v6
+        with:
+          name: exe-radar-report-${{ github.run_id }}
+          path: ${{ runner.temp }}/exe-radar-out/artifact
+          retention-days: 14
+          if-no-files-found: error
+
+      - name: Publish or update Alert Issue
+        if: ${{ steps.radar.outputs.action == 'create_alert' || steps.radar.outputs.action == 'update_alert' || steps.radar.outputs.action == 'create_test_alert' }}
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RADAR_ACTION: ${{ steps.radar.outputs.action }}
+          OPEN_ALERT_NUMBER: ${{ steps.github_state.outputs.open_alert_number }}
+        run: |
+          set -euo pipefail
+          TITLE="$(tr -d '\r\n' < "${RADAR_OUT_DIR}/alert_title.txt")"
+
+          if [ "$RADAR_ACTION" = "create_alert" ]; then
+            echo "Tworzenie nowego alertu exe-radar..."
+            gh issue create \
+              --repo "$GITHUB_REPOSITORY" \
+              --title "$TITLE" \
+              --body-file "${RADAR_OUT_DIR}/alert_body.md" \
+              --label "exe-radar" \
+              --label "game-app"
+          elif [ "$RADAR_ACTION" = "update_alert" ]; then
+            if [ -z "$OPEN_ALERT_NUMBER" ]; then
+              echo "Brak numeru otwartego alertu — tworzenie nowego ticketa..."
+              gh issue create \
+                --repo "$GITHUB_REPOSITORY" \
+                --title "$TITLE" \
+                --body-file "${RADAR_OUT_DIR}/alert_body.md" \
+                --label "exe-radar" \
+                --label "game-app"
+            else
+              echo "Aktualizacja otwartego alertu #${OPEN_ALERT_NUMBER}..."
+              gh issue edit "$OPEN_ALERT_NUMBER" \
+                --repo "$GITHUB_REPOSITORY" \
+                --title "$TITLE" \
+                --body-file "${RADAR_OUT_DIR}/alert_body.md"
+              gh issue comment "$OPEN_ALERT_NUMBER" \
+                --repo "$GITHUB_REPOSITORY" \
+                --body-file "${RADAR_OUT_DIR}/alert_comment.md"
+            fi
+          elif [ "$RADAR_ACTION" = "create_test_alert" ]; then
+            echo "Tworzenie osobnego raportu testowego [TEST] (etykieta exe-radar-test)..."
+            gh issue create \
+              --repo "$GITHUB_REPOSITORY" \
+              --title "$TITLE" \
+              --body-file "${RADAR_OUT_DIR}/alert_body.md" \
+              --label "exe-radar" \
+              --label "exe-radar-test" \
+              --label "game-app"
+          fi
+
+      - name: Persist updated state to closed exe-radar-state Issue
+        if: ${{ steps.radar.outputs.update_state == 'true' }}
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          STATE_ISSUE_NUMBER: ${{ steps.github_state.outputs.state_issue_number }}
+          STATE_ISSUE_STATE: ${{ steps.github_state.outputs.state_issue_state }}
+        run: |
+          set -euo pipefail
+          if [ -n "$STATE_ISSUE_NUMBER" ]; then
+            echo "Aktualizacja zamkniętego Issue stanu #${STATE_ISSUE_NUMBER}..."
+            gh issue edit "$STATE_ISSUE_NUMBER" \
+              --repo "$GITHUB_REPOSITORY" \
+              --body-file "${RADAR_OUT_DIR}/state_issue_body.md"
+            if [ "$STATE_ISSUE_STATE" != "CLOSED" ]; then
+              gh issue close "$STATE_ISSUE_NUMBER" \
+                --repo "$GITHUB_REPOSITORY" \
+                --reason "not planned"
+            fi
+          else
+            echo "Tworzenie nowego zamkniętego Issue stanu (exe-radar-state)..."
+            NEW_URL="$(gh issue create \
+              --repo "$GITHUB_REPOSITORY" \
+              --title "[Internal] EXE Radar State (Long & ULTRA)" \
+              --body-file "${RADAR_OUT_DIR}/state_issue_body.md" \
+              --label "exe-radar-state")"
+            NEW_NUM="${NEW_URL##*/}"
+            echo "Zamykanie Issue stanu #${NEW_NUM}..."
+            gh issue close "$NEW_NUM" \
+              --repo "$GITHUB_REPOSITORY" \
+              --reason "not planned"
+          fi
+
+          cp "${RADAR_OUT_DIR}/state.json" "${RADAR_CACHE_DIR}/state.json"
+
+      - name: Save updated state to GHA Cache
+        if: ${{ steps.radar.outputs.update_state == 'true' }}
+        uses: actions/cache/save@v5
+        with:
+          path: ${{ runner.temp }}/exe-radar-cache
+          key: exe-radar-state-v1-${{ github.run_id }}
+
+      - name: Write GitHub Step Summary
+        if: always()
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ -f "${RADAR_OUT_DIR}/step_summary.md" ]; then
+            cat "${RADAR_OUT_DIR}/step_summary.md" >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "## XXXOTS Admin EXE Radar" >> "$GITHUB_STEP_SUMMARY"
+            echo "Bieg zakończył się błędem przed wygenerowaniem podsumowania — sprawdź logi kroku \`Run EXE Radar analyzer\`." >> "$GITHUB_STEP_SUMMARY"
+          fi

@@ -18,7 +18,16 @@ source "$UPSTREAM_CONF"
 
 WORK_DIR="${WORK_DIR:-${SCRIPT_DIR}/.work}"
 OUT_DIR="${OUT_DIR:-${SCRIPT_DIR}/dist}"
-BUILD_VERSION="${MAC_CLIENT_VERSION}"
+CHANGELOG_FILE="${SCRIPT_DIR}/../../CHANGELOG.md"
+CHANGELOG_TOOL="${SCRIPT_DIR}/../../.github/scripts/changelog_tool.py"
+if [ -n "${MAC_CLIENT_VERSION:-}" ]; then
+  BUILD_VERSION="${MAC_CLIENT_VERSION}"
+elif [ -f "$CHANGELOG_FILE" ] && [ -f "$CHANGELOG_TOOL" ] && command -v python3 >/dev/null 2>&1; then
+  BUILD_VERSION="$(GITHUB_OUTPUT="" python3 "$CHANGELOG_TOOL" resolve-game-app --changelog "$CHANGELOG_FILE" | awk -F= '/^game_app_version=/{print $2; exit}')"
+  BUILD_VERSION="${BUILD_VERSION:-0.0.0-dev}"
+else
+  BUILD_VERSION="0.0.0-dev"
+fi
 TEMPLATE_URL="https://github.com/${GITHUB_RELEASE_REPO}/releases/download/${GAME_RELEASE_TAG}/${TEMPLATE_ARCHIVE_NAME}"
 VCPKG_DIR="${VCPKG_ROOT:-}"
 CLEAN_BUILD=0

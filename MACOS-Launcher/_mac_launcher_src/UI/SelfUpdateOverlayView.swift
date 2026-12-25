@@ -20,6 +20,7 @@ struct LauncherSelfUpdateOverlayView: View {
     let onCancelUpdate: () -> Void
     let onSkipUpdate: () -> Void
     let onOpenReleases: () -> Void
+    let onOpenChangelog: () -> Void
 
     @Environment(\.launcherAnimationsEnabled) private var animOn
     @State private var isHovered = false
@@ -391,24 +392,25 @@ struct LauncherSelfUpdateOverlayView: View {
                             // Dolna szuflada w ramce (info wersji lub pasek postepu Tibia-style)
                             VStack(spacing: 6) {
                                 if isUpdating {
-                                    ExeProgressBarView(
-                                        progress: progress,
-                                        totalBytes: bytesTotal,
-                                        speedMBps: speedMBps,
-                                        isUltra: isUltraTheme
-                                    )
-                                    .frame(width: 266, height: 22)
+                                    VStack(alignment: .center, spacing: 8) {
+                                        ExeProgressBarView(
+                                            progress: progress,
+                                            totalBytes: bytesTotal,
+                                            speedMBps: speedMBps,
+                                            isUltra: isUltraTheme,
+                                            barWidth: 260,
+                                            barHeight: 48
+                                        )
 
-                                    HStack {
                                         Text(bytesTotal > 0 ? "\(formatBytes(bytesDone)) / \(formatBytes(bytesTotal))" : (statusText.isEmpty ? "Przetwarzanie..." : statusText))
-                                            .font(.system(size: 10.5, weight: .semibold, design: .monospaced))
-                                            .foregroundColor(.white.opacity(0.80))
-                                        Spacer()
-                                        Text("\(Int((min(max(progress, 0), 1) * 100).rounded()))%")
-                                            .font(.system(size: 10.5, weight: .bold, design: .monospaced))
-                                            .foregroundColor(accentColor)
+                                            .font(.system(size: 11, weight: .semibold, design: .monospaced))
+                                            .monospacedDigit()
+                                            .foregroundColor(.white.opacity(0.84))
+                                            .multilineTextAlignment(.center)
+                                            .lineLimit(1)
+                                            .frame(maxWidth: .infinity, alignment: .center)
                                     }
-                                    .frame(width: 266)
+                                    .frame(width: 260)
                                 } else if let info = info {
                                     Text("WYKRYTO AKTUALIZACJĘ")
                                         .font(.system(size: 9.5, weight: .black))
@@ -480,6 +482,12 @@ struct LauncherSelfUpdateOverlayView: View {
                                         .tint(isUltraTheme ? .green : .orange)
                                         .controlSize(.small)
                                     }
+                                    Button("Co nowego?") {
+                                        onOpenChangelog()
+                                    }
+                                    .buttonStyle(.bordered)
+                                    .controlSize(.small)
+
                                     Button("Pobierz ręcznie (GitHub)") {
                                         onOpenReleases()
                                     }
@@ -503,17 +511,37 @@ struct LauncherSelfUpdateOverlayView: View {
                             .cornerRadius(7)
                         } else {
                             VStack(spacing: 6) {
-                                Button {
-                                    onSkipUpdate()
-                                } label: {
-                                    Text("Pomiń")
-                                        .font(.system(size: 11.5, weight: .semibold))
-                                        .foregroundColor(.white.opacity(0.80))
-                                        .frame(minWidth: 84)
+                                HStack(spacing: 8) {
+                                    Button {
+                                        onOpenChangelog()
+                                    } label: {
+                                        HStack(spacing: 5) {
+                                            Image(systemName: "doc.text.fill")
+                                                .font(.system(size: 10.5, weight: .bold))
+                                                .foregroundColor(accentColor)
+                                            Text("Co nowego?")
+                                                .font(.system(size: 11.5, weight: .bold))
+                                                .foregroundColor(.white.opacity(0.92))
+                                        }
+                                        .padding(.horizontal, 10)
+                                        .frame(minWidth: 104)
+                                    }
+                                    .buttonStyle(.bordered)
+                                    .controlSize(.small)
+                                    .launcherHover(accentColor)
+
+                                    Button {
+                                        onSkipUpdate()
+                                    } label: {
+                                        Text("Pomiń")
+                                            .font(.system(size: 11.5, weight: .semibold))
+                                            .foregroundColor(.white.opacity(0.80))
+                                            .frame(minWidth: 84)
+                                    }
+                                    .buttonStyle(.bordered)
+                                    .controlSize(.small)
+                                    .launcherHover(.white)
                                 }
-                                .buttonStyle(.bordered)
-                                .controlSize(.small)
-                                .launcherHover(.white)
 
                                 Text("Powiadomienie pojawi się ponownie przy kolejnym uruchomieniu launchera. Na stałe możesz je wyłączyć w Ustawieniach.")
                                     .font(.system(size: 10, weight: .medium))

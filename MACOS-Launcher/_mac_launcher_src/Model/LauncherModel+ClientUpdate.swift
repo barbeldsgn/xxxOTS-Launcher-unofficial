@@ -30,7 +30,13 @@ extension LauncherModel {
         }
 
         let cachedManifest = states[p.id]?.remoteManifest
-        let barbelEnabled = currentOptions().isBarbelModsEnabled(for: p.id)
+        let initialOfficialDeltaCount = states[p.id]?.officialDeltaFilesCount ?? 0
+        let initialGameAppNeedsUpdate = states[p.id]?.gameAppNeedsUpdate ?? false
+        let initialBarbelRemoteVersion = states[p.id]?.barbelModsRemoteVersion
+        let initialBarbelWikiDate = states[p.id]?.barbelModsWikiDate
+        let optsSnapshot = currentOptions()
+        let barbelEnabled = optsSnapshot.isBarbelModsEnabled(for: p.id)
+        let autoUpdateGameAppEnabled = optsSnapshot.autoUpdateGameApp
         resetCancelState()
 
         isBusy = true
@@ -86,7 +92,9 @@ extension LauncherModel {
             do {
                 let hasFilesOnDisk = fm.fileExists(atPath: destRoot.appendingPathComponent("init.lua").path)
                 let localStateBefore = self.loadLocalState(for: p)
-                let needOfficialCheck = !hasFilesOnDisk || localStateBefore.version != otc.version || (self.states[p.id]?.officialDeltaFilesCount ?? 0) > 0
+                let needOfficialCheck = !hasFilesOnDisk || localStateBefore.version != otc.version || initialOfficialDeltaCount > 0
+                let gameAppPendingNow = autoUpdateGameAppEnabled
+                    && (initialGameAppNeedsUpdate || !fm.fileExists(atPath: self.appURL(for: p).path))
 
                 var exeChanged = false
                 if needOfficialCheck {
@@ -353,16 +361,18 @@ extension LauncherModel {
                         return
                     }
 
-                    DispatchQueue.main.async {
-                        self.downloadBytesTotal = 0
-                        self.progressValue = 0.92
-                        self.progressLabel = "Weryfikacja i przygotowanie \(p.appName)..."
-                    }
-                    let appAlreadyExists = FileManager.default.fileExists(atPath: self.appURL(for: p).path)
-                    if self.currentOptions().autoUpdateGameApp {
-                        _ = self.ensureHealthyApp(for: p, rebuildLog: "Przebudowa i podpis \(p.appName) po aktualizacji...")
-                    } else if !appAlreadyExists {
-                        _ = self.syncBuildBlocking(for: p, allowNetworkDownload: false)
+                    if !gameAppPendingNow {
+                        DispatchQueue.main.async {
+                            self.downloadBytesTotal = 0
+                            self.progressValue = 0.92
+                            self.progressLabel = "Weryfikacja i przygotowanie \(p.appName)..."
+                        }
+                        let appAlreadyExists = fm.fileExists(atPath: self.appURL(for: p).path)
+                        if autoUpdateGameAppEnabled {
+                            _ = self.ensureHealthyApp(for: p, rebuildLog: "Przebudowa i podpis \(p.appName) po aktualizacji...")
+                        } else if !appAlreadyExists {
+                            _ = self.syncBuildBlocking(for: p, allowNetworkDownload: false)
+                        }
                     }
 
                     if self.isCancelled() {
@@ -375,10 +385,75 @@ extension LauncherModel {
                     self.saveLocalVersion(otc.version, for: p)
                 }
 
+                // Faza aktualizacji silnika game.app (gdy wykryto nową wersję w game-release lub brakuje .app)
+                if gameAppPendingNow {
+                    if let gm = self.fetchRemoteClientManifest(forceRefresh: false, allowWhenCancelled: false) {
+                        let expectedSha = gm.templateSha256.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+                        let prevSha = self.readMacMeta().installedTemplateSha256[p.id]?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() ?? ""
+                        if prevSha != expectedSha || !fm.fileExists(atPath: self.appURL(for: p).path) {
+                            let expectedBytes = max(0, gm.templateSize ?? 0)
+                            let downloadStart = Date()
+                            DispatchQueue.main.async {
+                                self.progressValue = 0
+                                self.downloadBytesDone = 0
+                                self.downloadBytesTotal = expectedBytes
+                                self.downloadSpeedMBps = 0
+                                self.progressLabel = "Silnik game.app v\(gm.version)..."
+                            }
+
+                            _ = try self.ensureRemoteTemplateDownloaded(
+                                manifest: gm,
+                                allowWhenCancelled: false,
+                                onDownloadProgress: { done, total in
+                                    let elapsed = max(0.05, Date().timeIntervalSince(downloadStart))
+                                    let mbps = (Double(done) / (1024.0 * 1024.0)) / elapsed
+                                    let frac = total > 0 ? min(max(Double(done) / Double(total), 0), 1) : 0
+                                    DispatchQueue.main.async {
+                                        self.downloadBytesDone = done
+                                        self.downloadBytesTotal = total
+                                        self.progressValue = frac * 0.85
+                                        self.downloadSpeedMBps = mbps
+                                    }
+                                },
+                                onBeforeVerify: {
+                                    DispatchQueue.main.async {
+                                        self.downloadBytesTotal = 0
+                                        self.progressValue = 0.88
+                                        self.progressLabel = "Weryfikacja SHA-256 i podmiana \(p.appName)..."
+                                    }
+                                }
+                            )
+
+                            if self.isCancelled() {
+                                self.log("Aktualizacja silnika game.app (\(p.title)) została anulowana.")
+                                return
+                            }
+
+                            DispatchQueue.main.async {
+                                self.downloadBytesTotal = 0
+                                self.progressValue = 0.94
+                                self.progressLabel = "Podmiana i podpis \(p.appName)..."
+                            }
+                            let rebuilt = self.syncBuildBlocking(for: p, allowNetworkDownload: false, explicitManifest: gm)
+                            if rebuilt {
+                                self.writeRuntimeOptionsConfig(for: p)
+                                self.applyRuntimeClientIcon(for: p)
+                                self.refreshLocalGameAppVersionDisplay()
+                                self.markAccessibilityReminderNeeded(for: [p.appName])
+                                self.log("SUKCES (\(p.title)): Zaktualizowano silnik game.app do v\(gm.version).")
+                            } else {
+                                throw NSError(domain: "GAMEAPP", code: -18, userInfo: [NSLocalizedDescriptionKey: "Nie udało się podmienić paczki \(p.appName)."])
+                            }
+                        }
+                    } else if !fm.fileExists(atPath: self.appURL(for: p).path) {
+                        _ = self.syncBuildBlocking(for: p, allowNetworkDownload: false)
+                    }
+                }
+
                 // Faza BarbelMods (niezależny aktualizator nakładki SHA-256)
                 var installedBarbelVersion = self.loadBarbelModsLocalState(for: p)?.version
-                var remoteBarbelVersion = self.states[p.id]?.barbelModsRemoteVersion
-                var remoteBarbelWiki = self.states[p.id]?.barbelModsWikiDate
+                var remoteBarbelVersion = initialBarbelRemoteVersion
+                var remoteBarbelWiki = initialBarbelWikiDate
 
                 if barbelEnabled {
                     DispatchQueue.main.async {
@@ -526,6 +601,8 @@ extension LauncherModel {
                     st.barbelModsRemoteVersion = remoteBarbelVersion
                     st.barbelModsWikiDate = remoteBarbelWiki
                     st.barbelModsError = nil
+                    st.gameAppNeedsUpdate = false
+                    st.gameAppDeltaDownloadBytes = 0
                     st.cppExeChangedWarning = exeChanged
                     self.states[p.id] = st
                 }

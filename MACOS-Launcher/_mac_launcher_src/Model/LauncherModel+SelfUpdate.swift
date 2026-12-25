@@ -357,7 +357,7 @@ extension LauncherModel {
         return needed
     }
 
-    func checkForLauncherUpdate() {
+    func checkForLauncherUpdate(showOverlayIfAvailable: Bool = false) {
         guard currentOptions().autoCheckLauncherUpdates else { return }
 
         launcherUpdateCheckLock.lock()
@@ -390,12 +390,16 @@ extension LauncherModel {
                     DispatchQueue.main.async {
                         let isNewNotice = self.availableLauncherUpdate?.version != info.version
                         self.availableLauncherUpdate = info
+                        self.launcherUpdateError = nil
                         if isNewNotice {
                             let sizeHint = info.downloadBytes > 0 ? " (do pobrania: \(formatBytes(info.downloadBytes)))" : ""
                             self.log("Dostępna aktualizacja launchera: v\(info.version) (obecna v\(info.currentVersion))\(sizeHint).")
                         }
-                        // Odśwież w tej samej sesji NIGDY nie wyrzuca z powrotem na pełny ekran,
-                        // jeśli użytkownik pominął lub anulował tę wersję — zostaje tylko pigułka „Aktualizacja” w stopce.
+                        if showOverlayIfAvailable && !self.isBusy && !self.isApplyingLauncherUpdate {
+                            self.launcherUpdateDismissedVersion = nil
+                            self.showAppOptions = false
+                            self.startupPhase = .updateAvailable
+                        }
                     }
                 } else {
                     DispatchQueue.main.async {

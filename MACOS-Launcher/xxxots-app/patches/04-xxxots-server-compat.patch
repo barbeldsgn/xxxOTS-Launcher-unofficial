@@ -1,8 +1,8 @@
 diff --git a/src/client/game.cpp b/src/client/game.cpp
-index ab78b70..55d67f6 100644
+index 506fd70..0078c57 100644
 --- a/src/client/game.cpp
 +++ b/src/client/game.cpp
-@@ -2018,6 +2018,14 @@ void Game::soulsealFightAction(const uint16_t raceId)
+@@ -2011,6 +2011,14 @@ void Game::soulsealFightAction(const uint16_t raceId)
      m_protocolGame->sendSoulSealsAction(raceId);
  }
  
@@ -17,7 +17,7 @@ index ab78b70..55d67f6 100644
  void Game::sendStartOfflineTraining(const uint8_t skillType)
  {
      if (!canPerformGameAction())
-@@ -2326,6 +2334,18 @@ void Game::requestGetRewardDaily(const uint8_t bonusShrine, const std::map<uint1
+@@ -2319,6 +2327,18 @@ void Game::requestGetRewardDaily(const uint8_t bonusShrine, const std::map<uint1
      m_protocolGame->sendGetRewardDaily(bonusShrine, items);
  }
  
@@ -112,10 +112,10 @@ index 1e7d882..024ba1f 100644
      void sendStashStow(const Position& position, const uint16_t itemId, const uint32_t count, const uint8_t stackpos, const uint8_t action);
      void sendHighscoreInfo(uint8_t action, uint8_t category, uint32_t vocation, std::string_view world, uint8_t worldType, uint8_t battlEye, uint16_t page, uint8_t totalPages);
 diff --git a/src/client/protocolgameparse.cpp b/src/client/protocolgameparse.cpp
-index 422b4a1..490052d 100644
+index 307de60..c2e802f 100644
 --- a/src/client/protocolgameparse.cpp
 +++ b/src/client/protocolgameparse.cpp
-@@ -5050,32 +5050,47 @@ void ProtocolGame::parseTaskHuntingBasicData(const InputMessagePtr& msg)
+@@ -5044,32 +5044,47 @@ void ProtocolGame::parseTaskHuntingBasicData(const InputMessagePtr& msg)
          auto soulsealEntries = buildTaskBoardSoulsealEntries(readTaskBoardMasteredRaceIds(msg));
          g_lua.callGlobalField("g_game", "onSoulsealsData", soulsealEntries);
      } else {
@@ -173,7 +173,7 @@ index 422b4a1..490052d 100644
              break;
          }
          case Otc::PREY_TASK_STATE_INACTIVE:
-@@ -5084,8 +5099,9 @@ void ProtocolGame::parseTaskHuntingData(const InputMessagePtr& msg)
+@@ -5078,8 +5093,9 @@ void ProtocolGame::parseTaskHuntingData(const InputMessagePtr& msg)
          {
              const uint16_t creatures = msg->getU16();
              for (auto i = 0; i < creatures; ++i) {
@@ -185,7 +185,7 @@ index 422b4a1..490052d 100644
              }
              break;
          }
-@@ -5093,34 +5109,36 @@ void ProtocolGame::parseTaskHuntingData(const InputMessagePtr& msg)
+@@ -5087,34 +5103,36 @@ void ProtocolGame::parseTaskHuntingData(const InputMessagePtr& msg)
          {
              const uint16_t creatures = msg->getU16();
              for (auto i = 0; i < creatures; ++i) {

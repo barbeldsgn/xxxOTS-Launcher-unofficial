@@ -441,6 +441,8 @@ struct InlineOptionsView: View {
     let savedProtection: ProtectionRuleSet
     let isUltraTheme: Bool
     let anyClientRunning: Bool
+    let runningClientCount: Int
+    let connectedScreens: [ConnectedDisplayInfo]
     let logs: [LogLine]
     let onClearLogs: () -> Void
     let onSelectServerTheme: (String) -> Void
@@ -465,13 +467,19 @@ struct InlineOptionsView: View {
     let gameAppUpdateBytesDone: Int64
     let gameAppUpdateBytesTotal: Int64
     let canCheckGameAppUpdate: Bool
+    let hasGameAppUpdateAvailable: Bool
+    let availableLauncherVersion: String?
     let onCheckGameAppUpdate: () -> Void
+    let onOpenChangelog: (ChangelogSource, String?) -> Void
+    let onOpenFullChangelogWeb: (ChangelogSource) -> Void
     let showAccessibilityReminder: Bool
     let accessibilityReminderApps: [String]
     let onOpenAccessibilitySettings: () -> Void
     let onDismissAccessibilityReminder: () -> Void
     let saveAckToken: Int
+    let geometryApplyAckToken: Int
     let onRequestFullUninstall: () -> Void
+    let onForceApplyWindowGeometry: () -> Bool
     let onSave: () -> Void
 
     @Environment(\.launcherAnimationsEnabled) private var animOn
@@ -480,6 +488,9 @@ struct InlineOptionsView: View {
     @State private var newRuleMode: Int = 0
     @State private var showRestoreProtectionModal: Bool = false
     @State private var logCopiedFeedback: Bool = false
+    @State var hasPendingGeometryApply: Bool = false
+    @State var geometryAppliedFeedback: Bool = false
+    @State var geometryFeedbackWorkItem: DispatchWorkItem? = nil
     /// 0 = idle, 1 = savedVisible ("Zapisano!"), 2 = savedHiding (fading out while staying green)
     @State private var savePhase: Int = 0
     @State private var savedDismissWorkItem: DispatchWorkItem? = nil
@@ -506,6 +517,45 @@ struct InlineOptionsView: View {
 
     private var hasUnsavedChanges: Bool {
         draft != savedOptions || !protectionDraft.matchesSemantically(savedProtection)
+    }
+
+    var hasUnsavedWindowGeometryChanges: Bool {
+        !draft.hasSameWindowGeometry(as: savedOptions)
+    }
+
+    var windowGeometrySignature: String {
+        "\(draft.windowResolutionPreset)|\(draft.windowMonitorMode)|\(draft.windowMonitorId)|\(draft.windowMonitorName)|\(draft.windowPositionMode)|\(draft.windowPositionMultiMonitor ? 1 : 0)"
+    }
+
+    private func showGeometryAppliedFeedback() {
+        geometryFeedbackWorkItem?.cancel()
+        geometryFeedbackWorkItem = nil
+        hasPendingGeometryApply = false
+        if animOn {
+            withAnimation(.easeInOut(duration: 0.20)) {
+                geometryAppliedFeedback = true
+            }
+        } else {
+            geometryAppliedFeedback = true
+        }
+        let work = DispatchWorkItem {
+            geometryFeedbackWorkItem = nil
+            if animOn {
+                withAnimation(.easeInOut(duration: 0.24)) {
+                    geometryAppliedFeedback = false
+                }
+            } else {
+                geometryAppliedFeedback = false
+            }
+        }
+        geometryFeedbackWorkItem = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 2.2, execute: work)
+    }
+
+    func triggerForceApplyWindowGeometry() {
+        if onForceApplyWindowGeometry() {
+            showGeometryAppliedFeedback()
+        }
     }
 
     private func cancelSavedTimers() {
@@ -686,8 +736,8 @@ struct InlineOptionsView: View {
                         .cornerRadius(4)
                 }
             }
-            .padding(.horizontal, 13)
-            .padding(.vertical, 7.5)
+            .padding(.horizontal, 12)
+            .padding(.vertical, 6.5)
             .background(
                 LinearGradient(
                     colors: [accentColor.opacity(0.08), Color.white.opacity(0.025)],
@@ -701,10 +751,11 @@ struct InlineOptionsView: View {
                 .frame(height: 1)
 
             content()
-                .padding(.horizontal, 13)
-                .padding(.vertical, 8)
+                .frame(maxWidth: .infinity, minHeight: 0, maxHeight: .infinity, alignment: .topLeading)
+                .padding(.horizontal, 12)
+                .padding(.vertical, 7)
         }
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        .frame(maxWidth: .infinity, minHeight: 0, maxHeight: .infinity, alignment: .topLeading)
         .background(
             RoundedRectangle(cornerRadius: 10)
                 .fill(Color.black.opacity(0.64))
@@ -718,7 +769,7 @@ struct InlineOptionsView: View {
     }
 
     var body: some View {
-        VStack(spacing: 8.5) {
+        VStack(spacing: 7) {
             // Wyrozniony gorny naglowek Hero + wybor domyslnego serwera
             HStack(spacing: 12) {
                 HStack(spacing: 11) {
@@ -760,7 +811,7 @@ struct InlineOptionsView: View {
 
                 Spacer(minLength: 8)
 
-                VStack(alignment: .trailing, spacing: 5) {
+                VStack(alignment: .trailing, spacing: 4) {
                     HStack(spacing: 7) {
                         Text("Domyślny serwer:")
                             .font(.system(size: 10.5, weight: .semibold))
@@ -845,7 +896,7 @@ struct InlineOptionsView: View {
                 }
             }
             .padding(.horizontal, 14)
-            .padding(.vertical, 6.5)
+            .padding(.vertical, 5.5)
             .background(
                 ZStack {
                     RoundedRectangle(cornerRadius: 11)
@@ -934,7 +985,8 @@ struct InlineOptionsView: View {
                     logTabContent(animOn: animOn)
                 }
             }
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .frame(maxWidth: .infinity, minHeight: 0, maxHeight: .infinity)
+            .layoutPriority(1)
             .clipped()
             .zIndex(1)
             .animation(animOn ? .spring(response: 0.28, dampingFraction: 0.80) : nil, value: activeTab)
@@ -1122,15 +1174,21 @@ struct InlineOptionsView: View {
                     onTap: triggerSaveInPlace
                 )
             }
-            .frame(height: 38)
+            .frame(height: 34)
             .animation(animOn ? .easeInOut(duration: 0.22) : nil, value: isUltraTheme)
         }
-        .padding(.horizontal, 22)
-        .padding(.top, 9)
-        .padding(.bottom, 8)
+        .padding(.horizontal, 20)
+        .padding(.top, 8)
+        .padding(.bottom, 6)
+        .frame(maxWidth: .infinity, minHeight: 0, maxHeight: .infinity, alignment: .top)
         .onChange(of: saveAckToken) { _, newToken in
             if newToken > 0 {
                 showSavedCelebration()
+            }
+        }
+        .onChange(of: geometryApplyAckToken) { _, newToken in
+            if newToken > 0 && anyClientRunning {
+                showGeometryAppliedFeedback()
             }
         }
         .overlay {
@@ -1256,8 +1314,28 @@ struct InlineOptionsView: View {
                 savePhase = 0
             }
         }
+        .onChange(of: windowGeometrySignature) { _, _ in
+            if anyClientRunning {
+                geometryFeedbackWorkItem?.cancel()
+                geometryFeedbackWorkItem = nil
+                geometryAppliedFeedback = false
+                hasPendingGeometryApply = hasUnsavedWindowGeometryChanges
+            }
+        }
+        .onChange(of: anyClientRunning) { _, running in
+            if !running {
+                geometryFeedbackWorkItem?.cancel()
+                geometryFeedbackWorkItem = nil
+                hasPendingGeometryApply = false
+                geometryAppliedFeedback = false
+            }
+        }
         .onDisappear {
             cancelSavedTimers()
+            geometryFeedbackWorkItem?.cancel()
+            geometryFeedbackWorkItem = nil
+            hasPendingGeometryApply = false
+            geometryAppliedFeedback = false
             savePhase = 0
             showRestoreProtectionModal = false
         }

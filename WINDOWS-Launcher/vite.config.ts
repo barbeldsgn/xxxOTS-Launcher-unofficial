@@ -77,6 +77,70 @@ export default defineConfig({
           res.end(JSON.stringify({ error: 'manifest_unavailable' }));
         });
 
+        server.middlewares.use('/api/changelog', async (req, res) => {
+          const MAX_BYTES = 512 * 1024;
+          const parsedUrl = new URL(req.url || '/', 'http://localhost');
+          const source = parsedUrl.searchParams.get('source');
+          const ALLOWED_URLS: Record<string, string> = {
+            launcher:
+              'https://raw.githubusercontent.com/barbeldsgn/xxxOTS-Launcher-unofficial/main/CHANGELOG.md',
+            barbelMods:
+              'https://raw.githubusercontent.com/barbeldsgn/xxxOTS-Client-unofficial/main/CHANGELOG.md',
+          };
+          const targetUrl = source ? ALLOWED_URLS[source] : undefined;
+          if (!targetUrl) {
+            res.statusCode = 400;
+            res.setHeader('Content-Type', 'text/plain; charset=utf-8');
+            res.end('Nieznane źródło listy zmian.');
+            return;
+          }
+
+          try {
+            const r = await fetch(targetUrl, {
+              headers: {
+                'User-Agent': `Mozilla/5.0 XXXOTS-Launcher/${appVersion}`,
+                'Cache-Control': 'no-cache',
+                Pragma: 'no-cache',
+              },
+              signal: AbortSignal.timeout(8000),
+            });
+            if (r.ok) {
+              const body = await r.text();
+              if (Buffer.byteLength(body, 'utf8') > MAX_BYTES) {
+                res.statusCode = 413;
+                res.setHeader('Content-Type', 'text/plain; charset=utf-8');
+                res.end('Plik listy zmian przekracza dozwolony limit rozmiaru.');
+                return;
+              }
+              res.statusCode = 200;
+              res.setHeader('Content-Type', 'text/markdown; charset=utf-8');
+              res.setHeader('Cache-Control', 'no-store');
+              res.end(body);
+              return;
+            }
+          } catch {
+            // Fallback do lokalnego pliku CHANGELOG.md w trybie dev
+          }
+
+          if (source === 'launcher') {
+            const localChangelogPath = path.resolve(import.meta.dirname, '../CHANGELOG.md');
+            if (fs.existsSync(localChangelogPath)) {
+              const localBody = fs.readFileSync(localChangelogPath, 'utf-8');
+              if (Buffer.byteLength(localBody, 'utf8') <= MAX_BYTES) {
+                res.statusCode = 200;
+                res.setHeader('Content-Type', 'text/markdown; charset=utf-8');
+                res.setHeader('Cache-Control', 'no-store');
+                res.end(localBody);
+                return;
+              }
+            }
+          }
+
+          res.statusCode = 502;
+          res.setHeader('Content-Type', 'text/plain; charset=utf-8');
+          res.end('Nie udało się pobrać listy zmian z GitHuba.');
+        });
+
         server.middlewares.use('/api/online-status', async (_req, res) => {
           const parseHtmlCount = (html: string): number | null => {
             const m = html.match(/players-count["'][^>]*>\s*(\d{1,5})\s*</i);

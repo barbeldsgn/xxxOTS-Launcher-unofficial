@@ -6,7 +6,9 @@ struct ContentView: View {
     @State private var showUninstallConfirm = false
     @State private var showFullUninstallConfirm = false
     @State private var pendingBarbelDisableServers: [String] = []
+    @State private var pendingForceGeometryApplyAfterBarbelModal = false
     @State private var settingsSaveAckToken = 0
+    @State private var geometryApplyAckToken = 0
     @State private var optionsDraft = AppPatchOptions()
     @State private var protectionDraft = ProtectionRuleSet()
     @State private var settingsThemeId: String = "long"
@@ -151,6 +153,7 @@ struct ContentView: View {
     }
 
     private func openOptions(animated: Bool) {
+        model.refreshConnectedScreens()
         optionsDraft = model.appOptions
         protectionDraft = model.localProtection
         settingsThemeId = model.selectedId
@@ -161,6 +164,46 @@ struct ContentView: View {
         } else {
             model.showAppOptions = true
         }
+    }
+
+    @discardableResult
+    private func saveSettingsDraft(postGeometryApply: Bool) -> Bool {
+        var disabledServers: [String] = []
+        var enabledServers: [String] = []
+        if model.appOptions.enableBarbelModsLong && !optionsDraft.enableBarbelModsLong {
+            disabledServers.append("long")
+        } else if !model.appOptions.enableBarbelModsLong && optionsDraft.enableBarbelModsLong {
+            enabledServers.append("long")
+        }
+        if model.appOptions.enableBarbelModsUltra && !optionsDraft.enableBarbelModsUltra {
+            disabledServers.append("ultra")
+        } else if !model.appOptions.enableBarbelModsUltra && optionsDraft.enableBarbelModsUltra {
+            enabledServers.append("ultra")
+        }
+        let checkSharedRules = !optionsDraft.anyBarbelModsEnabled
+        if !disabledServers.isEmpty && model.hasBarbelModsLeftovers(for: disabledServers, checkSharedRules: checkSharedRules) {
+            pendingForceGeometryApplyAfterBarbelModal = postGeometryApply
+            pendingBarbelDisableServers = disabledServers
+            return false
+        }
+        var rulesToSave = protectionDraft
+        if !enabledServers.isEmpty {
+            rulesToSave = rulesToSave.ensuringBarbelModsRules()
+        }
+        let hadUnsavedChanges = (optionsDraft != model.appOptions) || !rulesToSave.matchesSemantically(model.localProtection)
+        if hadUnsavedChanges || !postGeometryApply {
+            model.applyAndSaveAppOptions(optionsDraft)
+            model.saveLocalProtectionRules(rulesToSave)
+            protectionDraft = model.localProtection
+            settingsSaveAckToken += 1
+        }
+        if postGeometryApply {
+            model.postMacWindowGeometryApplyDarwinNotification()
+        }
+        if !enabledServers.isEmpty || !disabledServers.isEmpty {
+            model.refreshAll(includeLauncherUpdate: false)
+        }
+        return true
     }
 
     private func closeOptionsNow(animated: Bool) {
@@ -315,6 +358,13 @@ struct ContentView: View {
                                             model.launchClient(for: singleP, cleanMode: true)
                                         }
                                     },
+                                    onOpenUpdateChangelog: {
+                                        let tabs = updateChangelogTabs(
+                                            state: singleSt,
+                                            enableBarbelMods: model.appOptions.isBarbelModsEnabled(for: singleP.id)
+                                        )
+                                        model.openCombinedChangelog(tabs: tabs, isUltraAccent: singleP.isUltra)
+                                    },
                                     onCancelUpdate: { model.cancelActive() },
                                     onRefresh: { model.refreshAll() },
                                     onOpenFolder: { NSWorkspace.shared.open(model.folderURL(for: singleP)) },
@@ -417,6 +467,13 @@ struct ContentView: View {
                                                 if !st.needsUpdate {
                                                     model.launchClient(for: p, cleanMode: true)
                                                 }
+                                            },
+                                            onOpenUpdateChangelog: {
+                                                let tabs = updateChangelogTabs(
+                                                    state: st,
+                                                    enableBarbelMods: model.appOptions.isBarbelModsEnabled(for: p.id)
+                                                )
+                                                model.openCombinedChangelog(tabs: tabs, isUltraAccent: p.isUltra)
                                             }
                                         )
                                         .padding(.top, 8)
@@ -637,6 +694,8 @@ struct ContentView: View {
                                 savedProtection: model.localProtection,
                                 isUltraTheme: displayIsUltra,
                                 anyClientRunning: anyClientRunning,
+                                runningClientCount: model.totalRunningClientCount,
+                                connectedScreens: model.connectedScreens,
                                 logs: model.logs,
                                 onClearLogs: {
                                     model.clearLogs()
@@ -678,8 +737,16 @@ struct ContentView: View {
                                 gameAppUpdateBytesDone: model.gameAppUpdateBytesDone,
                                 gameAppUpdateBytesTotal: model.gameAppUpdateBytesTotal,
                                 canCheckGameAppUpdate: !model.isBusy && !model.gameAppUpdateStage.isActive,
+                                hasGameAppUpdateAvailable: model.hasRemoteGameAppUpdateAvailable,
+                                availableLauncherVersion: model.availableLauncherUpdate?.version,
                                 onCheckGameAppUpdate: {
                                     model.checkAndApplyGameAppUpdateIfNeeded(forceRefresh: true, isManual: true)
+                                },
+                                onOpenChangelog: { source, version in
+                                    model.openChangelog(source: source, targetVersion: version, isUltraAccent: displayIsUltra)
+                                },
+                                onOpenFullChangelogWeb: { source in
+                                    model.openFullChangelogInBrowser(source: source)
                                 },
                                 showAccessibilityReminder: model.showAccessibilityReminder,
                                 accessibilityReminderApps: model.accessibilityReminderApps,
@@ -690,38 +757,15 @@ struct ContentView: View {
                                     model.dismissAccessibilityReminder()
                                 },
                                 saveAckToken: settingsSaveAckToken,
+                                geometryApplyAckToken: geometryApplyAckToken,
                                 onRequestFullUninstall: {
                                     showFullUninstallConfirm = true
                                 },
+                                onForceApplyWindowGeometry: {
+                                    saveSettingsDraft(postGeometryApply: true)
+                                },
                                 onSave: {
-                                    var disabledServers: [String] = []
-                                    var enabledServers: [String] = []
-                                    if model.appOptions.enableBarbelModsLong && !optionsDraft.enableBarbelModsLong {
-                                        disabledServers.append("long")
-                                    } else if !model.appOptions.enableBarbelModsLong && optionsDraft.enableBarbelModsLong {
-                                        enabledServers.append("long")
-                                    }
-                                    if model.appOptions.enableBarbelModsUltra && !optionsDraft.enableBarbelModsUltra {
-                                        disabledServers.append("ultra")
-                                    } else if !model.appOptions.enableBarbelModsUltra && optionsDraft.enableBarbelModsUltra {
-                                        enabledServers.append("ultra")
-                                    }
-                                    let checkSharedRules = !optionsDraft.anyBarbelModsEnabled
-                                    if !disabledServers.isEmpty && model.hasBarbelModsLeftovers(for: disabledServers, checkSharedRules: checkSharedRules) {
-                                        pendingBarbelDisableServers = disabledServers
-                                        return
-                                    }
-                                    var rulesToSave = protectionDraft
-                                    if !enabledServers.isEmpty {
-                                        rulesToSave = rulesToSave.ensuringBarbelModsRules()
-                                    }
-                                    model.applyAndSaveAppOptions(optionsDraft)
-                                    model.saveLocalProtectionRules(rulesToSave)
-                                    protectionDraft = model.localProtection
-                                    settingsSaveAckToken += 1
-                                    if !enabledServers.isEmpty || !disabledServers.isEmpty {
-                                        model.refreshAll(includeLauncherUpdate: false)
-                                    }
+                                    _ = saveSettingsDraft(postGeometryApply: false)
                                 }
                             )
                             .transition(
@@ -735,7 +779,9 @@ struct ContentView: View {
                             .zIndex(10)
                         }
                     }
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .frame(maxWidth: .infinity, minHeight: 0, maxHeight: .infinity)
+                    .clipped()
+                    .layoutPriority(1)
                     .animation(animOn ? .spring(response: 0.34, dampingFraction: 0.84) : nil, value: model.showAppOptions)
 
                     // Dolny pasek widoczny wylacznie w fazie .ready
@@ -840,7 +886,8 @@ struct ContentView: View {
                         }
                     }
                     .padding(.horizontal, 22)
-                    .padding(.vertical, 10)
+                    .frame(height: 46)
+                    .frame(maxWidth: .infinity)
                     .background(Color.black.opacity(0.62))
                 }
                 .opacity(isReady ? 1.0 : 0.0)
@@ -862,6 +909,7 @@ struct ContentView: View {
                             .ignoresSafeArea()
                             .onTapGesture {
                                 pendingBarbelDisableServers = []
+                                pendingForceGeometryApplyAfterBarbelModal = false
                             }
 
                         VStack(alignment: .leading, spacing: 12) {
@@ -922,6 +970,7 @@ struct ContentView: View {
                             HStack(spacing: 8) {
                                 Button {
                                     pendingBarbelDisableServers = []
+                                    pendingForceGeometryApplyAfterBarbelModal = false
                                 } label: {
                                     Text("Anuluj")
                                         .font(.system(size: 10.8, weight: .semibold))
@@ -938,7 +987,9 @@ struct ContentView: View {
 
                                 Button {
                                     let servers = pendingBarbelDisableServers
+                                    let shouldApplyGeometry = pendingForceGeometryApplyAfterBarbelModal
                                     pendingBarbelDisableServers = []
+                                    pendingForceGeometryApplyAfterBarbelModal = false
                                     model.disableBarbelModsAndCleanup(
                                         for: servers,
                                         newOptions: optionsDraft,
@@ -947,6 +998,10 @@ struct ContentView: View {
                                     ) { _ in
                                         protectionDraft = model.localProtection
                                         settingsSaveAckToken += 1
+                                        if shouldApplyGeometry {
+                                            model.postMacWindowGeometryApplyDarwinNotification()
+                                            geometryApplyAckToken += 1
+                                        }
                                     }
                                 } label: {
                                     Text("Nie, zostaw pliki")
@@ -963,7 +1018,9 @@ struct ContentView: View {
                                 Button {
                                     guard !targetClientRunning else { return }
                                     let servers = pendingBarbelDisableServers
+                                    let shouldApplyGeometry = pendingForceGeometryApplyAfterBarbelModal
                                     pendingBarbelDisableServers = []
+                                    pendingForceGeometryApplyAfterBarbelModal = false
                                     model.disableBarbelModsAndCleanup(
                                         for: servers,
                                         newOptions: optionsDraft,
@@ -973,6 +1030,10 @@ struct ContentView: View {
                                         if ok {
                                             protectionDraft = model.localProtection
                                             settingsSaveAckToken += 1
+                                            if shouldApplyGeometry {
+                                                model.postMacWindowGeometryApplyDarwinNotification()
+                                                geometryApplyAckToken += 1
+                                            }
                                         }
                                     }
                                 } label: {
@@ -1025,10 +1086,40 @@ struct ContentView: View {
                         onStartUpdate: { model.applyLauncherUpdate() },
                         onCancelUpdate: { model.cancelLauncherUpdate() },
                         onSkipUpdate: { model.skipLauncherUpdate() },
-                        onOpenReleases: { model.openLauncherReleasesPage() }
+                        onOpenReleases: { model.openLauncherReleasesPage() },
+                        onOpenChangelog: {
+                            model.openChangelog(
+                                source: .launcher,
+                                targetVersion: model.availableLauncherUpdate?.version,
+                                isUltraAccent: defaultIsUltra
+                            )
+                        }
                     )
                     .transition(animOn ? .opacity.combined(with: .scale(scale: 1.02)) : .identity)
                     .zIndex(50)
+                }
+
+                // Wspolny modal podgladu zmian (Changelog) nad wszystkimi warstwami
+                if let changelogReq = model.changelogModalRequest {
+                    ChangelogModalView(
+                        request: changelogReq,
+                        activeSource: model.activeChangelogSource,
+                        loadState: model.changelogLoadState,
+                        animOn: animOn,
+                        onSelectTab: { src in
+                            model.selectChangelogTab(src)
+                        },
+                        onRetry: {
+                            model.reloadActiveChangelog()
+                        },
+                        onOpenGitHub: { src in
+                            model.openFullChangelogInBrowser(source: src)
+                        },
+                        onClose: {
+                            model.closeChangelogModal()
+                        }
+                    )
+                    .zIndex(95)
                 }
             }
             .frame(width: 880, height: 520)
@@ -1047,6 +1138,10 @@ struct ContentView: View {
         .preferredColorScheme(.dark)
         .focusEffectDisabled()
         .onExitCommand {
+            if model.changelogModalRequest != nil {
+                model.closeChangelogModal()
+                return
+            }
             guard model.showAppOptions else { return }
             attemptCloseOptions(animated: animOn)
         }

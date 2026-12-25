@@ -491,6 +491,7 @@ struct SingleServerMainView: View {
     let enterReady: Bool
     let onTapMain: () -> Void
     let onRightTapMain: () -> Void
+    let onOpenUpdateChangelog: () -> Void
     let onCancelUpdate: () -> Void
     let onRefresh: () -> Void
     let onOpenFolder: () -> Void
@@ -638,7 +639,8 @@ struct SingleServerMainView: View {
                     runningCount: runCnt,
                     enableBarbelMods: enableBarbelMods,
                     onTap: onTapMain,
-                    onRightTap: onRightTapMain
+                    onRightTap: onRightTapMain,
+                    onOpenUpdateChangelog: onOpenUpdateChangelog
                 )
                 .padding(.top, 12)
                 .zIndex(2)
