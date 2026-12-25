@@ -5,16 +5,16 @@ set -euo pipefail
 # Dziala identycznie lokalnie na Apple Silicon Mac oraz w GitHub Actions.
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-UPSTREAM_ENV="${SCRIPT_DIR}/upstream.env"
+UPSTREAM_CONF="${SCRIPT_DIR}/upstream.conf"
 PATCH_DIR="${SCRIPT_DIR}/patches"
 
-if [ ! -f "$UPSTREAM_ENV" ]; then
-  echo "BLAD: Brak pliku konfiguracji: $UPSTREAM_ENV" >&2
+if [ ! -f "$UPSTREAM_CONF" ]; then
+  echo "BLAD: Brak pliku konfiguracji: $UPSTREAM_CONF" >&2
   exit 1
 fi
 
-# shellcheck source=./upstream.env
-source "$UPSTREAM_ENV"
+# shellcheck source=./upstream.conf
+source "$UPSTREAM_CONF"
 
 WORK_DIR="${WORK_DIR:-${SCRIPT_DIR}/.work}"
 OUT_DIR="${OUT_DIR:-${SCRIPT_DIR}/dist}"

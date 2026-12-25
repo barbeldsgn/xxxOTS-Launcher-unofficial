@@ -92,12 +92,12 @@ jobs:
           rm -f /tmp/XXXOTS-Mac-Launcher-check
           echo "OK: Kompilacja macOS Swift Launchera zakończona sukcesem."
 
-      - name: Load MACOS-Launcher/xxxots-app/upstream.env
+      - name: Load MACOS-Launcher/xxxots-app/upstream.conf
         id: upstream
         shell: bash
         run: |
           set -euo pipefail
-          UPSTREAM_FILE="MACOS-Launcher/xxxots-app/upstream.env"
+          UPSTREAM_FILE="MACOS-Launcher/xxxots-app/upstream.conf"
           if [ ! -f "$UPSTREAM_FILE" ]; then
             echo "ERROR: Brak pliku $UPSTREAM_FILE" >&2
             exit 1
@@ -137,7 +137,7 @@ jobs:
             echo "MANIFEST_FILE_NAME=${MANIFEST_FILE_NAME}"
           } >> "$GITHUB_ENV"
 
-          echo "Załadowano upstream.env: OTC=${OTCLIENT_COMMIT:0:12}, vcpkg=${VCPKG_BASELINE:0:12}, triplet=${VCPKG_TRIPLET}, macOS=${MACOS_DEPLOYMENT_TARGET}+, tag=${GAME_RELEASE_TAG}"
+          echo "Załadowano upstream.conf: OTC=${OTCLIENT_COMMIT:0:12}, vcpkg=${VCPKG_BASELINE:0:12}, triplet=${VCPKG_TRIPLET}, macOS=${MACOS_DEPLOYMENT_TARGET}+, tag=${GAME_RELEASE_TAG}"
 
       - name: Ensure build tools (cmake, ninja, ccache, pkg-config)
         shell: bash
