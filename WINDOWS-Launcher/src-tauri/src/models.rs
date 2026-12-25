@@ -115,6 +115,24 @@ pub struct ServerRuntimeState {
     pub has_executable: bool,
     pub delta_files_count: usize,
     pub delta_download_bytes: u64,
+    #[serde(default)]
+    pub official_delta_files_count: usize,
+    #[serde(default)]
+    pub official_delta_download_bytes: u64,
+    #[serde(default)]
+    pub barbel_mods_installed_version: Option<String>,
+    #[serde(default)]
+    pub barbel_mods_remote_version: Option<String>,
+    #[serde(default)]
+    pub barbel_mods_wiki_date: Option<String>,
+    #[serde(default)]
+    pub barbel_mods_delta_files_count: usize,
+    #[serde(default)]
+    pub barbel_mods_delta_download_bytes: u64,
+    #[serde(default)]
+    pub barbel_mods_stale_count: usize,
+    #[serde(default)]
+    pub barbel_mods_error: Option<String>,
     pub is_checking: bool,
     pub error_text: Option<String>,
     pub needs_update: bool,
@@ -135,6 +153,15 @@ impl ServerRuntimeState {
             has_executable: false,
             delta_files_count: 0,
             delta_download_bytes: 0,
+            official_delta_files_count: 0,
+            official_delta_download_bytes: 0,
+            barbel_mods_installed_version: None,
+            barbel_mods_remote_version: None,
+            barbel_mods_wiki_date: None,
+            barbel_mods_delta_files_count: 0,
+            barbel_mods_delta_download_bytes: 0,
+            barbel_mods_stale_count: 0,
+            barbel_mods_error: None,
             is_checking: false,
             error_text: None,
             needs_update: true,
@@ -147,8 +174,16 @@ impl ServerRuntimeState {
             self.needs_update = true;
             return;
         }
+        if self.official_delta_files_count > 0
+            || self.barbel_mods_delta_files_count > 0
+            || self.barbel_mods_stale_count > 0
+            || self.delta_files_count > 0
+        {
+            self.needs_update = true;
+            return;
+        }
         if let Some(ref rv) = self.remote_version {
-            if self.local_version != *rv || self.delta_files_count > 0 {
+            if self.local_version != *rv {
                 self.needs_update = true;
                 return;
             }
@@ -172,6 +207,10 @@ pub struct LauncherSettings {
     pub relaunch_on_clients_closed: bool,
     #[serde(default = "default_true")]
     pub auto_check_launcher_updates: bool,
+    #[serde(default = "default_true")]
+    pub enable_barbel_mods_long: bool,
+    #[serde(default)]
+    pub enable_barbel_mods_ultra: bool,
     #[serde(default)]
     pub single_server_mode: bool,
 }
@@ -193,9 +232,49 @@ impl Default for LauncherSettings {
             auto_close_on_play: false,
             relaunch_on_clients_closed: false,
             auto_check_launcher_updates: true,
+            enable_barbel_mods_long: true,
+            enable_barbel_mods_ultra: false,
             single_server_mode: false,
         }
     }
+}
+
+impl LauncherSettings {
+    pub fn barbel_mods_enabled_for(&self, server_id: &str) -> bool {
+        if server_id == "ultra" {
+            self.enable_barbel_mods_ultra
+        } else {
+            self.enable_barbel_mods_long
+        }
+    }
+
+    pub fn any_barbel_mods_enabled(&self) -> bool {
+        self.enable_barbel_mods_long || self.enable_barbel_mods_ultra
+    }
+
+    /// Parses persisted `launcher_settings.json`, migrating legacy single-toggle
+    /// `enableBarbelMods` into per-server `enableBarbelModsLong` / `enableBarbelModsUltra`.
+    pub fn from_json_str(raw: &str) -> Option<Self> {
+        let mut parsed = serde_json::from_str::<LauncherSettings>(raw).ok()?;
+        if let Ok(val) = serde_json::from_str::<serde_json::Value>(raw) {
+            if let Some(obj) = val.as_object() {
+                if !obj.contains_key("enableBarbelModsLong") {
+                    if let Some(legacy) = obj.get("enableBarbelMods").and_then(|v| v.as_bool()) {
+                        parsed.enable_barbel_mods_long = legacy;
+                    }
+                }
+            }
+        }
+        Some(parsed)
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DisableBarbelModsResult {
+    pub protection: ProtectionState,
+    pub removed_items: Vec<String>,
+    pub restored_baseline_files: usize,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -275,13 +354,16 @@ pub struct CompletedEvent {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct LauncherManifestJson {
-    pub version: String,
+    #[serde(default)]
+    pub version: Option<String>,
     pub windows: Option<LauncherWindowsAssetJson>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct LauncherWindowsAssetJson {
+    #[serde(default)]
+    pub version: Option<String>,
     pub exe_url: String,
     pub exe_sha256: String,
     #[serde(default)]
@@ -306,6 +388,8 @@ pub struct LauncherUpdateInfo {
     pub will_use_delta: bool,
     pub can_write: bool,
     pub download_bytes: u64,
+    #[serde(default)]
+    pub exe_size: u64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

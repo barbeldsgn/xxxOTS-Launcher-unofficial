@@ -17,12 +17,19 @@ use tokio::sync::Semaphore;
 use uuid::Uuid;
 use walkdir::WalkDir;
 
-pub const LAUNCHER_USER_AGENT: &str = concat!("XXXOTS-Windows-Launcher/", env!("CARGO_PKG_VERSION"));
+pub fn launcher_user_agent() -> String {
+    format!("XXXOTS-Windows-Launcher/{}", crate::LAUNCHER_VERSION)
+}
 const EMPTY_SHA256: &str = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855";
 const BATCH_MAX_GAP_BYTES: u64 = 65_536;
 const BATCH_MAX_SIZE_BYTES: u64 = 8_388_608;
 const MAX_CONCURRENT_DOWNLOADS: usize = 6;
 const MAX_GUNZIP_SIZE: usize = 268_435_456;
+const MAX_LAUNCHER_JSON_BYTES: u64 = 2 * 1024 * 1024;
+const MAX_FILES_GZ_BYTES: u64 = 64 * 1024 * 1024;
+const MAX_SINGLE_ENTRY_BYTES: u64 = 512 * 1024 * 1024;
+const MAX_FULL_ZIP_BYTES: u64 = 2 * 1024 * 1024 * 1024;
+const MAX_VEC_PREALLOC_BYTES: usize = 16 * 1024 * 1024;
 const MAX_REL_PATH_LEN: usize = 1024;
 const MOVE_RETRY_ATTEMPTS: usize = 8;
 const MOVE_RETRY_DELAY_MS: u64 = 250;
@@ -44,7 +51,7 @@ pub struct DeltaSyncStats {
 
 pub fn build_http_client() -> Result<Client, String> {
     Client::builder()
-        .user_agent(LAUNCHER_USER_AGENT)
+        .user_agent(launcher_user_agent())
         .connect_timeout(Duration::from_secs(20))
         .timeout(Duration::from_secs(900))
         .pool_max_idle_per_host(MAX_CONCURRENT_DOWNLOADS)
@@ -133,10 +140,56 @@ pub fn join_safe_path(root: &Path, rel: &str) -> Result<PathBuf, String> {
     Ok(target)
 }
 
+pub fn validate_remote_https_url(raw: &str) -> Result<(), String> {
+    let trimmed = raw.trim();
+    if !trimmed.starts_with("https://")
+        || trimmed.len() <= 8
+        || trimmed.chars().any(|c| c.is_whitespace() || c.is_control())
+    {
+        return Err(format!("Nieprawidłowy lub niezabezpieczony URL: {}", raw));
+    }
+    Ok(())
+}
+
+async fn read_response_bytes_bounded(
+    mut resp: reqwest::Response,
+    max_bytes: u64,
+    label: &str,
+) -> Result<Vec<u8>, String> {
+    if let Some(len) = resp.content_length() {
+        if len > max_bytes {
+            return Err(format!(
+                "Plik {} przekracza dopuszczalny limit rozmiaru ({} B).",
+                label, max_bytes
+            ));
+        }
+    }
+    let prealloc = resp
+        .content_length()
+        .unwrap_or(0)
+        .min(MAX_VEC_PREALLOC_BYTES as u64) as usize;
+    let mut buf = Vec::with_capacity(prealloc);
+    while let Some(chunk) = resp
+        .chunk()
+        .await
+        .map_err(|e| format!("Błąd odczytu {}: {}", label, e))?
+    {
+        if (buf.len() as u64).saturating_add(chunk.len() as u64) > max_bytes {
+            return Err(format!(
+                "Plik {} przekroczył dopuszczalny limit rozmiaru ({} B).",
+                label, max_bytes
+            ));
+        }
+        buf.extend_from_slice(&chunk);
+    }
+    Ok(buf)
+}
+
 pub async fn fetch_launcher_config(
     client: &Client,
     url: &str,
 ) -> Result<OtClientConfigJson, String> {
+    validate_remote_https_url(url)?;
     let resp = client
         .get(url)
         .header("Cache-Control", "no-cache")
@@ -148,13 +201,17 @@ pub async fn fetch_launcher_config(
         return Err(format!("HTTP {} dla launcher.json", resp.status()));
     }
 
-    let bytes = resp
-        .bytes()
-        .await
-        .map_err(|e| format!("Błąd odczytu launcher.json: {}", e))?;
+    let bytes = read_response_bytes_bounded(resp, MAX_LAUNCHER_JSON_BYTES, "launcher.json").await?;
 
     let cfg: LauncherConfigJson = serde_json::from_slice(&bytes)
         .map_err(|e| format!("Błąd parsowania launcher.json: {}", e))?;
+
+    validate_remote_https_url(&cfg.otclient.url)?;
+    if let Some(ref files_url) = cfg.otclient.files_url {
+        if !files_url.trim().is_empty() {
+            validate_remote_https_url(files_url)?;
+        }
+    }
 
     Ok(cfg.otclient)
 }
@@ -164,6 +221,7 @@ pub async fn fetch_gzip_manifest(
     url: &str,
     expected_sha256: Option<&str>,
 ) -> Result<FileManifestJson, String> {
+    validate_remote_https_url(url)?;
     let resp = client
         .get(url)
         .header("Cache-Control", "no-cache")
@@ -175,10 +233,7 @@ pub async fn fetch_gzip_manifest(
         return Err(format!("HTTP {} dla .files.gz", resp.status()));
     }
 
-    let gz_bytes = resp
-        .bytes()
-        .await
-        .map_err(|e| format!("Błąd odczytu .files.gz: {}", e))?;
+    let gz_bytes = read_response_bytes_bounded(resp, MAX_FILES_GZ_BYTES, ".files.gz").await?;
 
     if let Some(exp) = expected_sha256 {
         if !exp.is_empty() {
@@ -332,7 +387,7 @@ fn find_removable_extra_files(
 async fn resolve_redirect_url(client: &Client, zip_url: &str) -> String {
     let resp = client
         .get(zip_url)
-        .header(USER_AGENT, LAUNCHER_USER_AGENT)
+        .header(USER_AGENT, launcher_user_agent())
         .header(RANGE, "bytes=0-0")
         .send()
         .await;
@@ -364,7 +419,7 @@ async fn fetch_range_with_retry(
 
         let res = client
             .get(&current_url)
-            .header(USER_AGENT, LAUNCHER_USER_AGENT)
+            .header(USER_AGENT, launcher_user_agent())
             .header(RANGE, &range_header)
             .send()
             .await;
@@ -435,44 +490,84 @@ pub fn atomic_write_file_windows(target: &Path, data: &[u8]) -> Result<(), Strin
         return Err(format!("Błąd zapisu pliku tymczasowego {}: {}", file_name, e));
     }
 
+    let bak_path = target.with_file_name(format!(".{}.bak-{}", file_name, Uuid::new_v4()));
+    let mut last_err: Option<io::Error> = None;
+
     for attempt in 1..=MOVE_RETRY_ATTEMPTS {
-        if target.exists() {
+        if !target.exists() {
+            match fs::rename(&tmp_path, target) {
+                Ok(()) => return Ok(()),
+                Err(e) => {
+                    last_err = Some(e);
+                }
+            }
+        } else {
             if let Ok(mut perms) = fs::metadata(target).map(|m| m.permissions()) {
                 if perms.readonly() {
                     perms.set_readonly(false);
                     let _ = fs::set_permissions(target, perms);
                 }
             }
-            let _ = fs::remove_file(target);
+
+            // Try direct atomic rename first (succeeds on Unix; on Windows falls through to backup swap)
+            if fs::rename(&tmp_path, target).is_ok() {
+                return Ok(());
+            }
+
+            // Safe Windows swap: move target -> bak, move tmp -> target, rollback bak -> target on failure
+            let _ = fs::remove_file(&bak_path);
+            match fs::rename(target, &bak_path) {
+                Ok(()) => match fs::rename(&tmp_path, target) {
+                    Ok(()) => {
+                        let _ = fs::remove_file(&bak_path);
+                        return Ok(());
+                    }
+                    Err(e) => {
+                        let _ = fs::rename(&bak_path, target);
+                        last_err = Some(e);
+                    }
+                },
+                Err(e) => {
+                    last_err = Some(e);
+                }
+            }
         }
 
-        match fs::rename(&tmp_path, target) {
-            Ok(()) => return Ok(()),
-            Err(e) if attempt < MOVE_RETRY_ATTEMPTS => {
-                std::thread::sleep(Duration::from_millis(MOVE_RETRY_DELAY_MS));
-                let _ = e;
-            }
-            Err(e) => {
-                let _ = fs::remove_file(&tmp_path);
-                return Err(format!(
-                    "Nie można podmienić pliku {} (zamknij grę i spróbuj ponownie): {}",
-                    file_name, e
-                ));
-            }
+        if attempt < MOVE_RETRY_ATTEMPTS {
+            std::thread::sleep(Duration::from_millis(MOVE_RETRY_DELAY_MS));
         }
     }
 
     let _ = fs::remove_file(&tmp_path);
-    Err(format!("Nie można podmienić pliku {}", file_name))
+    if target.exists() {
+        let _ = fs::remove_file(&bak_path);
+    }
+    if let Some(e) = last_err {
+        Err(format!(
+            "Nie można podmienić pliku {} (zamknij grę i spróbuj ponownie): {}",
+            file_name, e
+        ))
+    } else {
+        Err(format!("Nie można podmienić pliku {}", file_name))
+    }
 }
 
 fn inflate_entry(slice: &[u8], entry: &RemoteFileEntry) -> Result<Vec<u8>, String> {
+    if entry.s > MAX_SINGLE_ENTRY_BYTES {
+        return Err(format!(
+            "Plik {} przekracza dopuszczalny limit rozmiaru ({} B)",
+            entry.p, MAX_SINGLE_ENTRY_BYTES
+        ));
+    }
+
     let raw = if entry.m == 0 {
         slice.to_vec()
     } else if entry.m == 8 {
-        let mut decoder = DeflateDecoder::new(slice);
-        let mut out = Vec::with_capacity(entry.s as usize);
+        let decoder = DeflateDecoder::new(slice);
+        let prealloc = (entry.s as usize).min(MAX_VEC_PREALLOC_BYTES);
+        let mut out = Vec::with_capacity(prealloc);
         decoder
+            .take(entry.s.saturating_add(1))
             .read_to_end(&mut out)
             .map_err(|e| format!("Błąd dekompresji {}: {}", entry.p, e))?;
         out
@@ -507,23 +602,39 @@ async fn download_large_entry<F>(
     entry: &RemoteFileEntry,
     dest_root: &Path,
     cancel: &AtomicBool,
+    task_abort: &AtomicBool,
     downloaded_acc: &AtomicU64,
     on_progress: &F,
 ) -> Result<(), String>
 where
     F: Fn(u64, usize) + Send + Sync,
 {
+    if entry.c > MAX_SINGLE_ENTRY_BYTES || entry.s > MAX_SINGLE_ENTRY_BYTES {
+        return Err(format!(
+            "Plik {} przekracza dopuszczalny limit rozmiaru ({} B)",
+            entry.p, MAX_SINGLE_ENTRY_BYTES
+        ));
+    }
     let target = join_safe_path(dest_root, &entry.p)?;
-    let mut compressed = Vec::with_capacity(entry.c as usize);
+    let mut compressed = Vec::with_capacity((entry.c as usize).min(MAX_VEC_PREALLOC_BYTES));
     let mut offset = 0u64;
 
     while offset < entry.c {
         if cancel.load(Ordering::Relaxed) {
             return Err("CANCELLED".to_string());
         }
+        if task_abort.load(Ordering::Relaxed) {
+            return Err("ABORTED".to_string());
+        }
         let chunk_len = BATCH_MAX_SIZE_BYTES.min(entry.c - offset);
-        let start = entry.o + offset;
-        let end = start + chunk_len - 1;
+        let start = entry
+            .o
+            .checked_add(offset)
+            .ok_or_else(|| format!("Przepełnienie offsetu dla {}", entry.p))?;
+        let end = start
+            .checked_add(chunk_len)
+            .and_then(|v| v.checked_sub(1))
+            .ok_or_else(|| format!("Przepełnienie zakresu dla {}", entry.p))?;
         let chunk = fetch_range_with_retry(client, cdn_url, zip_url, start, end, cancel).await?;
         let new_total = downloaded_acc.fetch_add(chunk.len() as u64, Ordering::Relaxed)
             + chunk.len() as u64;
@@ -532,9 +643,83 @@ where
         offset += chunk_len;
     }
 
+    if cancel.load(Ordering::Relaxed) {
+        return Err("CANCELLED".to_string());
+    }
+    if task_abort.load(Ordering::Relaxed) {
+        return Err("ABORTED".to_string());
+    }
+
     let raw = inflate_entry(&compressed, entry)?;
     atomic_write_file_windows(&target, &raw)?;
     Ok(())
+}
+
+/// Restores only the explicitly specified official manifest entries (e.g. baseline `mods/xxxotsrc.lua`)
+/// without touching or deleting any other files in `dest_root`.
+pub async fn restore_specific_manifest_entries(
+    client: &Client,
+    otc: &OtClientConfigJson,
+    entries: &[RemoteFileEntry],
+    dest_root: &Path,
+    cancel: Arc<AtomicBool>,
+) -> Result<usize, String> {
+    if entries.is_empty() {
+        return Ok(0);
+    }
+    validate_remote_https_url(&otc.url)?;
+    fs::create_dir_all(dest_root)
+        .map_err(|e| format!("Błąd tworzenia folderu {}: {}", dest_root.display(), e))?;
+
+    let cdn_url = resolve_redirect_url(client, &otc.url).await;
+    let task_abort = AtomicBool::new(false);
+    let downloaded_acc = AtomicU64::new(0);
+    let mut restored = 0usize;
+
+    for entry in entries {
+        if cancel.load(Ordering::Relaxed) {
+            return Err("CANCELLED".to_string());
+        }
+        let target = join_safe_path(dest_root, &entry.p)?;
+        if entry.s == 0 {
+            if !entry.h.eq_ignore_ascii_case(EMPTY_SHA256) {
+                return Err(format!("Zły SHA-256 dla pustego pliku {}", entry.p));
+            }
+            atomic_write_file_windows(&target, &[])?;
+            restored += 1;
+            continue;
+        }
+        if entry.c == 0 {
+            return Err(format!("Nieprawidłowy rozmiar skompresowany dla {}", entry.p));
+        }
+        if entry.c > BATCH_MAX_SIZE_BYTES {
+            download_large_entry(
+                client,
+                &cdn_url,
+                &otc.url,
+                entry,
+                dest_root,
+                &cancel,
+                &task_abort,
+                &downloaded_acc,
+                &|_, _| {},
+            )
+            .await?;
+            restored += 1;
+            continue;
+        }
+        let end = entry
+            .o
+            .checked_add(entry.c)
+            .and_then(|v| v.checked_sub(1))
+            .ok_or_else(|| format!("Nieprawidłowy zakres HTTP Range dla {}", entry.p))?;
+        let data = fetch_range_with_retry(client, &cdn_url, &otc.url, entry.o, end, &cancel).await?;
+        let raw = inflate_entry(&data, entry)?;
+        atomic_write_file_windows(&target, &raw)?;
+        restored += 1;
+    }
+
+    Ok(restored)
 }
 
 /// Runs the full SHA-256 HTTP Range delta update for a server folder.
@@ -552,6 +737,7 @@ where
     P: Fn(f64, u64, u64, f64, String) + Send + Sync + 'static,
     L: Fn(String) + Send + Sync + 'static,
 {
+    validate_remote_https_url(&otc.url)?;
     fs::create_dir_all(dest_root)
         .map_err(|e| format!("Błąd tworzenia folderu {}: {}", dest_root.display(), e))?;
 
@@ -602,16 +788,27 @@ where
         let mut large_entries: Vec<RemoteFileEntry> = Vec::new();
 
         for e in non_empty {
+            if e.c == 0 {
+                return Err(format!("Nieprawidłowy rozmiar skompresowany (0 B) dla {}", e.p));
+            }
             if e.c > BATCH_MAX_SIZE_BYTES {
                 large_entries.push(e);
                 continue;
             }
-            let e_end = e.o + e.c - 1;
+            let e_end = e
+                .o
+                .checked_add(e.c)
+                .and_then(|v| v.checked_sub(1))
+                .ok_or_else(|| format!("Nieprawidłowy offset/rozmiar dla {}", e.p))?;
             if let Some(last) = batches.last_mut() {
-                if e.o >= last.end
-                    && (e.o - last.end) <= BATCH_MAX_GAP_BYTES
-                    && (e_end - last.start + 1) <= BATCH_MAX_SIZE_BYTES
-                {
+                let can_merge = e.o >= last.end
+                    && e.o.saturating_sub(last.end) <= BATCH_MAX_GAP_BYTES
+                    && e_end
+                        .checked_sub(last.start)
+                        .and_then(|d| d.checked_add(1))
+                        .map(|span| span <= BATCH_MAX_SIZE_BYTES)
+                        .unwrap_or(false);
+                if can_merge {
                     last.end = last.end.max(e_end);
                     last.entries.push(e);
                     continue;
@@ -624,9 +821,13 @@ where
             });
         }
 
-        let batch_bytes: u64 = batches.iter().map(|b| b.end - b.start + 1).sum();
-        let large_bytes: u64 = large_entries.iter().map(|e| e.c).sum();
-        let total_download_bytes = batch_bytes + large_bytes;
+        let batch_bytes: u64 = batches
+            .iter()
+            .fold(0u64, |acc, b| acc.saturating_add(b.end.saturating_sub(b.start).saturating_add(1)));
+        let large_bytes: u64 = large_entries
+            .iter()
+            .fold(0u64, |acc, e| acc.saturating_add(e.c));
+        let total_download_bytes = batch_bytes.saturating_add(large_bytes);
         total_downloaded_bytes = total_download_bytes;
 
         on_log(format!(
@@ -654,10 +855,14 @@ where
         let started_at = Instant::now();
         let progress_cb = Arc::new(on_progress);
         let sem = Arc::new(Semaphore::new(MAX_CONCURRENT_DOWNLOADS));
+        let task_abort = Arc::new(AtomicBool::new(false));
 
         let mut handles = Vec::new();
 
         for batch in batches {
+            if cancel.load(Ordering::Relaxed) || task_abort.load(Ordering::Relaxed) {
+                break;
+            }
             let permit = sem
                 .clone()
                 .acquire_owned()
@@ -668,6 +873,7 @@ where
             let zip_c = otc.url.clone();
             let dest_c = dest_root.to_path_buf();
             let cancel_c = cancel.clone();
+            let abort_c = task_abort.clone();
             let dl_acc = downloaded_acc.clone();
             let wr_acc = written_acc.clone();
             let cb = progress_cb.clone();
@@ -676,6 +882,9 @@ where
                 let _permit = permit;
                 if cancel_c.load(Ordering::Relaxed) {
                     return Err("CANCELLED".to_string());
+                }
+                if abort_c.load(Ordering::Relaxed) {
+                    return Err("ABORTED".to_string());
                 }
 
                 let batch_data = fetch_range_with_retry(
@@ -695,8 +904,17 @@ where
                     if cancel_c.load(Ordering::Relaxed) {
                         return Err("CANCELLED".to_string());
                     }
-                    let rel_start = (entry.o - batch.start) as usize;
-                    let rel_end = rel_start + entry.c as usize;
+                    if abort_c.load(Ordering::Relaxed) {
+                        return Err("ABORTED".to_string());
+                    }
+                    let rel_start = entry
+                        .o
+                        .checked_sub(batch.start)
+                        .ok_or_else(|| format!("Błędny offset w paczce dla {}", entry.p))?
+                        as usize;
+                    let rel_end = rel_start
+                        .checked_add(entry.c as usize)
+                        .ok_or_else(|| format!("Przepełnienie zakresu dla {}", entry.p))?;
                     if rel_end > batch_data.len() {
                         return Err(format!("Błędny offset w paczce dla {}", entry.p));
                     }
@@ -726,6 +944,9 @@ where
         }
 
         for large in large_entries {
+            if cancel.load(Ordering::Relaxed) || task_abort.load(Ordering::Relaxed) {
+                break;
+            }
             let permit = sem
                 .clone()
                 .acquire_owned()
@@ -736,6 +957,7 @@ where
             let zip_c = otc.url.clone();
             let dest_c = dest_root.to_path_buf();
             let cancel_c = cancel.clone();
+            let abort_c = task_abort.clone();
             let dl_acc = downloaded_acc.clone();
             let wr_acc = written_acc.clone();
             let cb = progress_cb.clone();
@@ -766,6 +988,7 @@ where
                     &large,
                     &dest_c,
                     &cancel_c,
+                    &abort_c,
                     &dl_acc,
                     &cb_inner,
                 )
@@ -775,12 +998,37 @@ where
             }));
         }
 
-        for h in handles {
+        let mut first_err: Option<String> = None;
+        let mut iter = handles.into_iter();
+        while let Some(h) = iter.next() {
             match h.await {
                 Ok(Ok(())) => {}
-                Ok(Err(e)) => return Err(e),
-                Err(e) => return Err(format!("Błąd wątku pobierania: {}", e)),
+                Ok(Err(e)) => {
+                    task_abort.store(true, Ordering::SeqCst);
+                    if first_err.is_none() {
+                        first_err = Some(e);
+                    }
+                    for rem in iter {
+                        rem.abort();
+                        let _ = rem.await;
+                    }
+                    break;
+                }
+                Err(e) => {
+                    task_abort.store(true, Ordering::SeqCst);
+                    if first_err.is_none() {
+                        first_err = Some(format!("Błąd wątku pobierania: {}", e));
+                    }
+                    for rem in iter {
+                        rem.abort();
+                        let _ = rem.await;
+                    }
+                    break;
+                }
             }
+        }
+        if let Some(err) = first_err {
+            return Err(err);
         }
     }
 
@@ -806,7 +1054,8 @@ where
 }
 
 /// Full `.zip` fallback when `.files.gz` is absent or HTTP Range is unavailable.
-/// Verifies archive SHA-256 and respects `do_not_modify` protection rules for existing player files.
+/// Streams the archive directly to a temporary file on disk (avoiding ~600 MB RAM spikes),
+/// reports live progress + supports cancellation, verifies SHA-256, and respects `do_not_modify`.
 pub async fn run_full_zip_fallback<P>(
     client: &Client,
     otc: &OtClientConfigJson,
@@ -818,13 +1067,14 @@ pub async fn run_full_zip_fallback<P>(
 where
     P: Fn(f64, u64, u64, f64, String) + Send + Sync + 'static,
 {
+    validate_remote_https_url(&otc.url)?;
     fs::create_dir_all(dest_root)
         .map_err(|e| format!("Błąd tworzenia folderu {}: {}", dest_root.display(), e))?;
 
     on_progress(0.0, 0, 0, 0.0, "Pobieranie pełnej paczki ZIP...".to_string());
-    let resp = client
+    let mut resp = client
         .get(&otc.url)
-        .header(USER_AGENT, LAUNCHER_USER_AGENT)
+        .header(USER_AGENT, launcher_user_agent())
         .send()
         .await
         .map_err(|e| format!("Błąd pobierania pełnej paczki ZIP: {}", e))?;
@@ -833,39 +1083,100 @@ where
         return Err(format!("HTTP {} dla pełnej paczki ZIP", resp.status()));
     }
 
-    let zip_bytes = resp
-        .bytes()
+    let expected_total = resp.content_length().unwrap_or(0);
+    if expected_total > MAX_FULL_ZIP_BYTES {
+        return Err("Pełna paczka ZIP przekracza dopuszczalny limit rozmiaru.".to_string());
+    }
+
+    let zip_tmp = std::env::temp_dir().join(format!("xxxots_full_update_{}.zip.tmp", Uuid::new_v4()));
+    let mut out_file = File::create(&zip_tmp)
+        .map_err(|e| format!("Nie można utworzyć tymczasowego pliku ZIP: {}", e))?;
+
+    let mut hasher = Sha256::new();
+    let mut downloaded: u64 = 0;
+    let started_at = Instant::now();
+
+    while let Some(chunk) = resp
+        .chunk()
         .await
-        .map_err(|e| format!("Błąd odczytu paczki ZIP: {}", e))?;
+        .map_err(|e| {
+            let _ = fs::remove_file(&zip_tmp);
+            format!("Błąd odczytu paczki ZIP: {}", e)
+        })?
+    {
+        if cancel.load(Ordering::Relaxed) {
+            drop(out_file);
+            let _ = fs::remove_file(&zip_tmp);
+            return Err("CANCELLED".to_string());
+        }
+        downloaded = downloaded.saturating_add(chunk.len() as u64);
+        if downloaded > MAX_FULL_ZIP_BYTES {
+            drop(out_file);
+            let _ = fs::remove_file(&zip_tmp);
+            return Err("Pobierana paczka ZIP przekroczyła dopuszczalny limit rozmiaru.".to_string());
+        }
+        if let Err(e) = out_file.write_all(&chunk) {
+            drop(out_file);
+            let _ = fs::remove_file(&zip_tmp);
+            return Err(format!("Błąd zapisu tymczasowej paczki ZIP: {}", e));
+        }
+        hasher.update(&chunk);
+
+        let elapsed = started_at.elapsed().as_secs_f64().max(0.05);
+        let speed = (downloaded as f64 / 1_048_576.0) / elapsed;
+        let tot = expected_total.max(downloaded);
+        let frac = if tot > 0 {
+            (downloaded as f64 / tot as f64).clamp(0.0, 1.0) * 0.85
+        } else {
+            0.40
+        };
+        on_progress(
+            frac,
+            downloaded,
+            tot,
+            speed,
+            "Pobieranie pełnej paczki ZIP...".to_string(),
+        );
+    }
+
+    if let Err(e) = out_file.flush() {
+        drop(out_file);
+        let _ = fs::remove_file(&zip_tmp);
+        return Err(format!("Błąd opróżniania bufora pliku ZIP: {}", e));
+    }
+    drop(out_file);
 
     if cancel.load(Ordering::Relaxed) {
+        let _ = fs::remove_file(&zip_tmp);
         return Err("CANCELLED".to_string());
     }
 
-    let total_bytes = zip_bytes.len() as u64;
+    let total_bytes = downloaded;
     on_progress(
-        0.92,
-        0,
-        0,
+        0.90,
+        total_bytes,
+        total_bytes,
         0.0,
         "Weryfikacja SHA-256 i rozpakowywanie...".to_string(),
     );
 
     if !otc.sha256.is_empty() {
-        let actual = sha256_bytes(&zip_bytes);
+        let actual = hex::encode(hasher.finalize());
         if !actual.eq_ignore_ascii_case(&otc.sha256) {
+            let _ = fs::remove_file(&zip_tmp);
             return Err("Pobrana paczka ZIP jest uszkodzona (zły SHA-256).".to_string());
         }
     }
 
     let dest_owned = dest_root.to_path_buf();
     let cancel_c = cancel.clone();
-    let raw_zip = zip_bytes.to_vec();
+    let zip_tmp_extract = zip_tmp.clone();
 
-    let (written, skipped) = tokio::task::spawn_blocking(move || -> Result<(usize, usize), String> {
-        let cursor = io::Cursor::new(raw_zip);
+    let extract_res = tokio::task::spawn_blocking(move || -> Result<(usize, usize), String> {
+        let zip_file = File::open(&zip_tmp_extract)
+            .map_err(|e| format!("Nie można otworzyć pobranego ZIP: {}", e))?;
         let mut archive =
-            zip::ZipArchive::new(cursor).map_err(|e| format!("Błąd otwierania ZIP: {}", e))?;
+            zip::ZipArchive::new(zip_file).map_err(|e| format!("Błąd otwierania ZIP: {}", e))?;
 
         let mut written_files = 0usize;
         let mut skipped_protected = 0usize;
@@ -874,7 +1185,7 @@ where
             if cancel_c.load(Ordering::Relaxed) {
                 return Err("CANCELLED".to_string());
             }
-            let mut file = archive
+            let file = archive
                 .by_index(i)
                 .map_err(|e| format!("Błąd wpisu ZIP #{}: {}", i, e))?;
             let Some(rel) = sanitize_relative_path(file.name()) else {
@@ -892,17 +1203,36 @@ where
                 continue;
             }
 
-            let mut buf = Vec::with_capacity(file.size() as usize);
-            file.read_to_end(&mut buf)
+            let entry_size = file.size();
+            if entry_size > MAX_SINGLE_ENTRY_BYTES {
+                return Err(format!(
+                    "Wpis {} w archiwum ZIP przekracza limit rozmiaru ({} B)",
+                    rel, MAX_SINGLE_ENTRY_BYTES
+                ));
+            }
+
+            let mut buf = Vec::with_capacity((entry_size as usize).min(MAX_VEC_PREALLOC_BYTES));
+            file.take(MAX_SINGLE_ENTRY_BYTES.saturating_add(1))
+                .read_to_end(&mut buf)
                 .map_err(|e| format!("Błąd odczytu {} z ZIP: {}", rel, e))?;
+            if buf.len() as u64 > MAX_SINGLE_ENTRY_BYTES {
+                return Err(format!(
+                    "Rozpakowany plik {} przekracza limit rozmiaru ({} B)",
+                    rel, MAX_SINGLE_ENTRY_BYTES
+                ));
+            }
             atomic_write_file_windows(&target, &buf)?;
             written_files += 1;
         }
 
         Ok((written_files, skipped_protected))
     })
-    .await
-    .map_err(|e| format!("Błąd rozpakowywania ZIP: {}", e))??;
+    .await;
+
+    let _ = fs::remove_file(&zip_tmp);
+
+    let (written, skipped) =
+        extract_res.map_err(|e| format!("Błąd rozpakowywania ZIP: {}", e))??;
 
     Ok(DeltaSyncStats {
         written_files: written,

@@ -19,5 +19,5 @@
     "noEmit": true
   },
   "include": ["src"],
-  "exclude": ["dist", "dist-windows", "src-tauri"]
+  "exclude": ["dist", "dist-windows", "src-tauri", "src/**/*.test.ts"]
 }

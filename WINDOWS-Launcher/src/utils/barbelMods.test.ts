@@ -1,0 +1,284 @@
+import { describe, it } from 'node:test';
+import assert from 'node:assert/strict';
+import {
+  BARBEL_MODS_PROTECTION_PATTERNS,
+  CURRENT_PROTECTION_RULES_VERSION,
+  canStartUpdateForServer,
+  computeBarbelModsDiff,
+  ensureBarbelModsProtectionRules,
+  formatBarbelModsServerList,
+  getBarbelModsToggleChanges,
+  getRepairButtonLabel,
+  getUpdateScopeSummary,
+  hasBarbelModsProtectionRules,
+  isAllowedBarbelModsUrl,
+  migrateProtectionRulesV4,
+  normalizeBarbelModsRelPath,
+  removeBarbelModsProtectionRules,
+  resolveBarbelModsSettingsMigration,
+  shouldRemoveSharedBarbelModsProtection,
+  type BarbelModsManifestEntry,
+  type LocalFileSnapshot,
+} from './barbelMods.ts';
+
+describe('BarbelMods path & URL security validation', () => {
+  it('maps verified manifest paths (no mods/ prefix) into mods/', () => {
+    assert.equal(normalizeBarbelModsRelPath('xxxotsrc.lua'), 'mods/xxxotsrc.lua');
+    assert.equal(normalizeBarbelModsRelPath('barbel_mods/loader.lua'), 'mods/barbel_mods/loader.lua');
+    assert.equal(
+      normalizeBarbelModsRelPath('barbel_mods/barbel_wiki/barbel_wiki.lua'),
+      'mods/barbel_mods/barbel_wiki/barbel_wiki.lua'
+    );
+    assert.equal(
+      normalizeBarbelModsRelPath('mods/barbel_mods/loader.lua'),
+      'mods/barbel_mods/loader.lua'
+    );
+  });
+
+  it('rejects traversal, drive letters, and paths outside xxxotsrc.lua / barbel_mods/**', () => {
+    assert.equal(normalizeBarbelModsRelPath('../init.lua'), null);
+    assert.equal(normalizeBarbelModsRelPath('barbel_mods/../../evil.exe'), null);
+    assert.equal(normalizeBarbelModsRelPath('mods/other_mod/init.lua'), null);
+    assert.equal(normalizeBarbelModsRelPath('config.otml'), null);
+    assert.equal(normalizeBarbelModsRelPath('C:\\Windows\\system32\\cmd.exe'), null);
+    assert.equal(normalizeBarbelModsRelPath('barbel_mods/'), null);
+  });
+
+  it('allows only official barbeldsgn/xxxOTS-Client-unofficial GitHub hosts', () => {
+    assert.equal(
+      isAllowedBarbelModsUrl(
+        'https://raw.githubusercontent.com/barbeldsgn/xxxOTS-Client-unofficial/v0.0.1/xxxotsrc.lua'
+      ),
+      true
+    );
+    assert.equal(
+      isAllowedBarbelModsUrl(
+        'https://github.com/barbeldsgn/xxxOTS-Client-unofficial/releases/latest/download/mods-manifest.json'
+      ),
+      true
+    );
+    assert.equal(
+      isAllowedBarbelModsUrl(
+        'https://raw.githubusercontent.com/otheruser/xxxOTS-Client-unofficial/main/xxxotsrc.lua'
+      ),
+      false
+    );
+    assert.equal(
+      isAllowedBarbelModsUrl(
+        'http://raw.githubusercontent.com/barbeldsgn/xxxOTS-Client-unofficial/v0.0.1/xxxotsrc.lua'
+      ),
+      false
+    );
+    assert.equal(
+      isAllowedBarbelModsUrl(
+        'https://evil.example/barbeldsgn/xxxOTS-Client-unofficial/xxxotsrc.lua'
+      ),
+      false
+    );
+  });
+});
+
+describe('BarbelMods independent SHA-256 diff & stale cleanup', () => {
+  const sampleManifest: BarbelModsManifestEntry[] = [
+    {
+      path: 'xxxotsrc.lua',
+      sha256: 'a'.repeat(64),
+      size: 268,
+      url: 'https://raw.githubusercontent.com/barbeldsgn/xxxOTS-Client-unofficial/v0.0.1/xxxotsrc.lua',
+    },
+    {
+      path: 'barbel_mods/loader.lua',
+      sha256: 'b'.repeat(64),
+      size: 1024,
+      url: 'https://raw.githubusercontent.com/barbeldsgn/xxxOTS-Client-unofficial/v0.0.1/barbel_mods/loader.lua',
+    },
+    {
+      path: 'barbel_mods/barbel_wiki/data.lua',
+      sha256: 'c'.repeat(64),
+      size: 4096,
+      url: 'https://raw.githubusercontent.com/barbeldsgn/xxxOTS-Client-unofficial/v0.0.1/barbel_mods/barbel_wiki/data.lua',
+    },
+  ];
+
+  it('detects missing, modified, and stale managed files while skipping matching SHA-256', () => {
+    const localFiles = new Map<string, LocalFileSnapshot>([
+      ['mods/xxxotsrc.lua', { sha256: 'a'.repeat(64), size: 268 }], // up-to-date
+      ['mods/barbel_mods/loader.lua', { sha256: '0'.repeat(64), size: 1024 }], // hash mismatch
+      ['mods/barbel_mods/old_removed.lua', { sha256: '9'.repeat(64), size: 512 }], // stale
+    ]);
+
+    const diff = computeBarbelModsDiff(sampleManifest, localFiles, [
+      'mods/xxxotsrc.lua',
+      'mods/barbel_mods/loader.lua',
+      'mods/barbel_mods/old_removed.lua',
+    ]);
+
+    assert.equal(diff.needed.length, 2);
+    assert.deepEqual(
+      diff.needed.map((n) => n.relPath),
+      ['mods/barbel_mods/loader.lua', 'mods/barbel_mods/barbel_wiki/data.lua']
+    );
+    assert.equal(diff.downloadBytes, 1024 + 4096);
+    assert.deepEqual(diff.stalePaths, ['mods/barbel_mods/old_removed.lua']);
+  });
+});
+
+describe('Protection rules v4 migration & BarbelMods rule management', () => {
+  const defaults = {
+    version: CURRENT_PROTECTION_RULES_VERSION,
+    doNotModify: ['config.otml', 'mods/xxxotsrc.lua', 'mods/barbel_mods/**'],
+    doNotDelete: ['mods/**', 'screenshots/**'],
+  };
+
+  it('migrates v3 rules to v4 adding BarbelMods defaults while keeping custom user rules', () => {
+    const legacyV3 = {
+      version: 3,
+      doNotModify: ['config.otml', 'mods/my_custom_mod/**'],
+      doNotDelete: ['config.otml', 'custom_backup/**'],
+    };
+
+    const migrated = migrateProtectionRulesV4(legacyV3, defaults);
+    assert.equal(migrated.version, 4);
+    assert.equal(migrated.doNotModify.includes('mods/barbel_mods/**'), true);
+    assert.equal(migrated.doNotModify.includes('mods/xxxotsrc.lua'), true);
+    assert.equal(migrated.doNotModify.includes('mods/my_custom_mod/**'), true);
+    assert.equal(migrated.doNotDelete.includes('custom_backup/**'), true);
+    assert.equal(migrated.doNotDelete.includes('config.otml'), false);
+  });
+
+  it('removes and re-adds BarbelMods rules cleanly without touching other rules', () => {
+    const initial = {
+      version: 4,
+      doNotModify: ['config.otml', ...BARBEL_MODS_PROTECTION_PATTERNS, 'hotkeys/**'],
+      doNotDelete: ['mods/**'],
+    };
+    assert.equal(hasBarbelModsProtectionRules(initial), true);
+
+    const stripped = removeBarbelModsProtectionRules(initial);
+    assert.equal(hasBarbelModsProtectionRules(stripped), false);
+    assert.deepEqual(stripped.doNotModify, ['config.otml', 'hotkeys/**']);
+    assert.deepEqual(stripped.doNotDelete, ['mods/**']);
+
+    const readded = ensureBarbelModsProtectionRules(stripped);
+    assert.equal(hasBarbelModsProtectionRules(readded), true);
+    assert.equal(readded.doNotModify.includes('mods/xxxotsrc.lua'), true);
+    assert.equal(readded.doNotModify.includes('mods/barbel_mods/**'), true);
+  });
+});
+
+describe('Update scope labels, running lock, and explicit Repair labels', () => {
+  it('distinguishes BarbelMods-only updates even when Naroxx client is up to date', () => {
+    const scope = getUpdateScopeSummary(
+      {
+        hasClientFiles: true,
+        hasExecutable: true,
+        localVersion: '2026.12.19',
+        remoteVersion: '2026.12.19',
+        officialDeltaFilesCount: 0,
+        barbelModsDeltaFilesCount: 5,
+        barbelModsStaleCount: 0,
+        barbelModsRemoteVersion: '0.0.1',
+        deltaFilesCount: 5,
+      },
+      true
+    );
+    assert.equal(scope.hasOfficialUpdate, false);
+    assert.equal(scope.hasBarbelModsUpdate, true);
+    assert.equal(scope.scopeLabel, 'BarbelMods v0.0.1');
+  });
+
+  it('reports combined scope when both official client and BarbelMods have updates', () => {
+    const scope = getUpdateScopeSummary(
+      {
+        hasClientFiles: true,
+        hasExecutable: true,
+        localVersion: '2026.12.18',
+        remoteVersion: '2026.12.19',
+        officialDeltaFilesCount: 14,
+        barbelModsDeltaFilesCount: 3,
+        barbelModsStaleCount: 0,
+        barbelModsRemoteVersion: '0.0.2',
+        deltaFilesCount: 17,
+      },
+      true
+    );
+    assert.equal(scope.hasOfficialUpdate, true);
+    assert.equal(scope.hasBarbelModsUpdate, true);
+    assert.equal(scope.scopeLabel, 'Klient gry + BarbelMods v0.0.2');
+  });
+
+  it('blocks updates when a client window is running', () => {
+    assert.equal(canStartUpdateForServer(1, false).allowed, false);
+    assert.equal(canStartUpdateForServer(0, true).allowed, false);
+    assert.equal(canStartUpdateForServer(0, false).allowed, true);
+  });
+
+  it('formats explicit server name in Repair button labels for Windows and macOS', () => {
+    assert.equal(getRepairButtonLabel('long', 'windows'), 'Napraw .exe (Long)');
+    assert.equal(getRepairButtonLabel('ultra', 'windows'), 'Napraw .exe (ULTRA)');
+    assert.equal(getRepairButtonLabel('long', 'macos'), 'Napraw .app (Long)');
+    assert.equal(getRepairButtonLabel('ultra', 'macos'), 'Napraw .app (ULTRA)');
+  });
+});
+
+describe('Per-server BarbelMods settings (Long ON, ULTRA OFF) & cleanup policy', () => {
+  it('defaults to Long ON and ULTRA OFF and migrates legacy enableBarbelMods cleanly', () => {
+    assert.deepEqual(resolveBarbelModsSettingsMigration({}), {
+      enableBarbelModsLong: true,
+      enableBarbelModsUltra: false,
+    });
+    assert.deepEqual(resolveBarbelModsSettingsMigration({ enableBarbelMods: false }), {
+      enableBarbelModsLong: false,
+      enableBarbelModsUltra: false,
+    });
+    assert.deepEqual(resolveBarbelModsSettingsMigration({ enableBarbelMods: true }), {
+      enableBarbelModsLong: true,
+      enableBarbelModsUltra: false,
+    });
+    assert.deepEqual(
+      resolveBarbelModsSettingsMigration({
+        enableBarbelModsLong: false,
+        enableBarbelModsUltra: true,
+      }),
+      {
+        enableBarbelModsLong: false,
+        enableBarbelModsUltra: true,
+      }
+    );
+  });
+
+  it('detects per-server enable/disable transitions and keeps shared protection when other server stays ON', () => {
+    const disableLongOnly = getBarbelModsToggleChanges(
+      { enableBarbelModsLong: true, enableBarbelModsUltra: true },
+      { enableBarbelModsLong: false, enableBarbelModsUltra: true }
+    );
+    assert.deepEqual(disableLongOnly.disabledServers, ['long']);
+    assert.deepEqual(disableLongOnly.enabledServers, []);
+    assert.equal(disableLongOnly.anyEnabledAfter, true);
+    assert.equal(
+      shouldRemoveSharedBarbelModsProtection({
+        enableBarbelModsLong: false,
+        enableBarbelModsUltra: true,
+      }),
+      false
+    );
+
+    const disableBoth = getBarbelModsToggleChanges(
+      { enableBarbelModsLong: true, enableBarbelModsUltra: true },
+      { enableBarbelModsLong: false, enableBarbelModsUltra: false }
+    );
+    assert.deepEqual(disableBoth.disabledServers, ['long', 'ultra']);
+    assert.equal(disableBoth.anyEnabledAfter, false);
+    assert.equal(
+      shouldRemoveSharedBarbelModsProtection({
+        enableBarbelModsLong: false,
+        enableBarbelModsUltra: false,
+      }),
+      true
+    );
+
+    assert.equal(formatBarbelModsServerList(['long']), 'XXXOTS Long');
+    assert.equal(formatBarbelModsServerList(['ultra']), 'XXXOTS ULTRA');
+    assert.equal(formatBarbelModsServerList(['long', 'ultra']), 'XXXOTS Long i XXXOTS ULTRA');
+  });
+});

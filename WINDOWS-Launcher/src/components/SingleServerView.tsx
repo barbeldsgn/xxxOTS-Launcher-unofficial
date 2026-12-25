@@ -14,6 +14,7 @@ import { RadarDot } from './RadarDot';
 interface SingleServerViewProps {
   profile: ServerProfile;
   state: ServerRuntimeState;
+  enableBarbelMods: boolean;
   running: RunningClientBreakdown;
   isBusy: boolean;
   isRecentlyCompleted: boolean;
@@ -42,6 +43,7 @@ interface SingleServerViewProps {
 export const SingleServerView: React.FC<SingleServerViewProps> = ({
   profile,
   state,
+  enableBarbelMods,
   running,
   isBusy,
   isRecentlyCompleted,
@@ -158,6 +160,7 @@ export const SingleServerView: React.FC<SingleServerViewProps> = ({
         <MainActionButton
           profile={profile}
           state={state}
+          enableBarbelMods={enableBarbelMods}
           isBusy={isBusy}
           isRecentlyCompleted={isRecentlyCompleted}
           progressValue={progressValue}

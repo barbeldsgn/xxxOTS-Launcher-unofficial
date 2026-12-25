@@ -1,1 +1,41 @@
+# Lokalne notatki i dokumentacja prywatna
 *.local.md
+*.local.json
+
+# Śmieci systemowe macOS (dysk zewnętrzny) i Windows
+.DS_Store
+._*
+.AppleDouble
+.LSOverride
+.Spotlight-V100
+.Trashes
+Thumbs.db
+ehthumbs.db
+desktop.ini
+
+# Zależności, buildy i artefakty CI
+node_modules/
+dist/
+dist-windows/
+release-artifacts/
+release-artifacts-macos/
+WINDOWS-Launcher/public/
+WINDOWS-Launcher/src-tauri/target/
+*.app/
+
+# Lokalne pliki uruchomieniowe launchera, cache i klienci gry
+.mac_template_cache/
+XXXOTS-OTClient/
+XXXOTSULTRA-OTClient/
+launcher_settings.json
+launcher_meta.json
+launcher_mac_meta.json
+launcher_mac_options.json
+launcher_otc_*.json
+barbel_mods_state_*.json
+protection_rules.local.json
+
+# Logi i pliki tymczasowe
+*.log
+*.tmp
+*.bak

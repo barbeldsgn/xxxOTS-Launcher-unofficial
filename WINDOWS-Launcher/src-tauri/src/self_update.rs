@@ -1,5 +1,5 @@
 use crate::models::{LauncherManifestJson, LauncherUpdateInfo, PROFILES};
-use crate::updater::{LAUNCHER_USER_AGENT, sha256_bytes, sha256_file};
+use crate::updater::{launcher_user_agent, sha256_bytes, sha256_file};
 use crate::windows_ops::is_dir_writable;
 use reqwest::header::USER_AGENT;
 use reqwest::Client;
@@ -22,7 +22,7 @@ use uuid::Uuid;
 pub const LAUNCHER_MANIFEST_URL: &str =
     "https://github.com/barbeldsgn/xxxOTS-Launcher-unofficial/releases/latest/download/launcher-manifest.json";
 pub const LAUNCHER_RELEASES_URL: &str =
-    "https://github.com/barbeldsgn/xxxOTS-Launcher-unofficial/releases/latest";
+    "https://github.com/barbeldsgn/xxxOTS-Launcher-unofficial/releases";
 
 const MAX_MANIFEST_BYTES: usize = 2 * 1024 * 1024;
 const MAX_LAUNCHER_BINARY_BYTES: u64 = 128 * 1024 * 1024;
@@ -78,13 +78,20 @@ pub fn compare_semver(lhs: &str, rhs: &str) -> Ordering {
     }
 }
 
+const ALLOWED_LAUNCHER_ASSET_PREFIXES: [&str; 1] =
+    ["https://github.com/barbeldsgn/xxxOTS-Launcher-unofficial/"];
+
 fn validate_https_url(raw: &str) -> Result<(), String> {
     let trimmed = raw.trim();
-    if !trimmed.starts_with("https://")
-        || trimmed.len() <= 8
+    if trimmed.is_empty()
         || trimmed.chars().any(|c| c.is_whitespace() || c.is_control())
+        || trimmed.contains("..")
+        || trimmed.contains('\\')
+        || !ALLOWED_LAUNCHER_ASSET_PREFIXES
+            .iter()
+            .any(|prefix| trimmed.starts_with(prefix) && trimmed.len() > prefix.len())
     {
-        return Err(format!("Niebezpieczny lub nieprawidłowy adres URL: {}", raw));
+        return Err(format!("Niebezpieczny lub niedozwolony adres URL: {}", raw));
     }
     Ok(())
 }
@@ -100,7 +107,7 @@ pub async fn check_connectivity_only(http: &Client) -> bool {
     match http
         .get(url)
         .timeout(Duration::from_secs(STARTUP_CHECK_TIMEOUT_SECS))
-        .header(USER_AGENT, LAUNCHER_USER_AGENT)
+        .header(USER_AGENT, launcher_user_agent())
         .header("Cache-Control", "no-cache")
         .send()
         .await
@@ -117,10 +124,10 @@ pub async fn check_for_launcher_update_status(
     current_version: &str,
     portable_root: &Path,
 ) -> Result<ManifestCheckOutcome, String> {
-    let resp = match http
+    let mut resp = match http
         .get(LAUNCHER_MANIFEST_URL)
         .timeout(Duration::from_secs(STARTUP_CHECK_TIMEOUT_SECS))
-        .header(USER_AGENT, LAUNCHER_USER_AGENT)
+        .header(USER_AGENT, launcher_user_agent())
         .header("Cache-Control", "no-cache")
         .send()
         .await
@@ -144,20 +151,46 @@ pub async fn check_for_launcher_update_status(
         ));
     }
 
-    let bytes = match resp.bytes().await {
-        Ok(b) => b,
-        Err(_) => return Ok(ManifestCheckOutcome::Offline),
-    };
+    if let Some(len) = resp.content_length() {
+        if len > MAX_MANIFEST_BYTES as u64 {
+            return Err("Manifest launchera przekracza limit rozmiaru.".to_string());
+        }
+    }
 
-    if bytes.is_empty() || bytes.len() > MAX_MANIFEST_BYTES {
-        return Err("Manifest launchera jest pusty lub przekracza limit rozmiaru.".to_string());
+    let mut bytes = Vec::with_capacity(
+        resp.content_length()
+            .unwrap_or(0)
+            .min(MAX_MANIFEST_BYTES as u64) as usize,
+    );
+    loop {
+        match resp.chunk().await {
+            Ok(Some(chunk)) => {
+                if bytes.len().saturating_add(chunk.len()) > MAX_MANIFEST_BYTES {
+                    return Err("Manifest launchera przekracza limit rozmiaru.".to_string());
+                }
+                bytes.extend_from_slice(&chunk);
+            }
+            Ok(None) => break,
+            Err(_) => return Ok(ManifestCheckOutcome::Offline),
+        }
+    }
+
+    if bytes.is_empty() {
+        return Err("Manifest launchera jest pusty.".to_string());
     }
 
     let manifest: LauncherManifestJson = serde_json::from_slice(&bytes)
         .map_err(|e| format!("Błąd parsowania launcher-manifest.json: {}", e))?;
 
-    let remote_version = manifest
+    let Some(win) = manifest.windows else {
+        return Ok(ManifestCheckOutcome::UpToDate);
+    };
+
+    let remote_version = win
         .version
+        .as_deref()
+        .or(manifest.version.as_deref())
+        .unwrap_or("")
         .trim()
         .trim_start_matches(|c| c == 'v' || c == 'V')
         .to_string();
@@ -168,10 +201,6 @@ pub async fn check_for_launcher_update_status(
     if compare_semver(&remote_version, current_version) != Ordering::Greater {
         return Ok(ManifestCheckOutcome::UpToDate);
     }
-
-    let Some(win) = manifest.windows else {
-        return Ok(ManifestCheckOutcome::UpToDate);
-    };
 
     validate_https_url(&win.exe_url)?;
     if !validate_sha256_hex(&win.exe_sha256) {
@@ -207,10 +236,11 @@ pub async fn check_for_launcher_update_status(
             .map(validate_sha256_hex)
             .unwrap_or(false);
 
+    let exe_size = win.exe_size.unwrap_or(0);
     let download_bytes = if will_use_delta {
         win.patch_size.or(win.exe_size).unwrap_or(0)
     } else {
-        win.exe_size.unwrap_or(0)
+        exe_size
     };
 
     let can_write = is_dir_writable(portable_root);
@@ -226,6 +256,7 @@ pub async fn check_for_launcher_update_status(
         will_use_delta,
         can_write,
         download_bytes,
+        exe_size,
     }))
 }
 
@@ -253,7 +284,7 @@ where
     validate_https_url(url)?;
     let mut resp = http
         .get(url)
-        .header(USER_AGENT, LAUNCHER_USER_AGENT)
+        .header(USER_AGENT, launcher_user_agent())
         .header("Cache-Control", "no-cache")
         .send()
         .await
@@ -312,7 +343,7 @@ where
     validate_https_url(url)?;
     let mut resp = http
         .get(url)
-        .header(USER_AGENT, LAUNCHER_USER_AGENT)
+        .header(USER_AGENT, launcher_user_agent())
         .header("Cache-Control", "no-cache")
         .send()
         .await
@@ -584,10 +615,15 @@ where
     }
 
     // Attempt 2: Full EXE fallback with SHA-256 verification
+    let fallback_expected_bytes = if info.exe_size > 0 {
+        info.exe_size
+    } else {
+        info.download_bytes
+    };
     on_progress(
         0.10,
         0,
-        info.download_bytes,
+        fallback_expected_bytes,
         0.0,
         "Pobieranie zmian...".to_string(),
         "downloading".to_string(),
@@ -600,7 +636,7 @@ where
         MAX_LAUNCHER_BINARY_BYTES,
         &cancel,
         |done, total, mbps| {
-            let tot = total.unwrap_or(info.download_bytes).max(done);
+            let tot = total.unwrap_or(fallback_expected_bytes).max(done);
             let frac = if tot > 0 {
                 0.10 + 0.64 * (done as f64 / tot as f64).clamp(0.0, 1.0)
             } else {
@@ -636,7 +672,7 @@ where
 
     if !actual_sha.eq_ignore_ascii_case(&info.exe_sha256) {
         let _ = fs::remove_file(&new_exe);
-        return Err("Pobrany plik XXXOTS-Launcher.exe ma niezgodną sumę SHA-256.".to_string());
+        return Err("Pobrany plik XXXOTS-Launcher-PORTABLE.exe ma niezgodną sumę SHA-256.".to_string());
     }
 
     let install_start = Instant::now();
@@ -807,8 +843,10 @@ mod tests {
     #[test]
     fn url_and_sha_validation() {
         assert!(validate_https_url("https://github.com/barbeldsgn/xxxOTS-Launcher-unofficial/releases/latest/download/XXXOTS-Launcher.exe").is_ok());
-        assert!(validate_https_url("http://example.com/a.exe").is_err());
-        assert!(validate_https_url("https://example.com/a b.exe").is_err());
+        assert!(validate_https_url("https://evil.example/XXXOTS-Launcher.exe").is_err());
+        assert!(validate_https_url("https://github.com/attacker/xxxOTS-Launcher-unofficial/releases/download/v1.0.0/a.exe").is_err());
+        assert!(validate_https_url("http://github.com/barbeldsgn/xxxOTS-Launcher-unofficial/a.exe").is_err());
+        assert!(validate_https_url("https://github.com/barbeldsgn/xxxOTS-Launcher-unofficial/a b.exe").is_err());
         assert!(validate_sha256_hex("e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"));
         assert!(!validate_sha256_hex("short"));
     }

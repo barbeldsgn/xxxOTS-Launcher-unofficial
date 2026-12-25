@@ -1,10 +1,12 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { ArrowDownCircle, CheckCircle2, RefreshCw, X } from 'lucide-react';
+import { ArrowDownCircle, CheckCircle2, Lock, RefreshCw, X } from 'lucide-react';
 import { ServerProfile, ServerRuntimeState, formatBytes } from '../types/launcher';
+import { canStartUpdateForServer, getUpdateScopeSummary } from '../utils/barbelMods';
 
 interface MainActionButtonProps {
   profile: ServerProfile;
   state: ServerRuntimeState;
+  enableBarbelMods?: boolean;
   isBusy: boolean;
   isRecentlyCompleted: boolean;
   progressValue: number;
@@ -130,6 +132,7 @@ const ExeProgressBar: React.FC<ExeProgressBarProps> = ({
 export const MainActionButton: React.FC<MainActionButtonProps> = ({
   profile,
   state,
+  enableBarbelMods = true,
   isBusy,
   isRecentlyCompleted,
   progressValue,
@@ -152,6 +155,7 @@ export const MainActionButton: React.FC<MainActionButtonProps> = ({
   const [bounceKick, setBounceKick] = useState(false);
   const [shineTick, setShineTick] = useState(0);
   const [hoverSweepTick, setHoverSweepTick] = useState(0);
+  const [completedShineTick, setCompletedShineTick] = useState(0);
   const [shockwave, setShockwave] = useState<{ id: number; color: string; clean?: boolean } | null>(
     null
   );
@@ -171,17 +175,22 @@ export const MainActionButton: React.FC<MainActionButtonProps> = ({
   const prevModeRef = useRef<ActionMode>(mode);
 
   const ultraGreen = '#8BE33A';
-  const ultraGreenBright = '#BDFF75';
   const longAmber = '#E8B04A';
   const launcherThemeColor = profile.isUltra ? ultraGreen : '#FA9E29';
-  const completedColor = profile.isUltra ? ultraGreen : '#4DF273';
+  const completedEmerald = '#22C55E';
+  const completedEmeraldLight = '#86EFAC';
+
+  const updateGate = canStartUpdateForServer(runningCount, isBusy);
+  const isUpdateBlockedByRunning =
+    (mode === 'update' || mode === 'download') && !updateGate.allowed && runningCount > 0;
+  const updateScope = getUpdateScopeSummary(state, enableBarbelMods);
 
   const accentForMode = (() => {
     switch (mode) {
       case 'completed':
-        return completedColor;
+        return completedEmerald;
       case 'update':
-        return profile.isUltra ? ultraGreen : '#FACC15';
+        return isUpdateBlockedByRunning ? '#F59E0B' : profile.isUltra ? ultraGreen : '#FACC15';
       case 'download':
         return profile.isUltra ? ultraGreen : longAmber;
       case 'working':
@@ -200,7 +209,11 @@ export const MainActionButton: React.FC<MainActionButtonProps> = ({
   const showUltraUpd = profile.isUltra && !isPlayPlate;
   const isActiveAccentMode =
     mode === 'update' || mode === 'completed' || mode === 'download' || mode === 'working';
-  const isInteractive = mode !== 'checking' && mode !== 'working' && mode !== 'completed';
+  const isInteractive =
+    mode !== 'checking' &&
+    mode !== 'working' &&
+    mode !== 'completed' &&
+    !isUpdateBlockedByRunning;
   const isCleanVisual = mode === 'play' && (isRightPressed || cleanBleachActive);
   const effectiveAccent = isCleanVisual ? '#FFFFFF' : accentForMode;
 
@@ -212,11 +225,11 @@ export const MainActionButton: React.FC<MainActionButtonProps> = ({
         if (totalBytes > 0) return 'Pobieranie plików...';
         return statusText || 'Przygotowanie...';
       case 'completed':
-        return 'Gotowe!';
+        return 'Gotowe do gry!';
       case 'download':
         return 'Pobierz grę';
       case 'update':
-        return 'Aktualizuj grę';
+        return isUpdateBlockedByRunning ? 'Zamknij grę' : 'Aktualizuj grę';
       case 'play':
         return runningCount > 0 ? 'Graj (+ MC)' : 'Graj';
     }
@@ -224,13 +237,30 @@ export const MainActionButton: React.FC<MainActionButtonProps> = ({
 
   const drawerBadgeText =
     mode === 'update'
-      ? 'WYKRYTO AKTUALIZACJĘ'
+      ? isUpdateBlockedByRunning
+        ? 'GRA JEST URUCHOMIONA'
+        : 'WYKRYTO AKTUALIZACJĘ'
       : mode === 'completed'
         ? 'KLIENT GOTOWY DO GRY'
         : null;
 
+  const drawerScopeText = (() => {
+    if (mode === 'update') {
+      return isUpdateBlockedByRunning
+        ? 'Zamknij okno gry, aby zaktualizować'
+        : updateScope.scopeLabel;
+    }
+    if (mode === 'download') {
+      return updateScope.scopeLabel;
+    }
+    return null;
+  })();
+
   const drawerSubText = (() => {
     if (mode === 'update') {
+      if (isUpdateBlockedByRunning) {
+        return updateScope.scopeLabel;
+      }
       return state.deltaDownloadBytes > 0
         ? `Do pobrania: ${formatBytes(state.deltaDownloadBytes)}`
         : 'Nowa wersja na serwerze';
@@ -244,9 +274,11 @@ export const MainActionButton: React.FC<MainActionButtonProps> = ({
 
   const drawerTargetHeight = (() => {
     if (mode === 'working') return 66;
-    if (drawerBadgeText && drawerSubText) return 58;
+    if (drawerBadgeText && drawerScopeText && drawerSubText) return 72;
+    if (drawerBadgeText && (drawerSubText || drawerScopeText)) return 58;
     if (drawerBadgeText) return 38;
-    if (drawerSubText) return 32;
+    if (drawerScopeText && drawerSubText) return 46;
+    if (drawerSubText || drawerScopeText) return 32;
     return 0;
   })();
 
@@ -270,17 +302,21 @@ export const MainActionButton: React.FC<MainActionButtonProps> = ({
     return () => clearInterval(interval);
   }, [animOn, mode, totalBytes]);
 
-  // Completion / transition shockwave
+  // Completion / transition shockwave & green hero shine
   useEffect(() => {
     const prev = prevModeRef.current;
     prevModeRef.current = mode;
     if (!animOn) return;
     if (mode === 'completed') {
-      setShockwave({ id: Date.now(), color: completedColor });
+      setCompletedShineTick((t) => t + 1);
+      setBounceKick(true);
+      const t = window.setTimeout(() => setBounceKick(false), 180);
+      setShockwave({ id: Date.now(), color: completedEmerald });
+      return () => window.clearTimeout(t);
     } else if (prev === 'completed' && mode === 'play') {
       setShockwave({ id: Date.now(), color: profile.isUltra ? ultraGreen : longAmber });
     }
-  }, [mode, animOn, completedColor, profile.isUltra, ultraGreen, longAmber]);
+  }, [mode, animOn, completedEmerald, profile.isUltra, ultraGreen, longAmber]);
 
   // Cleanup clean-bleach timer on unmount or mode change out of play
   useEffect(() => {
@@ -379,14 +415,16 @@ export const MainActionButton: React.FC<MainActionButtonProps> = ({
         }`,
         boxShadow: isCleanVisual
           ? '0 0 22px rgba(255,255,255,0.68), 0 0 36px rgba(255,255,255,0.34)'
-          : isActiveAccentMode
-            ? `0 0 ${mode === 'completed' ? 18 : 14}px ${accentForMode}66`
-            : mode === 'play' && animOn
-              ? `0 0 14px ${launcherThemeColor}55`
-              : 'none',
+          : mode === 'completed'
+            ? '0 0 22px rgba(34, 197, 94, 0.68), 0 0 38px rgba(34, 197, 94, 0.30)'
+            : isActiveAccentMode
+              ? `0 0 14px ${accentForMode}66`
+              : mode === 'play' && animOn
+                ? `0 0 14px ${launcherThemeColor}55`
+                : 'none',
         filter: isCleanVisual ? 'grayscale(1) brightness(1.12)' : 'none',
         transition: animOn
-          ? 'border-color 0.22s ease, box-shadow 0.22s ease, filter 0.24s ease'
+          ? 'border-color 0.28s ease, box-shadow 0.28s ease, filter 0.24s ease'
           : 'none',
       }}
     >
@@ -398,7 +436,13 @@ export const MainActionButton: React.FC<MainActionButtonProps> = ({
           }`}
           style={{
             border: `${isCleanVisual ? '3.5px' : '3px'} solid ${
-              isCleanVisual ? '#FFFFFF' : isActiveAccentMode ? accentForMode : launcherThemeColor
+              isCleanVisual
+                ? '#FFFFFF'
+                : mode === 'completed'
+                  ? completedEmeraldLight
+                  : isActiveAccentMode
+                    ? accentForMode
+                    : launcherThemeColor
             }`,
             filter: isCleanVisual ? 'blur(10px)' : undefined,
             opacity: isCleanVisual ? 0.9 : undefined,
@@ -425,6 +469,17 @@ export const MainActionButton: React.FC<MainActionButtonProps> = ({
         style={{
           opacity: profile.isUltra ? 0.92 : 0,
           transition: animOn ? 'opacity 0.24s ease-in-out' : 'none',
+        }}
+      />
+
+      {/* Emerald subtle ambient veil over outer card during completed celebration */}
+      <div
+        className="absolute inset-0 rounded-[8px] pointer-events-none"
+        style={{
+          opacity: mode === 'completed' ? 1 : 0,
+          background:
+            'linear-gradient(to bottom, rgba(34, 197, 94, 0.26), rgba(21, 128, 61, 0.16))',
+          transition: animOn ? 'opacity 0.32s ease' : 'none',
         }}
       />
 
@@ -485,11 +540,12 @@ export const MainActionButton: React.FC<MainActionButtonProps> = ({
         <button
           type="button"
           disabled={!isInteractive}
+          title={isUpdateBlockedByRunning ? updateGate.reason : undefined}
           onClick={handleMainClick}
           onContextMenu={(e) => e.preventDefault()}
           onMouseEnter={() => {
             setIsHovered(true);
-            if (animOn && (mode === 'play' || mode === 'download' || mode === 'update')) {
+            if (animOn && isInteractive && (mode === 'play' || mode === 'download' || mode === 'update')) {
               setHoverSweepTick((t) => t + 1);
             }
           }}
@@ -521,114 +577,147 @@ export const MainActionButton: React.FC<MainActionButtonProps> = ({
               handleRightClick();
             }
           }}
-          className="relative w-[184px] h-[54px] rounded-[4px] overflow-hidden focus:outline-none cursor-pointer disabled:cursor-default"
+          className={`relative w-[184px] h-[54px] rounded-[4px] overflow-hidden focus:outline-none cursor-pointer disabled:cursor-default ${
+            mode === 'completed' && animOn ? 'anim-saved-flash' : ''
+          }`}
           style={{
-            opacity: mode === 'working' ? 0 : mode === 'checking' ? 0.92 : 1,
+            opacity:
+              mode === 'working'
+                ? 0
+                : mode === 'checking'
+                  ? 0.92
+                  : isUpdateBlockedByRunning
+                    ? 0.72
+                    : 1,
             pointerEvents: mode === 'working' ? 'none' : 'auto',
             transform: `scale(${plateScale}) translateY(${plateY}px)`,
             filter: isCleanVisual
               ? 'brightness(1.12)'
-              : isPressed && isInteractive
-                ? 'brightness(0.95)'
-                : isHovered && isInteractive
-                  ? 'brightness(1.06)'
-                  : 'none',
+              : isUpdateBlockedByRunning
+                ? 'saturate(0.45) brightness(0.88)'
+                : isPressed && isInteractive
+                  ? 'brightness(0.95)'
+                  : isHovered && isInteractive
+                    ? 'brightness(1.06)'
+                    : 'none',
             border: `${isCleanVisual ? '2px' : '1.5px'} solid ${
               isCleanVisual
                 ? '#FFFFFF'
-                : isHovered && isInteractive
-                  ? effectiveAccent
-                  : 'transparent'
+                : mode === 'completed'
+                  ? 'rgba(134, 239, 172, 0.96)'
+                  : isHovered && isInteractive
+                    ? effectiveAccent
+                    : 'transparent'
             }`,
             boxShadow: isCleanVisual
               ? '0 0 14px rgba(255,255,255,0.82)'
-              : isHovered && isInteractive && animOn
-                ? `0 2px 10px ${accentForMode}8c`
-                : 'none',
+              : mode === 'completed'
+                ? '0 0 16px rgba(34, 197, 94, 0.72), inset 0 1px 0 rgba(255,255,255,0.34)'
+                : isHovered && isInteractive && animOn
+                  ? `0 2px 10px ${accentForMode}8c`
+                  : 'none',
             transition: animOn
-              ? 'transform 0.24s cubic-bezier(0.22, 1.25, 0.36, 1), opacity 0.2s ease, filter 0.14s ease, box-shadow 0.2s ease, border-color 0.2s ease'
+              ? 'transform 0.24s cubic-bezier(0.22, 1.25, 0.36, 1), opacity 0.24s ease, filter 0.18s ease, box-shadow 0.28s ease, border-color 0.28s ease'
               : 'none',
           }}
         >
           {/* 4 button plate assets */}
           <img
             src={
-              isHovered && showLongPlay
+              isHovered && showLongPlay && isInteractive
                 ? '/assets/button_hover_play.png'
                 : '/assets/button_play.png'
             }
             alt=""
             draggable={false}
             className="absolute inset-0 w-full h-full object-fill"
-            style={{ opacity: showLongPlay ? 1 : 0, transition: animOn ? 'opacity 0.22s ease' : 'none' }}
+            style={{ opacity: showLongPlay ? 1 : 0, transition: animOn ? 'opacity 0.32s ease' : 'none' }}
           />
           <img
             src={
-              isHovered && showLongUpd
+              isHovered && showLongUpd && isInteractive
                 ? '/assets/button_hover_update.png'
                 : '/assets/button_update.png'
             }
             alt=""
             draggable={false}
             className="absolute inset-0 w-full h-full object-fill"
-            style={{ opacity: showLongUpd ? 1 : 0, transition: animOn ? 'opacity 0.22s ease' : 'none' }}
+            style={{ opacity: showLongUpd ? 1 : 0, transition: animOn ? 'opacity 0.26s ease' : 'none' }}
           />
           <img
             src={
-              isHovered && showUltraPlay
+              isHovered && showUltraPlay && isInteractive
                 ? '/assets/button_hover_play_ultra.png'
                 : '/assets/button_play_ultra.png'
             }
             alt=""
             draggable={false}
             className="absolute inset-0 w-full h-full object-fill"
-            style={{ opacity: showUltraPlay ? 1 : 0, transition: animOn ? 'opacity 0.22s ease' : 'none' }}
+            style={{ opacity: showUltraPlay ? 1 : 0, transition: animOn ? 'opacity 0.32s ease' : 'none' }}
           />
           <img
             src={
-              isHovered && showUltraUpd
+              isHovered && showUltraUpd && isInteractive
                 ? '/assets/button_hover_update_ultra.png'
                 : '/assets/button_update_ultra.png'
             }
             alt=""
             draggable={false}
             className="absolute inset-0 w-full h-full object-fill"
-            style={{ opacity: showUltraUpd ? 1 : 0, transition: animOn ? 'opacity 0.22s ease' : 'none' }}
+            style={{ opacity: showUltraUpd ? 1 : 0, transition: animOn ? 'opacity 0.26s ease' : 'none' }}
           />
 
           {/* Periodic 24deg shine sweep */}
-          {animOn && shineTick > 0 && (mode === 'play' || mode === 'download' || mode === 'update') && (
-            <div
-              key={`shine-${shineTick}`}
-              className="absolute -top-[33px] left-0 w-[64px] h-[120px] pointer-events-none anim-shine-run"
-              style={{
-                background:
-                  'linear-gradient(to right, transparent, rgba(255,255,255,0.05), rgba(255,255,255,0.26), rgba(255,255,255,0.05), transparent)',
-              }}
-            />
-          )}
+          {animOn &&
+            shineTick > 0 &&
+            isInteractive &&
+            (mode === 'play' || mode === 'download' || mode === 'update') && (
+              <div
+                key={`shine-${shineTick}`}
+                className="absolute -top-[33px] left-0 w-[64px] h-[120px] pointer-events-none anim-shine-run"
+                style={{
+                  background:
+                    'linear-gradient(to right, transparent, rgba(255,255,255,0.05), rgba(255,255,255,0.26), rgba(255,255,255,0.05), transparent)',
+                }}
+              />
+            )}
 
           {/* Hover sweep */}
-          {animOn && hoverSweepTick > 0 && (mode === 'play' || mode === 'download' || mode === 'update') && (
-            <div
-              key={`hover-${hoverSweepTick}`}
-              className="absolute -top-[33px] left-0 w-[48px] h-[120px] pointer-events-none anim-hover-sweep-run"
-              style={{
-                background:
-                  'linear-gradient(to right, transparent, rgba(255,255,255,0.08), rgba(255,255,255,0.34), rgba(255,255,255,0.08), transparent)',
-              }}
-            />
-          )}
+          {animOn &&
+            hoverSweepTick > 0 &&
+            isInteractive &&
+            (mode === 'play' || mode === 'download' || mode === 'update') && (
+              <div
+                key={`hover-${hoverSweepTick}`}
+                className="absolute -top-[33px] left-0 w-[48px] h-[120px] pointer-events-none anim-hover-sweep-run"
+                style={{
+                  background:
+                    'linear-gradient(to right, transparent, rgba(255,255,255,0.08), rgba(255,255,255,0.34), rgba(255,255,255,0.08), transparent)',
+                }}
+              />
+            )}
 
-          {/* Completed green tint */}
+          {/* Full opaque emerald-green "Zaktualizowano!" hero plate (matches SaveHeroButton "Zapisano!") */}
           <div
             className="absolute inset-0 pointer-events-none"
             style={{
               opacity: mode === 'completed' ? 1 : 0,
-              background: `linear-gradient(to bottom, ${completedColor}73, ${completedColor}38)`,
-              transition: animOn ? 'opacity 0.2s ease' : 'none',
+              background: 'linear-gradient(to bottom, rgb(34, 197, 94), rgb(21, 128, 61))',
+              transition: animOn ? 'opacity 0.36s ease-in-out' : 'none',
             }}
-          />
+          >
+            <div className="w-full h-[42%] bg-white/22" />
+            {animOn && completedShineTick > 0 && mode === 'completed' && (
+              <div
+                key={`completed-shine-${completedShineTick}`}
+                className="absolute -top-[33px] left-0 w-[64px] h-[120px] pointer-events-none anim-save-shine-run"
+                style={{
+                  background:
+                    'linear-gradient(to right, transparent, rgba(255,255,255,0.18), rgba(255,255,255,0.58), rgba(255,255,255,0.18), transparent)',
+                }}
+              />
+            )}
+          </div>
 
           {/* Bleached silver-white veil over plate on PPM */}
           <div
@@ -650,7 +739,7 @@ export const MainActionButton: React.FC<MainActionButtonProps> = ({
             />
           )}
 
-          {/* Center icon */}
+          {/* Center icon / completed emerald label */}
           <div className="relative z-10 flex items-center justify-center w-full h-full">
             {mode === 'play' && (
               <img
@@ -670,22 +759,28 @@ export const MainActionButton: React.FC<MainActionButtonProps> = ({
               />
             )}
 
-            {(mode === 'download' || mode === 'update') && (
-              <img
-                src="/assets/icon_update.png"
-                alt="Aktualizuj"
-                draggable={false}
-                className="w-[28px] h-[28px] object-contain"
-                style={{
-                  transform: isHovered && animOn ? 'scale(1.12)' : 'scale(1)',
-                  filter:
-                    isHovered && isInteractive && animOn
-                      ? `drop-shadow(0 0 6px ${accentForMode})`
-                      : 'drop-shadow(0 0 2px rgba(0,0,0,0.45))',
-                  transition: animOn ? 'transform 0.2s ease, filter 0.2s ease' : 'none',
-                }}
-              />
-            )}
+            {(mode === 'download' || mode === 'update') &&
+              (isUpdateBlockedByRunning ? (
+                <Lock
+                  className="w-[24px] h-[24px] text-amber-200"
+                  style={{ filter: 'drop-shadow(0 1px 3px rgba(0,0,0,0.7))' }}
+                />
+              ) : (
+                <img
+                  src="/assets/icon_update.png"
+                  alt="Aktualizuj"
+                  draggable={false}
+                  className="w-[28px] h-[28px] object-contain"
+                  style={{
+                    transform: isHovered && animOn ? 'scale(1.12)' : 'scale(1)',
+                    filter:
+                      isHovered && isInteractive && animOn
+                        ? `drop-shadow(0 0 6px ${accentForMode})`
+                        : 'drop-shadow(0 0 2px rgba(0,0,0,0.45))',
+                    transition: animOn ? 'transform 0.2s ease, filter 0.2s ease' : 'none',
+                  }}
+                />
+              ))}
 
             {mode === 'checking' && (
               <img
@@ -698,10 +793,20 @@ export const MainActionButton: React.FC<MainActionButtonProps> = ({
             )}
 
             {mode === 'completed' && (
-              <CheckCircle2
-                className="w-[30px] h-[30px] text-white"
-                style={{ filter: `drop-shadow(0 0 10px ${completedColor})` }}
-              />
+              <div className="flex items-center justify-center gap-[6px] px-[8px]">
+                <CheckCircle2
+                  className={`w-[18px] h-[18px] text-white shrink-0 ${
+                    animOn ? 'anim-saved-check' : ''
+                  }`}
+                  style={{ filter: 'drop-shadow(0 1px 3px rgba(0,0,0,0.55))' }}
+                />
+                <span
+                  className="text-[13.5px] font-extrabold text-white tracking-[0.2px] whitespace-nowrap"
+                  style={{ textShadow: '0 1px 3px rgba(0,0,0,0.65)' }}
+                >
+                  Zaktualizowano!
+                </span>
+              </div>
             )}
           </div>
         </button>
@@ -728,13 +833,14 @@ export const MainActionButton: React.FC<MainActionButtonProps> = ({
           color: isCleanVisual
             ? '#FFFFFF'
             : mode === 'completed'
-              ? profile.isUltra
-                ? ultraGreenBright
-                : '#73FF8C'
-              : mode === 'working'
-                ? 'rgba(255,255,255,0.86)'
-                : '#FFFFFF',
+              ? completedEmeraldLight
+              : isUpdateBlockedByRunning
+                ? '#FCD34D'
+                : mode === 'working'
+                  ? 'rgba(255,255,255,0.86)'
+                  : '#FFFFFF',
           textShadow: isCleanVisual ? '0 0 8px rgba(255,255,255,0.8)' : '0 0 3px #000000',
+          transition: animOn ? 'color 0.24s ease' : 'none',
         }}
       >
         {mode === 'working' && totalBytes > 0 ? (
@@ -755,7 +861,7 @@ export const MainActionButton: React.FC<MainActionButtonProps> = ({
 
       {/* Expandable drawer below caption */}
       <div
-        className="relative z-10 flex flex-col items-center w-[208px] -mx-[12px] overflow-hidden"
+        className="relative z-10 flex flex-col items-center w-[212px] -mx-[14px] overflow-hidden"
         style={{
           height: drawerTargetHeight,
           opacity: drawerTargetHeight > 0 ? 1 : 0,
@@ -792,10 +898,10 @@ export const MainActionButton: React.FC<MainActionButtonProps> = ({
                 </div>
               ) : (
                 <span
-                  className="text-[11.5px] font-semibold text-white/82 whitespace-nowrap"
+                  className="text-[11.5px] font-semibold text-white/82 whitespace-nowrap truncate max-w-[180px]"
                   style={{ textShadow: '0 1px 2px rgba(0,0,0,0.9)' }}
                 >
-                  {progressValue >= 0.9 ? 'Finalizacja...' : 'Inicjalizacja...'}
+                  {statusText || (progressValue >= 0.9 ? 'Finalizacja...' : 'Inicjalizacja...')}
                 </span>
               )}
             </div>
@@ -825,39 +931,55 @@ export const MainActionButton: React.FC<MainActionButtonProps> = ({
             </button>
           </div>
         ) : (
-          <div className="flex flex-col items-center gap-[6px]">
+          <div className="flex flex-col items-center gap-[3.5px] max-w-[208px]">
             {drawerBadgeText && (
               <div
-                className="flex items-center gap-[4px] px-[9px] py-[3.5px] rounded-[4px] text-black"
+                className="flex items-center gap-[4px] px-[9px] py-[3px] rounded-[4px] text-black"
                 style={{
                   backgroundColor:
                     mode === 'completed'
-                      ? completedColor
-                      : profile.isUltra
-                        ? ultraGreen
-                        : '#FACC15',
+                      ? completedEmeraldLight
+                      : isUpdateBlockedByRunning
+                        ? '#F59E0B'
+                        : profile.isUltra
+                          ? ultraGreen
+                          : '#FACC15',
                 }}
               >
                 {mode === 'completed' ? (
                   <CheckCircle2 className="w-[10px] h-[10px] stroke-[2.5]" />
+                ) : isUpdateBlockedByRunning ? (
+                  <Lock className="w-[10px] h-[10px] stroke-[2.5]" />
                 ) : (
                   <ArrowDownCircle className="w-[10px] h-[10px] stroke-[2.5]" />
                 )}
-                <span className="text-[9.2px] font-extrabold tracking-tight whitespace-nowrap">
+                <span className="text-[9px] font-extrabold tracking-tight whitespace-nowrap">
                   {drawerBadgeText}
                 </span>
               </div>
             )}
 
+            {drawerScopeText && (
+              <span
+                className="text-[9.8px] font-bold text-white/92 whitespace-nowrap truncate max-w-[206px]"
+                title={drawerScopeText}
+                style={{ textShadow: '0 1px 2px rgba(0,0,0,0.9)' }}
+              >
+                {drawerScopeText}
+              </span>
+            )}
+
             {drawerSubText && (
               <span
-                className="font-mono-tabular text-[10.5px] font-semibold whitespace-nowrap"
+                className="font-mono-tabular text-[10px] font-semibold whitespace-nowrap truncate max-w-[206px]"
                 style={{
                   color:
                     mode === 'update'
-                      ? profile.isUltra
-                        ? ultraGreen
-                        : '#FACC15'
+                      ? isUpdateBlockedByRunning
+                        ? '#FCD34D'
+                        : profile.isUltra
+                          ? ultraGreen
+                          : '#FACC15'
                       : accentForMode,
                   textShadow: '0 0 2px #000000',
                 }}

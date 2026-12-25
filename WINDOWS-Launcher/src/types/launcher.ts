@@ -51,6 +51,15 @@ export interface ServerRuntimeState {
   hasExecutable: boolean;
   deltaFilesCount: number;
   deltaDownloadBytes: number;
+  officialDeltaFilesCount: number;
+  officialDeltaDownloadBytes: number;
+  barbelModsInstalledVersion: string | null;
+  barbelModsRemoteVersion: string | null;
+  barbelModsWikiDate: string | null;
+  barbelModsDeltaFilesCount: number;
+  barbelModsDeltaDownloadBytes: number;
+  barbelModsStaleCount: number;
+  barbelModsError?: string | null;
   isChecking: boolean;
   errorText: string | null;
   needsUpdate: boolean;
@@ -73,6 +82,8 @@ export interface LauncherSettings {
   autoCloseOnPlay: boolean;
   relaunchOnClientsClosed: boolean;
   autoCheckLauncherUpdates: boolean;
+  enableBarbelModsLong: boolean;
+  enableBarbelModsUltra: boolean;
   singleServerMode: boolean;
 }
 
@@ -83,8 +94,23 @@ export const DEFAULT_LAUNCHER_SETTINGS: LauncherSettings = {
   autoCloseOnPlay: false,
   relaunchOnClientsClosed: false,
   autoCheckLauncherUpdates: true,
+  enableBarbelModsLong: true,
+  enableBarbelModsUltra: false,
   singleServerMode: false,
 };
+
+export function isBarbelModsEnabledForServer(
+  settings: Pick<LauncherSettings, 'enableBarbelModsLong' | 'enableBarbelModsUltra'>,
+  serverId: ServerId
+): boolean {
+  return serverId === 'ultra' ? settings.enableBarbelModsUltra : settings.enableBarbelModsLong;
+}
+
+export function isAnyBarbelModsEnabled(
+  settings: Pick<LauncherSettings, 'enableBarbelModsLong' | 'enableBarbelModsUltra'>
+): boolean {
+  return settings.enableBarbelModsLong || settings.enableBarbelModsUltra;
+}
 
 export interface ProtectionRuleSet {
   version?: number;
@@ -97,6 +123,12 @@ export interface ProtectionState {
   local: ProtectionRuleSet;
   localFilePath: string;
   portableRoot: string;
+}
+
+export interface DisableBarbelModsResult {
+  protection: ProtectionState;
+  removedItems: string[];
+  restoredBaselineFiles: number;
 }
 
 export function normalizeProtectionPattern(raw: string): string {
@@ -117,8 +149,8 @@ export const PROTECTION_DEFAULT_DESCRIPTIONS: Record<string, string> = {
   '**/*.otmm': 'Pliki odkrytej minimapy wraz ze znacznikami (.otmm)',
   '**/*.otcm': 'Pliki pamięci podręcznej minimapy (.otcm)',
   '**/*lootlist*': 'Twoja własna lista filtrów lootu (lootlist / quick loot)',
-  'mods/xxxotsrc.lua': 'Lokalny skrypt konfiguracyjny klienta XXXOTS',
-  'mods/game_barbel/**': 'Prywatne mody BarbelMods — chronione przed nadpisaniem i usunięciem',
+  'mods/xxxotsrc.lua': 'Skrypt startowy nakładki BarbelMods (respektuje tryb czysty PPM)',
+  'mods/barbel_mods/**': 'Pliki nakładki BarbelMods — chronione przed nadpisaniem i usunięciem przez klienta gry',
   'mods/xxx_qol/**': 'Twój pakiet modów QoL (usprawnienia klienta) — chroniony przed usunięciem',
   'mods/**': 'Wszystkie własne mody użytkownika — nie zostaną usunięte przy czyszczeniu plików',
   'screenshots/**': 'Zapisane zrzuty ekranu z gry',
@@ -224,6 +256,7 @@ export interface LauncherUpdateInfo {
   currentVersion: string;
   exeUrl: string;
   exeSha256: string;
+  exeSize?: number;
   patchFromSha256?: string | null;
   patchUrl?: string | null;
   patchSha256?: string | null;
@@ -286,6 +319,8 @@ export function settingsEqual(a: LauncherSettings, b: LauncherSettings): boolean
     a.autoCloseOnPlay === b.autoCloseOnPlay &&
     a.relaunchOnClientsClosed === b.relaunchOnClientsClosed &&
     a.autoCheckLauncherUpdates === b.autoCheckLauncherUpdates &&
+    a.enableBarbelModsLong === b.enableBarbelModsLong &&
+    a.enableBarbelModsUltra === b.enableBarbelModsUltra &&
     a.singleServerMode === b.singleServerMode
   );
 }

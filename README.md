@@ -1,26 +1,19 @@
 <div align="center">
 
-# XXXOTS Launcher — `v1.1.0`
+# XXXOTS Launcher
 
 **Nieoficjalny, natywny i przenośny (portable) launcher dla serwerów XXXOTS Long & XXXOTS ULTRA**  
 macOS (Apple Silicon · SwiftUI/AppKit) &nbsp;·&nbsp; Windows (Tauri v2 · Rust + React)
 
 <br>
 
-[![macOS Wersja](https://img.shields.io/badge/macOS-v1.1.0-334155?style=for-the-badge&labelColor=0f172a&logo=apple&logoColor=white)](https://github.com/barbeldsgn/xxxOTS-Launcher-unofficial/releases/latest)
-[![macOS Release](https://img.shields.io/badge/macOS%20Release-Pobierz-f59e0b?style=for-the-badge&labelColor=1f2937)](https://github.com/barbeldsgn/xxxOTS-Launcher-unofficial/releases/latest)
-[![macOS Changelog](https://img.shields.io/badge/macOS%20Changelog-v1.1.0-10b981?style=for-the-badge&labelColor=1f2937)](CHANGELOGv110.md)
+[![macOS Wersja](https://img.shields.io/badge/macOS-v1.2.0-334155?style=for-the-badge&labelColor=0f172a&logo=apple&logoColor=white)](https://github.com/barbeldsgn/xxxOTS-Launcher-unofficial/releases/tag/macos-v1.2.0)
+[![macOS Release](https://img.shields.io/badge/macOS%20Release-Pobierz-f59e0b?style=for-the-badge&labelColor=1f2937)](https://github.com/barbeldsgn/xxxOTS-Launcher-unofficial/releases/tag/macos-v1.2.0)
 
-[![Windows Wersja](https://img.shields.io/badge/Windows-v1.1.0-0284c7?style=for-the-badge&labelColor=0f172a)](https://github.com/barbeldsgn/xxxOTS-Launcher-unofficial/releases/latest)
-[![Windows Release](https://img.shields.io/badge/Windows%20Release-Pobierz-f59e0b?style=for-the-badge&labelColor=1f2937)](https://github.com/barbeldsgn/xxxOTS-Launcher-unofficial/releases/latest)
-[![Windows Changelog](https://img.shields.io/badge/Windows%20Changelog-v1.1.0-10b981?style=for-the-badge&labelColor=1f2937)](CHANGELOGv110.md)
+[![Windows Wersja](https://img.shields.io/badge/Windows-v1.2.0-0284c7?style=for-the-badge&labelColor=0f172a)](https://github.com/barbeldsgn/xxxOTS-Launcher-unofficial/releases/tag/win-v1.2.0)
+[![Windows Release](https://img.shields.io/badge/Windows%20Release-Pobierz-f59e0b?style=for-the-badge&labelColor=1f2937)](https://github.com/barbeldsgn/xxxOTS-Launcher-unofficial/releases/tag/win-v1.2.0)
 
----
-[![Client](https://img.shields.io/badge/Client-xxxOTS--Client--unofficial-0284c7?style=for-the-badge&labelColor=0f172a&logo=github&logoColor=white)](https://github.com/barbeldsgn/xxxOTS-Client-unofficial)
-
-<br>
-
-[📥 Pobierz najnowszą wersję](https://github.com/barbeldsgn/xxxOTS-Launcher-unofficial/releases/latest) &nbsp;·&nbsp; [📋 Pełny Changelog](CHANGELOGv110.md) &nbsp;·&nbsp; [🍎 Architektura macOS](MACOS-Launcher/ARCHITEKTURA_macos.md) &nbsp;·&nbsp; [🪟 Architektura Windows](WINDOWS-Launcher/ARCHITEKTURA_windows.md)
+[![Changelog](https://img.shields.io/badge/📋%20Changelog-Zobacz%20historię%20zmian-10b981?style=for-the-badge&labelColor=1f2937)](CHANGELOG.md)
 
 </div>
 
@@ -47,8 +40,8 @@ Pełny parytet **1:1** funkcji, wyglądu i animacji pomiędzy natywną aplikacj�
 
 | Platforma | Wersja | Paczka / Format | Wymagania | Auto-aktualizacja launchera |
 | :--- | :---: | :--- | :--- | :--- |
-| **macOS** | `v1.1.0` | `XXXOTS-Launcher-macOS.zip` *(Portable `.app`)* | Apple Silicon (`arm64`), macOS 14.0+ | Delta HTTP Range + APFS CoW (`launcher-macos.files.gz`) + fallback `.zip` |
-| **Windows** | `v1.1.0` | `XXXOTS-Launcher.exe` *(Portable)* / NSIS Setup | Windows 10/11 (`x64`, WebView2) | Delta Zstd (`.zstpatch`) + fallback pełnego `.exe` |
+| **macOS** | `v1.2.0` | `XXXOTS-Launcher-macOS.zip` *(Portable `.app`)* | Apple Silicon (`arm64`), macOS 14.0+ | Delta HTTP Range + APFS CoW (`launcher-macos.files.gz`) + fallback `.zip` |
+| **Windows** | `v1.2.0` | `XXXOTS-Launcher-PORTABLE.exe` *(Portable)* / `XXXOTS-Launcher.exe` *(Setup)* | Windows 10/11 (`x64`, WebView2) | Delta Zstd (`.zstpatch`) + fallback pełnego `.exe` |
 
 ---
 
@@ -63,7 +56,7 @@ Wbudowany system różnicowych (delta) aktualizacji dba o najnowszą wersję apl
 
 ---
 
-## ✨ Najważniejsze funkcje (`v1.1.0`)
+## ✨ Najważniejsze funkcje
 
 ### 🎮 Obsługa serwerów i interfejs
 - **Tryb 2 serwerów lub widok pojedynczego serwera („Ukryj drugi serwer”)** — pełne wsparcie dla **XXXOTS Long** (motyw bursztynowy) oraz **XXXOTS ULTRA** (motyw zielony) z dynamiczną kolorystyką i płynnymi przejściami `Long ↔ ULTRA`.
@@ -79,11 +72,12 @@ Wbudowany system różnicowych (delta) aktualizacji dba o najnowszą wersję apl
 | **PPM** *(Prawy przycisk)* | **Czysty klient** (bez modów, zero zmian na dysku) | `XXXOTS_CLEAN=1` | Odbarwiona, biało-srebrna animacja z podpisem **`Czysty klient`** |
 
 ### 🛡️ Ochrona plików, BarbelMods i Ustawienia
-- **Automatyczny szkielet BarbelMods** — tworzy brakującą bazę (`mods/game_barbel/`, `mods/xxxotsrc.lua`, `mods/game_barbel/loader.lua`) bez nadpisywania istniejących plików gracza.
-- **System ochrony plików (`protection_rules.local.json`)** — chroni minimapę, hotkeye, ustawienia, `mods/xxxotsrc.lua`, `mods/game_barbel/**` oraz własne reguły użytkownika (z automatyczną migracją starszych konfiguracji). W zakładce **`Zaawansowane → LISTA OCHRONY`** dostępna jest wyróżniona ochrona `.app` (macOS) oraz opcjonalna ochrona `*.exe` (Windows).
-- **Wbudowane Ustawienia (`Ogólne` · `Zaawansowane` · `Log`):**
-  - **macOS:** edycja `mac_options.cfg` (skalowanie myszy, skróty `⌘/⌃`, blokada `Control + Strzałki` w trybie MC-safe), zdalny manifest szablonu `mac_client.json` z lokalnym fallbackiem oraz **`Napraw .app`** (self-heal paczek).
-  - **Windows:** pełnoszerokościowa sekcja zachowania launchera, pobieranie w 100% oryginalnego `.exe` z weryfikacją SHA-256 oraz **`Napraw .exe`**. Dynamiczny tytuł okna obsługiwany jest wyłącznie po stronie klienta gry.
+- **Automatyczny aktualizator BarbelMods (SHA-256)** — niezależnie od aktualizacji klienta admina pobiera i synchronizuje nakładkę (`mods/xxxotsrc.lua`, `mods/barbel_mods/**`) z repozytorium `barbeldsgn/xxxOTS-Client-unofficial`, z pełną walidacją URL i SHA-256 oraz opcjonalnym czyszczeniem i przywróceniem plików bazowych po wyłączeniu.
+- **System ochrony plików (`protection_rules.local.json`)** — chroni minimapę, hotkeye, ustawienia, `mods/xxxotsrc.lua`, `mods/barbel_mods/**` oraz własne reguły użytkownika (z automatyczną migracją starszych konfiguracji). W zakładce **`Zaawansowane → LISTA OCHRONY`** dostępna jest wyróżniona ochrona `.app` (macOS) oraz opcjonalna ochrona `*.exe` (Windows).
+- **Wbudowane Ustawienia (`Ogólne` · `Aktualizacje` · `Zaawansowane` · `Log`):**
+  - **Aktualizacje:** automatyczne aktualizacje launchera, przełącznik nakładki **BarbelMods** (z uwagą o zgodności Long/ULTRA) oraz przycisk naprawy **`Napraw .app (Long/ULTRA)`** (macOS) / **`Napraw .exe (Long/ULTRA)`** (Windows).
+  - **macOS:** edycja `mac_options.cfg` (skalowanie myszy, skróty `⌘/⌃`, blokada `Control + Strzałki` w trybie MC-safe) oraz zdalny manifest szablonu `mac_client.json` z lokalnym fallbackiem.
+  - **Windows:** pełnoszerokościowa sekcja zachowania launchera i pobieranie w 100% oryginalnego `.exe` z weryfikacją SHA-256. Dynamiczny tytuł okna obsługiwany jest wyłącznie po stronie klienta gry.
 - **Pełne odinstalowanie i tryb portable** — cały folder gry można dowolnie przenosić bez psucia konfiguracji.
 
 ---
@@ -92,9 +86,9 @@ Wbudowany system różnicowych (delta) aktualizacji dba o najnowszą wersję apl
 
 Gotowe paczki budowane automatycznie przez GitHub Actions pobierzesz z zakładki **[GitHub Releases](https://github.com/barbeldsgn/xxxOTS-Launcher-unofficial/releases/latest)**.
 
-### 🪟 Windows (`XXXOTS-Launcher.exe`)
-1. Pobierz z najnowszego Release plik **`XXXOTS-Launcher.exe`** *(wersja portable)* lub instalator NSIS (`*_x64-setup.exe`).
-2. W trybie portable wrzuć `XXXOTS-Launcher.exe` do czystego folderu (np. `C:\Games\XXXOTS\`, **poza OneDrive**) i uruchom.
+### 🪟 Windows (`XXXOTS-Launcher-PORTABLE.exe` / `XXXOTS-Launcher.exe`)
+1. Pobierz z najnowszego Release plik **`XXXOTS-Launcher-PORTABLE.exe`** *(wersja portable)* lub instalator NSIS (**`XXXOTS-Launcher.exe`**).
+2. W trybie portable wrzuć `XXXOTS-Launcher-PORTABLE.exe` do czystego folderu (np. `C:\Games\XXXOTS\`, **poza OneDrive**) i uruchom.
 3. Kolejne aktualizacje launchera pobiorą się automatycznie przez **Delta Self-Updater**.
 
 ### 🍎 macOS (`XXXOTS-Launcher-macOS.zip` · Apple Silicon, macOS 14.0+)
@@ -110,10 +104,9 @@ Gotowe paczki budowane automatycznie przez GitHub Actions pobierzesz z zakładki
 ## 🛠️ Budowanie ze źródeł
 
 ### 🤖 GitHub Actions *(zalecane — bez potrzeby posiadania obu systemów)*
-Workflow `.github/workflows/release.yml` działa automatycznie:
-- **Push / Pull Request na `main`** — buduje testowe artefakty do pobrania w zakładce **Actions**.
-- **Ręcznie (`Run workflow`)** — pozwala uruchomić build na żądanie z opcjonalnym nadpisaniem numeru wersji.
-- **Branch `release/v*` lub tag `v*`** *(np. `release/v1.1.0`)* — automatycznie buduje Windows `.exe` (+ łatkę `.zstpatch`), macOS `.app` (+ `launcher-macos.files.gz`), generuje `launcher-manifest.json`, merguje do `main` i publikuje gotowy **GitHub Release** z opisem z changeloga.
+Workflow `.github/workflows/release.yml` uruchamia się automatycznie po zmianie pliku `CHANGELOG.md` na gałęzi `main`:
+- Wykrywa niezależnie najnowsze wersje dla **macOS** i **Windows** oraz porównuje je z istniejącymi tagami Git (`macos-v*`, `win-v*`).
+- Buduje wyłącznie system(y) z wyższym numerem wersji (Windows `.exe` + łatkę `.zstpatch` oraz/lub macOS `.app` + `launcher-macos.files.gz`), aktualizuje zbiorczy `launcher-manifest.json`, publikuje **GitHub Release** i odświeża linki w `README.md`.
 
 <details>
 <summary><strong>🪟 Budowanie lokalne na Windows</strong></summary>
@@ -146,6 +139,7 @@ Pełna instrukcja znajduje się w [`MACOS-Launcher/ARCHITEKTURA_macos.md`](MACOS
 
 | Dokument | Opis |
 | :--- | :--- |
-| 📋 **[`CHANGELOGv110.md`](CHANGELOGv110.md)** | Pełna lista zmian w wersji **`v1.1.0`** (macOS & Windows) |
+| 📋 **[`CHANGELOG.md`](CHANGELOG.md)** | Pełna historia zmian — macOS (**`v1.2.0`**), Windows (**`v1.2.0`**) |
 | 🍎 **[`MACOS-Launcher/ARCHITEKTURA_macos.md`](MACOS-Launcher/ARCHITEKTURA_macos.md)** | Dokumentacja techniczna i architektura launchera macOS (SwiftUI/AppKit) |
 | 🪟 **[`WINDOWS-Launcher/ARCHITEKTURA_windows.md`](WINDOWS-Launcher/ARCHITEKTURA_windows.md)** | Dokumentacja techniczna i architektura launchera Windows (Tauri v2 / Rust + React) |
+

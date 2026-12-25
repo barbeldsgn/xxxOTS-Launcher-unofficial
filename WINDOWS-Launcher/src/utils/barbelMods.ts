@@ -1,0 +1,392 @@
+import type { ProtectionRuleSet, ServerId, ServerRuntimeState } from '../types/launcher';
+
+export const BARBEL_MODS_MANIFEST_URL =
+  'https://github.com/barbeldsgn/xxxOTS-Client-unofficial/releases/latest/download/mods-manifest.json';
+
+export const BARBEL_MODS_REPO_URL = 'https://github.com/barbeldsgn/xxxOTS-Client-unofficial';
+
+export const ALLOWED_BARBEL_URL_PREFIXES = [
+  'https://raw.githubusercontent.com/barbeldsgn/xxxOTS-Client-unofficial/',
+  'https://github.com/barbeldsgn/xxxOTS-Client-unofficial/',
+] as const;
+
+export const BARBEL_MODS_PROTECTION_PATTERNS = [
+  'mods/xxxotsrc.lua',
+  'mods/barbel_mods/**',
+] as const;
+
+export const CURRENT_PROTECTION_RULES_VERSION = 4;
+
+export interface BarbelModsManifestEntry {
+  path: string;
+  sha256: string;
+  size: number;
+  url: string;
+}
+
+export interface BarbelModsManifest {
+  version: string;
+  tag?: string;
+  wikiGenerated?: string;
+  fileCount?: number;
+  totalSize?: number;
+  files: BarbelModsManifestEntry[];
+}
+
+export interface LocalFileSnapshot {
+  sha256: string;
+  size: number;
+}
+
+export interface BarbelModsDiffSummary {
+  needed: Array<{ relPath: string; entry: BarbelModsManifestEntry }>;
+  stalePaths: string[];
+  downloadBytes: number;
+}
+
+export interface UpdateScopeSummary {
+  hasOfficialUpdate: boolean;
+  hasBarbelModsUpdate: boolean;
+  scopeLabel: string;
+  compactScope: string;
+}
+
+function normalizePattern(raw: string): string {
+  return raw
+    .trim()
+    .replace(/\\/g, '/')
+    .replace(/^(\.\/)+/, '')
+    .replace(/^\/+/, '')
+    .replace(/\/+$/, '');
+}
+
+/**
+ * Validates and maps a path from `mods-manifest.json` into `<client_dir>/mods/<path>`.
+ * Verified upstream manifest paths start directly with `xxxotsrc.lua` or `barbel_mods/...`
+ * (no `mods/` prefix), while an optional leading `mods/` is also accepted defensively.
+ */
+export function normalizeBarbelModsRelPath(raw: string): string | null {
+  if (!raw || raw.includes('\0')) return null;
+  const replaced = raw.replace(/\\/g, '/');
+  const segments: string[] = [];
+
+  for (const seg of replaced.split('/')) {
+    if (!seg || seg === '.') continue;
+    if (seg === '..' || seg.includes('\0')) return null;
+    if (segments.length === 0 && /^[a-zA-Z]:/.test(seg)) return null;
+    segments.push(seg);
+  }
+
+  if (segments.length === 0) return null;
+  const joined = segments.join('/');
+  if (joined.length > 1024) return null;
+
+  const inner =
+    joined.toLowerCase().startsWith('mods/') ? joined.slice('mods/'.length) : joined;
+  if (!inner) return null;
+
+  if (inner.toLowerCase() === 'xxxotsrc.lua') {
+    return 'mods/xxxotsrc.lua';
+  }
+
+  if (inner.toLowerCase().startsWith('barbel_mods/')) {
+    const suffix = inner.slice('barbel_mods/'.length);
+    if (suffix && !suffix.endsWith('/')) {
+      return `mods/barbel_mods/${suffix}`;
+    }
+  }
+
+  return null;
+}
+
+/**
+ * Enforces strict host/repo URL whitelist for every downloadable entry in `mods-manifest.json`.
+ */
+export function isAllowedBarbelModsUrl(url: string): boolean {
+  const trimmed = url.trim();
+  if (!trimmed) return false;
+  if (/[\s\u0000-\u001f]/.test(trimmed)) return false;
+  if (trimmed.includes('..') || trimmed.includes('\\')) return false;
+  return ALLOWED_BARBEL_URL_PREFIXES.some(
+    (prefix) => trimmed.startsWith(prefix) && trimmed.length > prefix.length
+  );
+}
+
+/**
+ * Pure SHA-256 diff of BarbelMods manifest against local files, completely independent of
+ * the official Naroxx client delta.
+ */
+export function computeBarbelModsDiff(
+  manifestFiles: BarbelModsManifestEntry[],
+  localFiles: ReadonlyMap<string, LocalFileSnapshot>,
+  previousManagedPaths: readonly string[] = []
+): BarbelModsDiffSummary {
+  const needed: Array<{ relPath: string; entry: BarbelModsManifestEntry }> = [];
+  const activeLower = new Set<string>();
+  let downloadBytes = 0;
+
+  // Build case-insensitive local lookup for Windows/macOS filesystems
+  const localLower = new Map<string, LocalFileSnapshot>();
+  for (const [k, v] of localFiles.entries()) {
+    const norm = normalizeBarbelModsRelPath(k);
+    if (norm) localLower.set(norm.toLowerCase(), v);
+  }
+
+  for (const entry of manifestFiles) {
+    const relPath = normalizeBarbelModsRelPath(entry.path);
+    if (!relPath || !isAllowedBarbelModsUrl(entry.url)) {
+      continue;
+    }
+    const lowerKey = relPath.toLowerCase();
+    activeLower.add(lowerKey);
+
+    const existing = localLower.get(lowerKey);
+    const matches =
+      existing !== undefined &&
+      existing.size === entry.size &&
+      existing.sha256.toLowerCase() === entry.sha256.toLowerCase();
+
+    if (!matches) {
+      needed.push({ relPath, entry });
+      downloadBytes += Math.max(0, entry.size);
+    }
+  }
+
+  const stalePaths: string[] = [];
+  for (const prevRaw of previousManagedPaths) {
+    const prevNorm = normalizeBarbelModsRelPath(prevRaw);
+    if (!prevNorm) continue;
+    const key = prevNorm.toLowerCase();
+    if (!activeLower.has(key) && localLower.has(key)) {
+      stalePaths.push(prevNorm);
+    }
+  }
+
+  return { needed, stalePaths, downloadBytes };
+}
+
+export function isBarbelModsProtectionPattern(pattern: string): boolean {
+  const key = normalizePattern(pattern).toLowerCase();
+  return (
+    key === 'mods/xxxotsrc.lua' ||
+    key === 'mods/barbel_mods' ||
+    key === 'mods/barbel_mods/**'
+  );
+}
+
+export function hasBarbelModsProtectionRules(rules: ProtectionRuleSet): boolean {
+  return [...rules.doNotModify, ...rules.doNotDelete].some(isBarbelModsProtectionPattern);
+}
+
+/**
+ * Migrates protection rules to v4: ensures `mods/barbel_mods/**` and `mods/xxxotsrc.lua`
+ * are present, deduplicates patterns, and preserves all custom user rules.
+ */
+export function migrateProtectionRulesV4(
+  existing: ProtectionRuleSet,
+  defaults: ProtectionRuleSet
+): ProtectionRuleSet {
+  const alreadyV4 = (existing.version ?? 0) >= CURRENT_PROTECTION_RULES_VERSION;
+  const sourceMod = alreadyV4
+    ? existing.doNotModify
+    : [...existing.doNotModify, ...defaults.doNotModify];
+  const sourceDel = alreadyV4
+    ? existing.doNotDelete
+    : [...existing.doNotDelete, ...defaults.doNotDelete];
+
+  const seenMod = new Set<string>();
+  const doNotModify: string[] = [];
+  for (const raw of sourceMod) {
+    const clean = normalizePattern(raw);
+    if (!clean) continue;
+    const key = clean.toLowerCase();
+    if (!seenMod.has(key)) {
+      seenMod.add(key);
+      doNotModify.push(clean);
+    }
+  }
+
+  const seenDel = new Set<string>();
+  const doNotDelete: string[] = [];
+  for (const raw of sourceDel) {
+    const clean = normalizePattern(raw);
+    if (!clean) continue;
+    const key = clean.toLowerCase();
+    if (!seenMod.has(key) && !seenDel.has(key)) {
+      seenDel.add(key);
+      doNotDelete.push(clean);
+    }
+  }
+
+  return {
+    version: CURRENT_PROTECTION_RULES_VERSION,
+    doNotModify,
+    doNotDelete,
+  };
+}
+
+export function ensureBarbelModsProtectionRules(rules: ProtectionRuleSet): ProtectionRuleSet {
+  const merged: ProtectionRuleSet = {
+    version: CURRENT_PROTECTION_RULES_VERSION,
+    doNotModify: [...rules.doNotModify, ...BARBEL_MODS_PROTECTION_PATTERNS],
+    doNotDelete: [...rules.doNotDelete],
+  };
+  return migrateProtectionRulesV4(merged, merged);
+}
+
+export function removeBarbelModsProtectionRules(rules: ProtectionRuleSet): ProtectionRuleSet {
+  return {
+    version: CURRENT_PROTECTION_RULES_VERSION,
+    doNotModify: rules.doNotModify.filter((p) => !isBarbelModsProtectionPattern(p)),
+    doNotDelete: rules.doNotDelete.filter((p) => !isBarbelModsProtectionPattern(p)),
+  };
+}
+
+/**
+ * Formats a concise human-readable Polish scope label showing WHAT will be updated
+ * when pressing the main Update CTA button.
+ */
+export function getUpdateScopeSummary(
+  state: Pick<
+    ServerRuntimeState,
+    | 'hasClientFiles'
+    | 'hasExecutable'
+    | 'localVersion'
+    | 'remoteVersion'
+    | 'officialDeltaFilesCount'
+    | 'barbelModsDeltaFilesCount'
+    | 'barbelModsStaleCount'
+    | 'barbelModsRemoteVersion'
+    | 'deltaFilesCount'
+  >,
+  enableBarbelMods: boolean
+): UpdateScopeSummary {
+  const isFreshInstall = !state.hasClientFiles || !state.hasExecutable;
+  const hasOfficialUpdate =
+    isFreshInstall ||
+    state.officialDeltaFilesCount > 0 ||
+    (Boolean(state.remoteVersion) && state.localVersion !== state.remoteVersion);
+  const hasBarbelModsUpdate =
+    enableBarbelMods &&
+    (isFreshInstall || state.barbelModsDeltaFilesCount > 0 || state.barbelModsStaleCount > 0);
+
+  const bmVer = state.barbelModsRemoteVersion ? ` v${state.barbelModsRemoteVersion}` : '';
+
+  if (hasOfficialUpdate && hasBarbelModsUpdate) {
+    return {
+      hasOfficialUpdate,
+      hasBarbelModsUpdate,
+      scopeLabel: `Klient gry + BarbelMods${bmVer}`,
+      compactScope: 'Klient + BarbelMods',
+    };
+  }
+  if (hasBarbelModsUpdate) {
+    return {
+      hasOfficialUpdate: false,
+      hasBarbelModsUpdate: true,
+      scopeLabel: `BarbelMods${bmVer}`,
+      compactScope: `BarbelMods${bmVer}`,
+    };
+  }
+  return {
+    hasOfficialUpdate: true,
+    hasBarbelModsUpdate: false,
+    scopeLabel: isFreshInstall ? 'Pełny klient gry' : 'Klient gry',
+    compactScope: 'Klient gry',
+  };
+}
+
+export function canStartUpdateForServer(
+  runningCount: number,
+  isBusy: boolean
+): { allowed: boolean; reason?: string } {
+  if (isBusy) {
+    return { allowed: false, reason: 'Inna operacja jest już w toku.' };
+  }
+  if (runningCount > 0) {
+    return {
+      allowed: false,
+      reason: 'Zamknij wszystkie otwarte okna gry, aby uruchomić aktualizację.',
+    };
+  }
+  return { allowed: true };
+}
+
+export function getRepairButtonLabel(
+  serverId: ServerId,
+  platform: 'windows' | 'macos' = 'windows'
+): string {
+  const serverTag = serverId === 'ultra' ? 'ULTRA' : 'Long';
+  const ext = platform === 'macos' ? '.app' : '.exe';
+  return `Napraw ${ext} (${serverTag})`;
+}
+
+/**
+ * Resolves per-server BarbelMods flags from persisted JSON, cleanly migrating legacy
+ * single-toggle `enableBarbelMods` configs so Long defaults to ON and ULTRA defaults to OFF.
+ */
+export function resolveBarbelModsSettingsMigration(raw: {
+  enableBarbelModsLong?: unknown;
+  enableBarbelModsUltra?: unknown;
+  enableBarbelMods?: unknown;
+}): { enableBarbelModsLong: boolean; enableBarbelModsUltra: boolean } {
+  const legacy = typeof raw.enableBarbelMods === 'boolean' ? raw.enableBarbelMods : undefined;
+  const enableBarbelModsLong =
+    typeof raw.enableBarbelModsLong === 'boolean'
+      ? raw.enableBarbelModsLong
+      : legacy !== undefined
+        ? legacy
+        : true;
+  const enableBarbelModsUltra =
+    typeof raw.enableBarbelModsUltra === 'boolean' ? raw.enableBarbelModsUltra : false;
+  return { enableBarbelModsLong, enableBarbelModsUltra };
+}
+
+export interface BarbelModsToggleChanges {
+  disabledServers: ServerId[];
+  enabledServers: ServerId[];
+  anyEnabledAfter: boolean;
+}
+
+export function getBarbelModsToggleChanges(
+  prev: { enableBarbelModsLong: boolean; enableBarbelModsUltra: boolean },
+  next: { enableBarbelModsLong: boolean; enableBarbelModsUltra: boolean }
+): BarbelModsToggleChanges {
+  const disabledServers: ServerId[] = [];
+  const enabledServers: ServerId[] = [];
+
+  if (prev.enableBarbelModsLong && !next.enableBarbelModsLong) {
+    disabledServers.push('long');
+  } else if (!prev.enableBarbelModsLong && next.enableBarbelModsLong) {
+    enabledServers.push('long');
+  }
+
+  if (prev.enableBarbelModsUltra && !next.enableBarbelModsUltra) {
+    disabledServers.push('ultra');
+  } else if (!prev.enableBarbelModsUltra && next.enableBarbelModsUltra) {
+    enabledServers.push('ultra');
+  }
+
+  return {
+    disabledServers,
+    enabledServers,
+    anyEnabledAfter: next.enableBarbelModsLong || next.enableBarbelModsUltra,
+  };
+}
+
+/**
+ * Shared protection rules (`mods/xxxotsrc.lua`, `mods/barbel_mods/**`) must only be removed
+ * when NO server keeps BarbelMods enabled after the change.
+ */
+export function shouldRemoveSharedBarbelModsProtection(next: {
+  enableBarbelModsLong: boolean;
+  enableBarbelModsUltra: boolean;
+}): boolean {
+  return !next.enableBarbelModsLong && !next.enableBarbelModsUltra;
+}
+
+export function formatBarbelModsServerList(serverIds: readonly ServerId[]): string {
+  const names = serverIds.map((id) => (id === 'ultra' ? 'XXXOTS ULTRA' : 'XXXOTS Long'));
+  if (names.length === 2) return `${names[0]} i ${names[1]}`;
+  return names[0] ?? 'XXXOTS';
+}

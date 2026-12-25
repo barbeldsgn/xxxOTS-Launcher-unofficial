@@ -5,8 +5,14 @@ use std::time::Duration;
 const LANDING_STATUS_URL: &str = "https://xxxots.pl/landing-status.php";
 const LONG_ONLINE_HTML_URL: &str = "https://xxxots.pl/online";
 const ULTRA_ONLINE_HTML_URL: &str = "https://ultra.xxxots.pl/online";
-const ONLINE_USER_AGENT: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) XXXOTS-Launcher/1.1";
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(4);
+
+fn online_user_agent() -> String {
+    format!(
+        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) XXXOTS-Launcher/{}",
+        crate::LAUNCHER_VERSION
+    )
+}
 const MAX_SANE_PLAYERS: u32 = 50_000;
 
 #[derive(Debug, Deserialize)]
@@ -47,7 +53,7 @@ async fn fetch_landing_json(http: &Client) -> (Option<u32>, Option<u32>) {
     let resp = match http
         .get(&url)
         .timeout(REQUEST_TIMEOUT)
-        .header(reqwest::header::USER_AGENT, ONLINE_USER_AGENT)
+        .header(reqwest::header::USER_AGENT, online_user_agent())
         .header(reqwest::header::CACHE_CONTROL, "no-cache")
         .header(reqwest::header::PRAGMA, "no-cache")
         .send()
@@ -79,7 +85,7 @@ async fn fetch_html_fallback(http: &Client, url: &str) -> Option<u32> {
     let resp = http
         .get(url)
         .timeout(REQUEST_TIMEOUT)
-        .header(reqwest::header::USER_AGENT, ONLINE_USER_AGENT)
+        .header(reqwest::header::USER_AGENT, online_user_agent())
         .header(reqwest::header::CACHE_CONTROL, "no-cache")
         .send()
         .await

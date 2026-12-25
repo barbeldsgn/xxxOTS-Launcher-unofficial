@@ -4,8 +4,9 @@ use std::collections::HashSet;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-pub const CURRENT_RULES_VERSION: u32 = 3;
+pub const CURRENT_RULES_VERSION: u32 = 4;
 pub const LOCAL_RULES_FILENAME: &str = "protection_rules.local.json";
+pub const BARBEL_MODS_PROTECTION_PATTERNS: [&str; 2] = ["mods/xxxotsrc.lua", "mods/barbel_mods/**"];
 
 /// Built-in ("Podstawowe") OTClient player-data protection defaults.
 /// Stored directly in `protection_rules.local.json` so the player can freely edit,
@@ -25,7 +26,7 @@ pub fn builtin_default_rules() -> ProtectionRuleSet {
             "**/*.otcm".to_string(),
             "**/*lootlist*".to_string(),
             "mods/xxxotsrc.lua".to_string(),
-            "mods/game_barbel/**".to_string(),
+            "mods/barbel_mods/**".to_string(),
             "data/images/clienticon.png".to_string(),
         ],
         do_not_delete: vec![
@@ -113,13 +114,32 @@ fn add_pattern(builder: &mut GlobSetBuilder, raw: &str) {
     }
 }
 
+
+fn is_barbel_mods_pattern(pattern: &str) -> bool {
+    let key = normalize_pattern(pattern).to_ascii_lowercase();
+    key == "mods/xxxotsrc.lua"
+        || key == "mods/barbel_mods"
+        || key == "mods/barbel_mods/**"
+}
+
+pub fn has_barbel_mods_protection_rules(rules: &ProtectionRuleSet) -> bool {
+    rules
+        .do_not_modify
+        .iter()
+        .chain(rules.do_not_delete.iter())
+        .any(|p| is_barbel_mods_pattern(p))
+}
+
 fn sanitize_rule_set(rules: &ProtectionRuleSet) -> ProtectionRuleSet {
     let mut seen_mod = HashSet::new();
     let mut do_not_modify = Vec::new();
     for item in &rules.do_not_modify {
         let clean = normalize_pattern(item);
+        if clean.is_empty() {
+            continue;
+        }
         let key = clean.to_lowercase();
-        if !clean.is_empty() && seen_mod.insert(key) {
+        if seen_mod.insert(key) {
             do_not_modify.push(clean);
         }
     }
@@ -128,8 +148,11 @@ fn sanitize_rule_set(rules: &ProtectionRuleSet) -> ProtectionRuleSet {
     let mut do_not_delete = Vec::new();
     for item in &rules.do_not_delete {
         let clean = normalize_pattern(item);
+        if clean.is_empty() {
+            continue;
+        }
         let key = clean.to_lowercase();
-        if !clean.is_empty() && !seen_mod.contains(&key) && seen_del.insert(key) {
+        if !seen_mod.contains(&key) && seen_del.insert(key) {
             do_not_delete.push(clean);
         }
     }
@@ -156,14 +179,8 @@ fn write_local_atomic(portable_root: &Path, rules: &ProtectionRuleSet) -> Result
     let local_path: PathBuf = portable_root.join(LOCAL_RULES_FILENAME);
     let json = serde_json::to_string_pretty(rules)
         .map_err(|e| format!("Błąd serializacji reguł ochrony: {}", e))?;
-    let tmp = portable_root.join(format!(".{}.tmp", LOCAL_RULES_FILENAME));
-    fs::write(&tmp, json).map_err(|e| format!("Błąd zapisu pliku tymczasowego: {}", e))?;
-    if local_path.exists() {
-        let _ = fs::remove_file(&local_path);
-    }
-    fs::rename(&tmp, &local_path)
-        .map_err(|e| format!("Błąd zapisu protection_rules.local.json: {}", e))?;
-    Ok(())
+    crate::updater::atomic_write_file_windows(&local_path, json.as_bytes())
+        .map_err(|e| format!("Błąd zapisu protection_rules.local.json: {}", e))
 }
 
 pub fn ensure_protection_files(portable_root: &Path) -> ProtectionState {
@@ -175,9 +192,17 @@ pub fn ensure_protection_files(portable_root: &Path) -> ProtectionState {
             .ok()
             .and_then(|s| serde_json::from_str::<ProtectionRuleSet>(&s).ok())
         {
-            Some(loaded) if loaded.version >= CURRENT_RULES_VERSION => loaded,
+            Some(loaded) if loaded.version >= CURRENT_RULES_VERSION => {
+                let sanitized = sanitize_rule_set(&loaded);
+                if sanitized.do_not_modify != loaded.do_not_modify
+                    || sanitized.do_not_delete != loaded.do_not_delete
+                {
+                    let _ = write_local_atomic(portable_root, &sanitized);
+                }
+                sanitized
+            }
             Some(legacy) => {
-                // Migrate legacy v0/v1/v2 file to v3 by merging missing default rules without removing user entries
+                // Migrate legacy v0/v1/v2/v3 file to v4 and add missing defaults
                 let migrated = merge_with_defaults(&legacy, &defaults);
                 let _ = write_local_atomic(portable_root, &migrated);
                 migrated
@@ -209,6 +234,21 @@ pub fn save_local_rules(
     let sanitized = sanitize_rule_set(rules);
     write_local_atomic(portable_root, &sanitized)?;
     Ok(ensure_protection_files(portable_root))
+}
+
+pub fn ensure_barbel_mods_protection_rules(portable_root: &Path) -> Result<ProtectionState, String> {
+    let mut rules = ensure_protection_files(portable_root).local;
+    for pat in BARBEL_MODS_PROTECTION_PATTERNS {
+        rules.do_not_modify.push(pat.to_string());
+    }
+    save_local_rules(portable_root, &rules)
+}
+
+pub fn remove_barbel_mods_protection_rules(portable_root: &Path) -> Result<ProtectionState, String> {
+    let mut rules = ensure_protection_files(portable_root).local;
+    rules.do_not_modify.retain(|p| !is_barbel_mods_pattern(p));
+    rules.do_not_delete.retain(|p| !is_barbel_mods_pattern(p));
+    save_local_rules(portable_root, &rules)
 }
 
 fn normalize_pattern(raw: &str) -> String {

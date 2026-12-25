@@ -1,5 +1,6 @@
 import {
   DEFAULT_LAUNCHER_SETTINGS,
+  DisableBarbelModsResult,
   InitialLauncherPayload,
   LauncherSelfUpdateProgressPayload,
   LauncherSettings,
@@ -16,8 +17,31 @@ import {
   UpdateProgressPayload,
   formatBytes,
   getRunningBreakdown,
-  normalizeProtectionPattern,
+  isAnyBarbelModsEnabled,
+  isBarbelModsEnabledForServer,
 } from '../types/launcher';
+import {
+  CURRENT_PROTECTION_RULES_VERSION,
+  ensureBarbelModsProtectionRules,
+  formatBarbelModsServerList,
+  hasBarbelModsProtectionRules,
+  migrateProtectionRulesV4,
+  removeBarbelModsProtectionRules,
+  resolveBarbelModsSettingsMigration,
+  shouldRemoveSharedBarbelModsProtection,
+} from '../utils/barbelMods';
+
+const APP_VERSION = typeof __APP_VERSION__ !== 'undefined' ? __APP_VERSION__ : '0.0.0-dev';
+
+function computePreviewNextVersion(current: string): string {
+  const clean = current.replace(/^v/i, '').split('-')[0];
+  const parts = clean.split('.').map((n) => Number.parseInt(n, 10) || 0);
+  const major = parts[0] ?? 0;
+  const minor = (parts[1] ?? 0) + 1;
+  return `${major}.${minor}.0`;
+}
+
+const PREVIEW_NEXT_VERSION = computePreviewNextVersion(APP_VERSION);
 
 declare global {
   interface Window {
@@ -39,7 +63,7 @@ export interface LauncherEventHandlers {
 }
 
 const DEFAULT_PROTECTION_RULES: ProtectionRuleSet = {
-  version: 3,
+  version: CURRENT_PROTECTION_RULES_VERSION,
   doNotModify: [
     'config.otml',
     'config.ini',
@@ -50,7 +74,7 @@ const DEFAULT_PROTECTION_RULES: ProtectionRuleSet = {
     '**/*.otcm',
     '**/*lootlist*',
     'mods/xxxotsrc.lua',
-    'mods/game_barbel/**',
+    'mods/barbel_mods/**',
     'data/images/clienticon.png',
   ],
   doNotDelete: [
@@ -63,13 +87,15 @@ const DEFAULT_PROTECTION_RULES: ProtectionRuleSet = {
 
 const STORAGE_SETTINGS_KEY = 'xxxots_win_launcher_settings_v1';
 const STORAGE_PROTECTION_KEY = 'xxxots_win_launcher_protection_local_v2';
-const STORAGE_PREVIEW_CLIENTS_KEY = 'xxxots_win_launcher_preview_clients_v1';
+const STORAGE_PREVIEW_CLIENTS_KEY = 'xxxots_win_launcher_preview_clients_v2';
 const STORAGE_PENDING_TRANSITION_KEY = 'xxxots_win_launcher_pending_transition_v1';
 
 interface PreviewClientRecord {
   installed: boolean;
   version: string;
   updatedAt: string;
+  barbelModsVersion: string | null;
+  hasBarbelModsFiles: boolean;
 }
 
 function nowTimeStr(): string {
@@ -103,23 +129,43 @@ class PreviewBridgeState {
   pendingLayoutTransition: LayoutTransitionDirection | null = null;
   handlers: LauncherEventHandlers | null = null;
 
+  remoteBarbelVersion = '0.0.1';
+  remoteBarbelWikiDate = '2026-12-21';
+  remoteBarbelFileCount = 74;
+  remoteBarbelTotalBytes = 6_568_809;
+
   constructor() {
     this.settings = this.loadSettings();
     this.pendingLayoutTransition = this.loadPendingTransition();
     this.localProtection = this.loadLocalProtection();
     this.clients = this.loadPreviewClients();
+
+    const params =
+      typeof window !== 'undefined' ? new URLSearchParams(window.location.search) : null;
+    if (params?.get('previewRunning') === '1') {
+      this.runningCounts = {
+        long: 1,
+        ultra: 0,
+        longBreakdown: { modded: 1, clean: 0 },
+        ultraBreakdown: { modded: 0, clean: 0 },
+      };
+    }
+
     this.states = {
       long: this.buildBaseState('long'),
       ultra: this.buildBaseState('ultra'),
     };
-    this.pushLog('XXXOTS Native Windows Launcher v1.1.0 (TRYB PORTABLE • Podgląd interfejsu)');
+    this.pushLog(`XXXOTS Native Windows Launcher v${APP_VERSION} (TRYB PORTABLE • Podgląd interfejsu)`);
   }
 
   private loadSettings(): LauncherSettings {
     try {
       const raw = localStorage.getItem(STORAGE_SETTINGS_KEY);
       if (raw) {
-        const parsed = JSON.parse(raw) as Partial<LauncherSettings>;
+        const parsed = JSON.parse(raw) as Partial<LauncherSettings> & {
+          enableBarbelMods?: unknown;
+        };
+        const migratedBarbel = resolveBarbelModsSettingsMigration(parsed);
         return {
           defaultServerId:
             parsed.defaultServerId === 'ultra' ? 'ultra' : DEFAULT_LAUNCHER_SETTINGS.defaultServerId,
@@ -143,6 +189,8 @@ class PreviewBridgeState {
             typeof parsed.autoCheckLauncherUpdates === 'boolean'
               ? parsed.autoCheckLauncherUpdates
               : DEFAULT_LAUNCHER_SETTINGS.autoCheckLauncherUpdates,
+          enableBarbelModsLong: migratedBarbel.enableBarbelModsLong,
+          enableBarbelModsUltra: migratedBarbel.enableBarbelModsUltra,
           singleServerMode:
             typeof parsed.singleServerMode === 'boolean'
               ? parsed.singleServerMode
@@ -189,42 +237,15 @@ class PreviewBridgeState {
     try {
       const raw = localStorage.getItem(STORAGE_PROTECTION_KEY);
       if (raw) {
-        const parsed = JSON.parse(raw);
-        const existingMod = Array.isArray(parsed.doNotModify) ? parsed.doNotModify : [];
-        const existingDel = Array.isArray(parsed.doNotDelete) ? parsed.doNotDelete : [];
-        if ((parsed.version ?? 0) >= 3) {
-          return {
-            version: 3,
-            doNotDelete: existingDel,
-            doNotModify: existingMod,
-          };
-        }
-        // Migrate v0/v1/v2 -> v3 by appending missing defaults without removing user rules
-        const seenMod = new Set<string>();
-        const mergedMod: string[] = [];
-        for (const p of [...existingMod, ...DEFAULT_PROTECTION_RULES.doNotModify]) {
-          const clean = normalizeProtectionPattern(String(p));
-          const key = clean.toLowerCase();
-          if (clean && !seenMod.has(key)) {
-            seenMod.add(key);
-            mergedMod.push(clean);
-          }
-        }
-        const seenDel = new Set<string>();
-        const mergedDel: string[] = [];
-        for (const p of [...existingDel, ...DEFAULT_PROTECTION_RULES.doNotDelete]) {
-          const clean = normalizeProtectionPattern(String(p));
-          const key = clean.toLowerCase();
-          if (clean && !seenMod.has(key) && !seenDel.has(key)) {
-            seenDel.add(key);
-            mergedDel.push(clean);
-          }
-        }
-        const migrated: ProtectionRuleSet = {
-          version: 3,
-          doNotModify: mergedMod,
-          doNotDelete: mergedDel,
-        };
+        const parsed = JSON.parse(raw) as ProtectionRuleSet;
+        const migrated = migrateProtectionRulesV4(
+          {
+            version: parsed.version ?? 0,
+            doNotModify: Array.isArray(parsed.doNotModify) ? parsed.doNotModify : [],
+            doNotDelete: Array.isArray(parsed.doNotDelete) ? parsed.doNotDelete : [],
+          },
+          DEFAULT_PROTECTION_RULES
+        );
         localStorage.setItem(STORAGE_PROTECTION_KEY, JSON.stringify(migrated));
         return migrated;
       }
@@ -232,13 +253,53 @@ class PreviewBridgeState {
       // fallback
     }
     return {
-      version: 3,
+      version: CURRENT_PROTECTION_RULES_VERSION,
       doNotModify: [...DEFAULT_PROTECTION_RULES.doNotModify],
       doNotDelete: [...DEFAULT_PROTECTION_RULES.doNotDelete],
     };
   }
 
   private loadPreviewClients(): Record<ServerId, PreviewClientRecord> {
+    const params =
+      typeof window !== 'undefined' ? new URLSearchParams(window.location.search) : null;
+    const scopeOverride = params?.get('previewUpdateScope');
+    if (scopeOverride === 'barbel') {
+      return {
+        long: {
+          installed: true,
+          version: '2026.12.19',
+          updatedAt: '2026-12-19 20:10',
+          barbelModsVersion: null,
+          hasBarbelModsFiles: true,
+        },
+        ultra: {
+          installed: true,
+          version: '2026.12.19',
+          updatedAt: '2026-12-19 21:15',
+          barbelModsVersion: '0.0.1',
+          hasBarbelModsFiles: true,
+        },
+      };
+    }
+    if (scopeOverride === 'both') {
+      return {
+        long: {
+          installed: true,
+          version: '2026.12.18',
+          updatedAt: '2026-12-18 19:40',
+          barbelModsVersion: null,
+          hasBarbelModsFiles: true,
+        },
+        ultra: {
+          installed: true,
+          version: '2026.12.19',
+          updatedAt: '2026-12-19 21:15',
+          barbelModsVersion: '0.0.1',
+          hasBarbelModsFiles: true,
+        },
+      };
+    }
+
     try {
       const raw = localStorage.getItem(STORAGE_PREVIEW_CLIENTS_KEY);
       if (raw) return JSON.parse(raw);
@@ -246,8 +307,20 @@ class PreviewBridgeState {
       // fallback
     }
     return {
-      long: { installed: true, version: '2026.12.18', updatedAt: '2026-12-18 19:40' },
-      ultra: { installed: true, version: '2026.12.19', updatedAt: '2026-12-19 21:15' },
+      long: {
+        installed: true,
+        version: '2026.12.18',
+        updatedAt: '2026-12-18 19:40',
+        barbelModsVersion: null,
+        hasBarbelModsFiles: true,
+      },
+      ultra: {
+        installed: true,
+        version: '2026.12.19',
+        updatedAt: '2026-12-19 21:15',
+        barbelModsVersion: null,
+        hasBarbelModsFiles: false,
+      },
     };
   }
 
@@ -262,15 +335,34 @@ class PreviewBridgeState {
   private buildBaseState(id: ServerId): ServerRuntimeState {
     const prof = SERVER_PROFILES.find((p) => p.id === id)!;
     const rec = this.clients[id];
-    const remoteVersion = id === 'long' ? '2026.12.19' : '2026.12.19';
+    const remoteVersion = '2026.12.19';
     const remoteSizeMb = id === 'long' ? 279 : 284;
-    const needsUpdate = !rec.installed || rec.version !== remoteVersion;
-    const deltaFilesCount = !rec.installed ? 842 : needsUpdate ? 14 : 0;
-    const deltaDownloadBytes = !rec.installed
+    const officialNeeds = !rec.installed || rec.version !== remoteVersion;
+    const officialDeltaFilesCount = !rec.installed ? 842 : officialNeeds ? 14 : 0;
+    const officialDeltaDownloadBytes = !rec.installed
       ? remoteSizeMb * 1024 * 1024
-      : needsUpdate
+      : officialNeeds
         ? 18_420_000
         : 0;
+
+    const bmEnabledForServer = isBarbelModsEnabledForServer(this.settings, id);
+    const bmNeeds =
+      bmEnabledForServer &&
+      (!rec.installed || rec.barbelModsVersion !== this.remoteBarbelVersion);
+    const barbelModsDeltaFilesCount = bmNeeds
+      ? rec.barbelModsVersion
+        ? 4
+        : this.remoteBarbelFileCount
+      : 0;
+    const barbelModsDeltaDownloadBytes = bmNeeds
+      ? rec.barbelModsVersion
+        ? 420_000
+        : this.remoteBarbelTotalBytes
+      : 0;
+
+    const deltaFilesCount = officialDeltaFilesCount + barbelModsDeltaFilesCount;
+    const deltaDownloadBytes = officialDeltaDownloadBytes + barbelModsDeltaDownloadBytes;
+    const needsUpdate = officialNeeds || bmNeeds;
 
     return {
       localVersion: rec.installed ? rec.version : 'brak',
@@ -283,6 +375,16 @@ class PreviewBridgeState {
       hasExecutable: rec.installed,
       deltaFilesCount,
       deltaDownloadBytes,
+      officialDeltaFilesCount,
+      officialDeltaDownloadBytes,
+      barbelModsInstalledVersion: rec.barbelModsVersion,
+      barbelModsRemoteVersion: isAnyBarbelModsEnabled(this.settings)
+        ? this.remoteBarbelVersion
+        : null,
+      barbelModsWikiDate: this.remoteBarbelWikiDate,
+      barbelModsDeltaFilesCount,
+      barbelModsDeltaDownloadBytes,
+      barbelModsStaleCount: 0,
       isChecking: false,
       errorText: null,
       needsUpdate,
@@ -318,11 +420,12 @@ class PreviewBridgeState {
 
   private buildPreviewUpdateInfo(canWrite: boolean): LauncherUpdateInfo {
     return {
-      version: '1.2.0',
-      currentVersion: '1.1.0',
+      version: PREVIEW_NEXT_VERSION,
+      currentVersion: APP_VERSION,
       exeUrl:
         'https://github.com/barbeldsgn/xxxOTS-Launcher-unofficial/releases/latest/download/XXXOTS-Launcher.exe',
       exeSha256: '0'.repeat(64),
+      exeSize: 16_400_000,
       patchFromSha256: '1'.repeat(64),
       patchUrl:
         'https://github.com/barbeldsgn/xxxOTS-Launcher-unofficial/releases/latest/download/XXXOTS-Launcher.exe.zstpatch',
@@ -360,7 +463,7 @@ class PreviewBridgeState {
         : this.pendingLayoutTransition;
 
     return {
-      launcherVersion: isCelebration ? '1.2.0' : '1.1.0',
+      launcherVersion: isCelebration ? PREVIEW_NEXT_VERSION : APP_VERSION,
       portableRoot: 'C:\\Games\\XXXOTS',
       isWritable: !isReadOnly,
       settings: effectiveSettings,
@@ -378,7 +481,7 @@ class PreviewBridgeState {
       logs: [...this.logs],
       launchedFromGameExit: false,
       pendingCelebration: isCelebration
-        ? { fromVersion: '1.1.0', toVersion: '1.2.0' }
+        ? { fromVersion: APP_VERSION, toVersion: PREVIEW_NEXT_VERSION }
         : null,
       skippedLauncherVersion: this.skippedLauncherVersion,
       pendingLayoutTransition: effectivePending,
@@ -465,7 +568,7 @@ class PreviewBridgeState {
 
     for (let i = 1; i <= steps; i++) {
       if (this.selfUpdateCancel) {
-        this.skippedLauncherVersion = '1.2.0';
+        this.skippedLauncherVersion = PREVIEW_NEXT_VERSION;
         this.pushLog('[SelfUpdate] Anulowano pobieranie aktualizacji launchera.');
         this.handlers?.onSelfUpdateProgress?.({
           isApplying: false,
@@ -495,7 +598,7 @@ class PreviewBridgeState {
     }
 
     if (this.selfUpdateCancel) {
-      this.skippedLauncherVersion = '1.2.0';
+      this.skippedLauncherVersion = PREVIEW_NEXT_VERSION;
       this.handlers?.onSelfUpdateProgress?.({
         isApplying: false,
         progressValue: 0,
@@ -522,7 +625,7 @@ class PreviewBridgeState {
     await new Promise((r) => setTimeout(r, 420));
 
     if (this.selfUpdateCancel) {
-      this.skippedLauncherVersion = '1.2.0';
+      this.skippedLauncherVersion = PREVIEW_NEXT_VERSION;
       this.handlers?.onSelfUpdateProgress?.({
         isApplying: false,
         progressValue: 0,
@@ -633,6 +736,38 @@ class PreviewBridgeState {
     // Fetch live online players asynchronously in parallel
     void this.refreshPreviewOnlineCounts();
 
+    // Fetch live BarbelMods manifest via local dev proxy when enabled for at least one server
+    if (isAnyBarbelModsEnabled(this.settings)) {
+      try {
+        const ctrl = new AbortController();
+        const timer = setTimeout(() => ctrl.abort(), 4500);
+        const resp = await fetch(`/api/barbel-mods-manifest?_t=${Date.now()}`, {
+          cache: 'no-store',
+          signal: ctrl.signal,
+        });
+        clearTimeout(timer);
+        if (resp.ok) {
+          const bm = await resp.json();
+          if (typeof bm?.version === 'string' && bm.version.trim()) {
+            this.remoteBarbelVersion = bm.version.trim();
+          }
+          if (typeof bm?.wikiGenerated === 'string' && bm.wikiGenerated.trim()) {
+            this.remoteBarbelWikiDate = bm.wikiGenerated.trim();
+          }
+          if (typeof bm?.fileCount === 'number' && bm.fileCount > 0) {
+            this.remoteBarbelFileCount = bm.fileCount;
+          } else if (Array.isArray(bm?.files) && bm.files.length > 0) {
+            this.remoteBarbelFileCount = bm.files.length;
+          }
+          if (typeof bm?.totalSize === 'number' && bm.totalSize > 0) {
+            this.remoteBarbelTotalBytes = bm.totalSize;
+          }
+        }
+      } catch {
+        // Fallback to verified defaults in offline preview
+      }
+    }
+
     await Promise.all(
       SERVER_PROFILES.map(async (prof) => {
         let remoteVersion = '2026.12.19';
@@ -661,18 +796,43 @@ class PreviewBridgeState {
           // Offline/CORS/timeout preview fallback
         }
 
-        await new Promise((r) => setTimeout(r, 420));
+        await new Promise((r) => setTimeout(r, 380));
         const rec = this.clients[prof.id];
-        const needsUpdate = !rec.installed || rec.version !== remoteVersion;
-        const deltaFilesCount = !rec.installed ? 842 : needsUpdate ? 14 : 0;
-        const deltaDownloadBytes = !rec.installed
+        const params =
+          typeof window !== 'undefined' ? new URLSearchParams(window.location.search) : null;
+        const scopeOverride = params?.get('previewUpdateScope');
+        const officialNeeds =
+          scopeOverride === 'barbel' && prof.id === 'long' && rec.installed
+            ? false
+            : !rec.installed || rec.version !== remoteVersion;
+        const officialDeltaFilesCount = !rec.installed ? 842 : officialNeeds ? 14 : 0;
+        const officialDeltaDownloadBytes = !rec.installed
           ? remoteSizeMb * 1024 * 1024
-          : needsUpdate
+          : officialNeeds
             ? 18_420_000
             : 0;
 
+        const bmEnabledForServer = isBarbelModsEnabledForServer(this.settings, prof.id);
+        const bmNeeds =
+          bmEnabledForServer &&
+          (!rec.installed || rec.barbelModsVersion !== this.remoteBarbelVersion);
+        const barbelModsDeltaFilesCount = bmNeeds
+          ? rec.barbelModsVersion
+            ? 4
+            : this.remoteBarbelFileCount
+          : 0;
+        const barbelModsDeltaDownloadBytes = bmNeeds
+          ? rec.barbelModsVersion
+            ? 420_000
+            : this.remoteBarbelTotalBytes
+          : 0;
+
+        const deltaFilesCount = officialDeltaFilesCount + barbelModsDeltaFilesCount;
+        const deltaDownloadBytes = officialDeltaDownloadBytes + barbelModsDeltaDownloadBytes;
+        const needsUpdate = officialNeeds || bmNeeds;
+
         this.states[prof.id] = {
-          localVersion: rec.installed ? rec.version : 'brak',
+          localVersion: rec.installed ? (officialNeeds ? rec.version : remoteVersion) : 'brak',
           lastUpdatedText: rec.installed ? rec.updatedAt : '—',
           remoteVersion,
           remoteSizeMb,
@@ -682,6 +842,16 @@ class PreviewBridgeState {
           hasExecutable: rec.installed,
           deltaFilesCount,
           deltaDownloadBytes,
+          officialDeltaFilesCount,
+          officialDeltaDownloadBytes,
+          barbelModsInstalledVersion: rec.barbelModsVersion,
+          barbelModsRemoteVersion: isAnyBarbelModsEnabled(this.settings)
+            ? this.remoteBarbelVersion
+            : null,
+          barbelModsWikiDate: this.remoteBarbelWikiDate,
+          barbelModsDeltaFilesCount,
+          barbelModsDeltaDownloadBytes,
+          barbelModsStaleCount: 0,
           isChecking: false,
           errorText: null,
           needsUpdate,
@@ -689,11 +859,17 @@ class PreviewBridgeState {
         };
         this.handlers?.onStateUpdate(prof.id, { ...this.states[prof.id] });
         if (deltaFilesCount > 0) {
+          const bmNote =
+            barbelModsDeltaFilesCount > 0
+              ? ` [BarbelMods v${this.remoteBarbelVersion}: +${barbelModsDeltaFilesCount} plików]`
+              : '';
           this.pushLog(
-            `${prof.title}: v${remoteVersion} • do pobrania ${deltaFilesCount} plików (${formatBytes(deltaDownloadBytes)})`
+            `${prof.title}: v${remoteVersion} • do pobrania ${deltaFilesCount} plików (${formatBytes(deltaDownloadBytes)})${bmNote}`
           );
         } else {
-          this.pushLog(`${prof.title}: aktualny (v${remoteVersion}, całość ~${remoteSizeMb} MB)`);
+          this.pushLog(
+            `${prof.title}: aktualny (v${remoteVersion}, całość ~${remoteSizeMb} MB${bmEnabledForServer ? `, BarbelMods v${this.remoteBarbelVersion}` : ''})`
+          );
         }
       })
     );
@@ -701,71 +877,118 @@ class PreviewBridgeState {
 
   async startUpdate(serverId: ServerId) {
     const prof = SERVER_PROFILES.find((p) => p.id === serverId)!;
-    const st = this.states[serverId];
-    this.activeCancel = false;
-
-    const totalBytes = Math.max(st.deltaDownloadBytes || 18_420_000, 1_500_000);
-    const totalFiles = Math.max(st.deltaFilesCount || 14, 1);
-
-    this.pushLog(`${prof.title}: Analiza różnic (.files.gz) oraz reguł ochrony plików...`);
-    this.handlers?.onProgress({
-      serverId,
-      isBusy: true,
-      progressValue: 0,
-      downloadedBytes: 0,
-      totalBytes: 0,
-      speedMBps: 0,
-      label: 'Sprawdzanie sum SHA-256 na dysku...',
-    });
-
-    await new Promise((r) => setTimeout(r, 650));
-    if (this.activeCancel) {
-      this.finishUpdate(serverId, false);
+    if (this.runningCounts[serverId] > 0) {
+      this.pushLog(
+        `OTClient (${prof.title}) jest uruchomiony. Zamknij wszystkie okna gry i spróbuj ponownie.`
+      );
       return;
     }
 
-    const protectedTotal =
-      this.localProtection.doNotModify.length + this.localProtection.doNotDelete.length;
-    this.pushLog(
-      `${prof.title}: Pobieranie delty — ${totalFiles} plików (${formatBytes(totalBytes)}), reguły ochrony aktywne (${protectedTotal})...`
-    );
+    const st = this.states[serverId];
+    this.activeCancel = false;
 
-    const steps = 28;
-    for (let i = 1; i <= steps; i++) {
-      if (this.activeCancel) {
-        this.pushLog(`Aktualizacja ${prof.title} została anulowana.`);
-        this.finishUpdate(serverId, false);
-        return;
-      }
-      await new Promise((r) => setTimeout(r, 85));
-      const frac = i / steps;
-      const done = Math.round(totalBytes * frac);
-      const speed = 22.4 + Math.sin(i * 0.7) * 5.2;
+    const bmEnabledForServer = isBarbelModsEnabledForServer(this.settings, serverId);
+    const runOfficial = !st.hasClientFiles || st.officialDeltaFilesCount > 0 || st.localVersion !== st.remoteVersion;
+    const runBarbel = bmEnabledForServer && (st.barbelModsDeltaFilesCount > 0 || !st.barbelModsInstalledVersion);
+
+    const officialBytes = runOfficial ? Math.max(st.officialDeltaDownloadBytes || 18_420_000, 1_500_000) : 0;
+    const officialFiles = runOfficial ? Math.max(st.officialDeltaFilesCount || 14, 1) : 0;
+    const bmBytes = runBarbel ? Math.max(st.barbelModsDeltaDownloadBytes || this.remoteBarbelTotalBytes, 240_000) : 0;
+    const bmFiles = runBarbel ? Math.max(st.barbelModsDeltaFilesCount || this.remoteBarbelFileCount, 1) : 0;
+
+    if (runOfficial) {
+      this.pushLog(`${prof.title}: Analiza różnic (.files.gz) oraz reguł ochrony plików...`);
       this.handlers?.onProgress({
         serverId,
         isBusy: true,
-        progressValue: frac,
-        downloadedBytes: done,
-        totalBytes,
-        speedMBps: speed,
-        label: `Delta: ${formatBytes(done)} / ${formatBytes(totalBytes)} (${Math.max(1, Math.round(totalFiles * frac))}/${totalFiles})`,
+        progressValue: 0,
+        downloadedBytes: 0,
+        totalBytes: 0,
+        speedMBps: 0,
+        label: 'Sprawdzanie sum SHA-256 klienta gry...',
       });
+      await new Promise((r) => setTimeout(r, 380));
+      if (this.activeCancel) {
+        this.finishUpdate(serverId, false);
+        return;
+      }
+
+      const steps = 14;
+      const progCap = runBarbel ? 0.68 : 0.94;
+      for (let i = 1; i <= steps; i++) {
+        if (this.activeCancel) {
+          this.pushLog(`Aktualizacja ${prof.title} została anulowana.`);
+          this.finishUpdate(serverId, false);
+          return;
+        }
+        await new Promise((r) => setTimeout(r, 65));
+        const frac = i / steps;
+        const done = Math.round(officialBytes * frac);
+        this.handlers?.onProgress({
+          serverId,
+          isBusy: true,
+          progressValue: frac * progCap,
+          downloadedBytes: done,
+          totalBytes: officialBytes,
+          speedMBps: 24.1 + Math.sin(i * 0.7) * 4.5,
+          label: `Klient gry: (${Math.max(1, Math.round(officialFiles * frac))}/${officialFiles})`,
+        });
+      }
+    }
+
+    if (runBarbel) {
+      const startVal = runOfficial ? 0.7 : 0.05;
+      this.pushLog(
+        `[BarbelMods] Pobieranie nakładki v${this.remoteBarbelVersion} (${bmFiles} plików, ${formatBytes(bmBytes)}, max 6 równoległych)...`
+      );
+      const bmSteps = 10;
+      for (let i = 1; i <= bmSteps; i++) {
+        if (this.activeCancel) {
+          this.pushLog(`Aktualizacja BarbelMods (${prof.title}) została anulowana.`);
+          this.finishUpdate(serverId, false);
+          return;
+        }
+        await new Promise((r) => setTimeout(r, 60));
+        const frac = i / bmSteps;
+        const done = Math.round(bmBytes * frac);
+        this.handlers?.onProgress({
+          serverId,
+          isBusy: true,
+          progressValue: startVal + frac * (0.96 - startVal),
+          downloadedBytes: done,
+          totalBytes: bmBytes,
+          speedMBps: 18.4 + Math.cos(i * 0.8) * 3.1,
+          label: `BarbelMods: (${Math.max(1, Math.round(bmFiles * frac))}/${bmFiles})`,
+        });
+      }
     }
 
     this.handlers?.onProgress({
       serverId,
       isBusy: true,
-      progressValue: 0.96,
+      progressValue: 0.98,
       downloadedBytes: 0,
       totalBytes: 0,
       speedMBps: 0,
-      label: `Weryfikacja SHA-256 i zapis ${st.executableName}...`,
+      label: 'Weryfikacja SHA-256...',
     });
-    await new Promise((r) => setTimeout(r, 420));
+    await new Promise((r) => setTimeout(r, 220));
 
     const version = st.remoteVersion || '2026.12.19';
     const nowStr = nowStateDateStr();
-    this.clients[serverId] = { installed: true, version, updatedAt: nowStr };
+    const bmVerAfter = bmEnabledForServer
+      ? this.remoteBarbelVersion
+      : this.clients[serverId].barbelModsVersion;
+
+    this.clients[serverId] = {
+      installed: true,
+      version,
+      updatedAt: nowStr,
+      barbelModsVersion: bmVerAfter,
+      hasBarbelModsFiles: bmEnabledForServer
+        ? true
+        : this.clients[serverId].hasBarbelModsFiles,
+    };
     this.savePreviewClients();
     this.states[serverId] = {
       ...st,
@@ -773,12 +996,20 @@ class PreviewBridgeState {
       lastUpdatedText: nowStr,
       hasClientFiles: true,
       hasExecutable: true,
+      officialDeltaFilesCount: 0,
+      officialDeltaDownloadBytes: 0,
+      barbelModsInstalledVersion: bmVerAfter,
+      barbelModsDeltaFilesCount: 0,
+      barbelModsDeltaDownloadBytes: 0,
+      barbelModsStaleCount: 0,
       deltaFilesCount: 0,
       deltaDownloadBytes: 0,
       needsUpdate: false,
       errorText: null,
     };
-    this.pushLog(`SUKCES (${prof.title} v${version}): pobrano ${formatBytes(totalBytes)} (${totalFiles} plików).`);
+    this.pushLog(
+      `SUKCES (${prof.title} v${version}): pobrano ${formatBytes(officialBytes + bmBytes)} (${officialFiles + bmFiles} plików).`
+    );
     this.handlers?.onStateUpdate(serverId, { ...this.states[serverId] });
     this.finishUpdate(serverId, true);
   }
@@ -873,7 +1104,13 @@ class PreviewBridgeState {
       this.pushLog(`Nie można odinstalować ${prof.title} — najpierw zamknij wszystkie otwarte okna gry.`);
       return;
     }
-    this.clients[serverId] = { installed: false, version: 'brak', updatedAt: '—' };
+    this.clients[serverId] = {
+      installed: false,
+      version: 'brak',
+      updatedAt: '—',
+      barbelModsVersion: null,
+      hasBarbelModsFiles: false,
+    };
     this.savePreviewClients();
     const st = this.states[serverId];
     const sizeBytes = (st.remoteSizeMb || 279) * 1024 * 1024;
@@ -883,6 +1120,9 @@ class PreviewBridgeState {
       lastUpdatedText: '—',
       hasClientFiles: false,
       hasExecutable: false,
+      officialDeltaFilesCount: 842,
+      officialDeltaDownloadBytes: sizeBytes,
+      barbelModsInstalledVersion: null,
       deltaFilesCount: 842,
       deltaDownloadBytes: sizeBytes,
       needsUpdate: true,
@@ -893,20 +1133,36 @@ class PreviewBridgeState {
 
   async fullUninstall() {
     this.clients = {
-      long: { installed: false, version: 'brak', updatedAt: '—' },
-      ultra: { installed: false, version: 'brak', updatedAt: '—' },
+      long: {
+        installed: false,
+        version: 'brak',
+        updatedAt: '—',
+        barbelModsVersion: null,
+        hasBarbelModsFiles: false,
+      },
+      ultra: {
+        installed: false,
+        version: 'brak',
+        updatedAt: '—',
+        barbelModsVersion: null,
+        hasBarbelModsFiles: false,
+      },
     };
     this.savePreviewClients();
     for (const prof of SERVER_PROFILES) {
       const st = this.states[prof.id];
+      const sizeBytes = (st.remoteSizeMb || 279) * 1024 * 1024;
       this.states[prof.id] = {
         ...st,
         localVersion: 'brak',
         lastUpdatedText: '—',
         hasClientFiles: false,
         hasExecutable: false,
+        officialDeltaFilesCount: 842,
+        officialDeltaDownloadBytes: sizeBytes,
+        barbelModsInstalledVersion: null,
         deltaFilesCount: 842,
-        deltaDownloadBytes: (st.remoteSizeMb || 279) * 1024 * 1024,
+        deltaDownloadBytes: sizeBytes,
         needsUpdate: true,
       };
       this.handlers?.onStateUpdate(prof.id, { ...this.states[prof.id] });
@@ -916,14 +1172,118 @@ class PreviewBridgeState {
     );
   }
 
+  hasBarbelModsLeftovers(serverIds: ServerId[], checkSharedRules: boolean): boolean {
+    if (checkSharedRules && hasBarbelModsProtectionRules(this.localProtection)) {
+      return true;
+    }
+    return serverIds.some(
+      (sid) => this.clients[sid].hasBarbelModsFiles || Boolean(this.clients[sid].barbelModsVersion)
+    );
+  }
+
+  async disableBarbelModsAndCleanup(
+    serverIds: ServerId[],
+    removeFiles: boolean
+  ): Promise<DisableBarbelModsResult> {
+    const targetSet = new Set<ServerId>(serverIds);
+    const targetRunning = serverIds.reduce((acc, sid) => acc + this.runningCounts[sid], 0);
+    if (removeFiles && targetRunning > 0) {
+      throw new Error(
+        `Zamknij wszystkie otwarte okna ${formatBarbelModsServerList(serverIds)} przed usunięciem plików BarbelMods.`
+      );
+    }
+
+    const nextSettings: LauncherSettings = {
+      ...this.settings,
+      enableBarbelModsLong: targetSet.has('long') ? false : this.settings.enableBarbelModsLong,
+      enableBarbelModsUltra: targetSet.has('ultra') ? false : this.settings.enableBarbelModsUltra,
+    };
+    this.settings = nextSettings;
+    try {
+      localStorage.setItem(STORAGE_SETTINGS_KEY, JSON.stringify(this.settings));
+    } catch {
+      // ignore
+    }
+
+    const removeSharedRules = shouldRemoveSharedBarbelModsProtection(nextSettings);
+    const removedItems: string[] = [];
+    if (removeFiles) {
+      if (removeSharedRules) {
+        this.localProtection = removeBarbelModsProtectionRules(this.localProtection);
+        try {
+          localStorage.setItem(STORAGE_PROTECTION_KEY, JSON.stringify(this.localProtection));
+        } catch {
+          // ignore
+        }
+      }
+      for (const prof of SERVER_PROFILES) {
+        if (!targetSet.has(prof.id)) continue;
+        if (this.clients[prof.id].hasBarbelModsFiles || this.clients[prof.id].barbelModsVersion) {
+          this.clients[prof.id].hasBarbelModsFiles = false;
+          this.clients[prof.id].barbelModsVersion = null;
+          removedItems.push(`${prof.title}: mods/barbel_mods`, `${prof.title}: mods/xxxotsrc.lua`);
+        }
+      }
+      this.savePreviewClients();
+      this.pushLog(
+        `[BarbelMods] Wyłączono dla ${formatBarbelModsServerList(serverIds)} i usunięto pozostałości (${removedItems.length} elementów${removeSharedRules ? ', usunięto reguły ochrony BarbelMods' : ', zachowano reguły ochrony dla drugiego serwera'}).`
+      );
+    } else {
+      this.pushLog(
+        `[BarbelMods] Wyłączono automatyczne aktualizacje dla ${formatBarbelModsServerList(serverIds)} (pozostawiono istniejące pliki).`
+      );
+    }
+
+    for (const prof of SERVER_PROFILES) {
+      if (!targetSet.has(prof.id)) continue;
+      const st = this.states[prof.id];
+      const next: ServerRuntimeState = {
+        ...st,
+        barbelModsInstalledVersion: removeFiles ? null : st.barbelModsInstalledVersion,
+        barbelModsRemoteVersion: isAnyBarbelModsEnabled(this.settings)
+          ? this.remoteBarbelVersion
+          : null,
+        barbelModsDeltaFilesCount: 0,
+        barbelModsDeltaDownloadBytes: 0,
+        barbelModsStaleCount: 0,
+        deltaFilesCount: st.officialDeltaFilesCount,
+        deltaDownloadBytes: st.officialDeltaDownloadBytes,
+        needsUpdate:
+          !st.hasClientFiles ||
+          !st.hasExecutable ||
+          st.officialDeltaFilesCount > 0 ||
+          (Boolean(st.remoteVersion) && st.localVersion !== st.remoteVersion),
+      };
+      this.states[prof.id] = next;
+      this.handlers?.onStateUpdate(prof.id, { ...next });
+    }
+
+    return {
+      protection: this.getProtectionState(),
+      removedItems,
+      restoredBaselineFiles: 0,
+    };
+  }
+
   saveSettings(next: LauncherSettings) {
     const prevSingle = this.settings.singleServerMode;
     const prevDefault = this.settings.defaultServerId;
+    const enabledAnyNow =
+      (!this.settings.enableBarbelModsLong && next.enableBarbelModsLong) ||
+      (!this.settings.enableBarbelModsUltra && next.enableBarbelModsUltra);
     this.settings = { ...next };
     try {
       localStorage.setItem(STORAGE_SETTINGS_KEY, JSON.stringify(this.settings));
     } catch {
       // ignore
+    }
+    if (enabledAnyNow) {
+      this.localProtection = ensureBarbelModsProtectionRules(this.localProtection);
+      try {
+        localStorage.setItem(STORAGE_PROTECTION_KEY, JSON.stringify(this.localProtection));
+      } catch {
+        // ignore
+      }
     }
     if (prevSingle !== next.singleServerMode) {
       this.savePendingTransition(next.singleServerMode ? 'toSingle' : 'toDual');
@@ -933,23 +1293,26 @@ class PreviewBridgeState {
       );
     }
     this.pushLog(
-      `Zapisano ustawienia (def=${next.defaultServerId}, single=${next.singleServerMode ? 'ON' : 'OFF'}, anim=${next.enableAnimations ? 'ON' : 'OFF'}, reactivate=${next.reactivateOnClientsClosed ? 'ON' : 'OFF'}, autoClose=${next.autoCloseOnPlay ? 'ON' : 'OFF'}, relaunch=${next.relaunchOnClientsClosed ? 'ON' : 'OFF'}, autoUpd=${next.autoCheckLauncherUpdates ? 'ON' : 'OFF'})`
+      `Zapisano ustawienia (def=${next.defaultServerId}, single=${next.singleServerMode ? 'ON' : 'OFF'}, anim=${next.enableAnimations ? 'ON' : 'OFF'}, reactivate=${next.reactivateOnClientsClosed ? 'ON' : 'OFF'}, autoClose=${next.autoCloseOnPlay ? 'ON' : 'OFF'}, relaunch=${next.relaunchOnClientsClosed ? 'ON' : 'OFF'}, autoUpd=${next.autoCheckLauncherUpdates ? 'ON' : 'OFF'}, barbelLong=${next.enableBarbelModsLong ? 'ON' : 'OFF'}, barbelUltra=${next.enableBarbelModsUltra ? 'ON' : 'OFF'})`
     );
   }
 
   saveLocalProtection(rules: ProtectionRuleSet): ProtectionState {
-    this.localProtection = {
-      version: 3,
-      doNotDelete: [...rules.doNotDelete],
-      doNotModify: [...rules.doNotModify],
-    };
+    this.localProtection = migrateProtectionRulesV4(
+      {
+        version: CURRENT_PROTECTION_RULES_VERSION,
+        doNotDelete: [...rules.doNotDelete],
+        doNotModify: [...rules.doNotModify],
+      },
+      DEFAULT_PROTECTION_RULES
+    );
     try {
       localStorage.setItem(STORAGE_PROTECTION_KEY, JSON.stringify(this.localProtection));
     } catch {
       // ignore
     }
     this.pushLog(
-      `Zapisano protection_rules.local.json (nie usuwaj: ${rules.doNotDelete.length}, nie zmieniaj: ${rules.doNotModify.length}).`
+      `Zapisano protection_rules.local.json (nie usuwaj: ${this.localProtection.doNotDelete.length}, nie zmieniaj: ${this.localProtection.doNotModify.length}).`
     );
     return this.getProtectionState();
   }
@@ -1120,6 +1483,32 @@ export const launcherApi = {
       return;
     }
     return tauriInvoke<void>('save_settings', { settings });
+  },
+
+  async hasBarbelModsLeftovers(
+    serverIds: ServerId[],
+    checkSharedRules: boolean
+  ): Promise<boolean> {
+    if (!isTauriRuntime()) {
+      return previewState.hasBarbelModsLeftovers(serverIds, checkSharedRules);
+    }
+    return tauriInvoke<boolean>('has_barbel_mods_leftovers', {
+      serverIds,
+      checkSharedRules,
+    });
+  },
+
+  async disableBarbelModsAndCleanup(
+    serverIds: ServerId[],
+    removeFiles: boolean
+  ): Promise<DisableBarbelModsResult> {
+    if (!isTauriRuntime()) {
+      return previewState.disableBarbelModsAndCleanup(serverIds, removeFiles);
+    }
+    return tauriInvoke<DisableBarbelModsResult>('disable_barbel_mods_and_cleanup', {
+      serverIds,
+      removeFiles,
+    });
   },
 
   async saveLocalProtection(rules: ProtectionRuleSet): Promise<ProtectionState> {
