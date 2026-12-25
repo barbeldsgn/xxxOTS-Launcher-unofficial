@@ -1,0 +1,459 @@
+diff --git a/src/client/game.cpp b/src/client/game.cpp
+index ab78b70..55d67f6 100644
+--- a/src/client/game.cpp
++++ b/src/client/game.cpp
+@@ -2018,6 +2018,14 @@ void Game::soulsealFightAction(const uint16_t raceId)
+     m_protocolGame->sendSoulSealsAction(raceId);
+ }
+ 
++void Game::taskHuntingAction(const uint8_t slot, const uint8_t actionType, const uint8_t upgrade, const uint16_t raceId)
++{
++    if (!canPerformGameAction() || actionType >= 6)
++        return;
++
++    m_protocolGame->sendTaskHuntingAction(slot, actionType, upgrade, raceId);
++}
++
+ void Game::sendStartOfflineTraining(const uint8_t skillType)
+ {
+     if (!canPerformGameAction())
+@@ -2326,6 +2334,18 @@ void Game::requestGetRewardDaily(const uint8_t bonusShrine, const std::map<uint1
+     m_protocolGame->sendGetRewardDaily(bonusShrine, items);
+ }
+ 
++void Game::rewardChestCollect(const ThingPtr& thing)
++{
++    if (!canPerformGameAction() || !thing)
++        return;
++
++    const Position pos = thing->getPosition();
++    if (pos.x == 0xFFFF && pos.y == 0xFFFF && pos.z == 0xFF)
++        return;
++
++    m_protocolGame->sendRewardChestCollect(pos, thing->getId(), static_cast<uint8_t>(thing->getStackPos()));
++}
++
+ void Game::sendRequestTrackerQuestLog(const std::vector<uint16_t>& missionIds, const bool autoTrackNewQuests, const bool autoUntrackCompletedQuests, const uint8_t extra)
+ {
+     if (!canPerformGameAction()) {
+diff --git a/src/client/game.h b/src/client/game.h
+index 417db8e..1dd688a 100644
+--- a/src/client/game.h
++++ b/src/client/game.h
+@@ -399,6 +399,7 @@ public:
+     void bountyTalismanUpgrade(uint8_t pathIndex);
+     void bountyPreferredAction(uint8_t actionType, uint16_t slot, uint16_t raceId);
+     void soulsealFightAction(uint16_t raceId);
++    void taskHuntingAction(uint8_t slot, uint8_t actionType, uint8_t upgrade, uint16_t raceId);
+     void sendStartOfflineTraining(const uint8_t skillType);
+     void sendTutorialChangeVocation(uint8_t vocationClientId);
+ 
+@@ -468,6 +469,7 @@ public:
+     void sendOpenRewardWall();
+     void requestOpenRewardHistory();
+     void requestGetRewardDaily(const uint8_t bonusShrine, const std::map<uint16_t, uint8_t>& items);
++    void rewardChestCollect(const ThingPtr& thing);
+     void sendRequestTrackerQuestLog(const std::vector<uint16_t>& missionIds, bool autoTrackNewQuests, bool autoUntrackCompletedQuests, uint8_t extra = 0x2A);
+     void processCyclopediaCharacterOffenceStats(const CyclopediaCharacterOffenceStats& data);
+     void processCyclopediaCharacterDefenceStats(const CyclopediaCharacterDefenceStats& data);
+diff --git a/src/client/luafunctions.cpp b/src/client/luafunctions.cpp
+index 86b18ac..e75d7d0 100644
+--- a/src/client/luafunctions.cpp
++++ b/src/client/luafunctions.cpp
+@@ -406,6 +406,22 @@ void Client::registerLuaFunctions()
+     g_lua.bindSingletonFunction("g_game", "bountyTalismanUpgrade", &Game::bountyTalismanUpgrade, &g_game);
+     g_lua.bindSingletonFunction("g_game", "bountyPreferredAction", &Game::bountyPreferredAction, &g_game);
+     g_lua.bindSingletonFunction("g_game", "soulsealFightAction", &Game::soulsealFightAction, &g_game);
++    g_lua.registerClassStaticFunction("g_game", "taskHuntingAction", [](LuaInterface* lua) -> int {
++        const uint8_t slot = (lua->hasIndex(1) && lua->isNumber(1)) ? static_cast<uint8_t>(lua->toInteger(1)) : 0;
++        const uint8_t actionType = (lua->hasIndex(2) && lua->isNumber(2)) ? static_cast<uint8_t>(lua->toInteger(2)) : 0;
++        uint8_t upgrade = 0;
++        if (lua->hasIndex(3)) {
++            if (lua->isBoolean(3)) {
++                upgrade = lua->toBoolean(3) ? 1 : 0;
++            } else if (lua->isNumber(3)) {
++                upgrade = static_cast<uint8_t>(lua->toInteger(3));
++            }
++        }
++        const uint16_t raceId = (lua->hasIndex(4) && lua->isNumber(4)) ? static_cast<uint16_t>(lua->toInteger(4)) : 0;
++        lua->clearStack();
++        g_game.taskHuntingAction(slot, actionType, upgrade, raceId);
++        return 0;
++    });
+     g_lua.bindSingletonFunction("g_game", "openPortableForgeRequest", &Game::openPortableForgeRequest, &g_game);
+     g_lua.bindSingletonFunction("g_game", "forgeRequest", &Game::forgeRequest, &g_game);
+     g_lua.bindSingletonFunction("g_game", "sendForgeBrowseHistoryRequest", &Game::sendForgeBrowseHistoryRequest, &g_game);
+@@ -444,6 +460,7 @@ void Client::registerLuaFunctions()
+     g_lua.bindSingletonFunction("g_game", "sendOpenRewardWall", &Game::sendOpenRewardWall, &g_game);
+     g_lua.bindSingletonFunction("g_game", "requestOpenRewardHistory", &Game::requestOpenRewardHistory, &g_game);
+     g_lua.bindSingletonFunction("g_game", "requestGetRewardDaily", &Game::requestGetRewardDaily, &g_game);
++    g_lua.bindSingletonFunction("g_game", "rewardChestCollect", &Game::rewardChestCollect, &g_game);
+     g_lua.bindSingletonFunction("g_game", "sendRequestTrackerQuestLog", &Game::sendRequestTrackerQuestLog, &g_game);
+     g_lua.bindSingletonFunction("g_game", "openWheel", &Game::openWheel, &g_game);
+     g_lua.bindSingletonFunction("g_game", "sendApplyWheelPoints", &Game::sendApplyWheelPoints, &g_game);
+diff --git a/src/client/protocolgame.h b/src/client/protocolgame.h
+index 1e7d882..024ba1f 100644
+--- a/src/client/protocolgame.h
++++ b/src/client/protocolgame.h
+@@ -136,6 +136,7 @@ public:
+     void sendMarketAcceptOffer(uint32_t timestamp, uint16_t counter, uint16_t amount);
+     void sendPreyAction(uint8_t slot, uint8_t actionType, uint16_t index);
+     void sendPreyRequest();
++    void sendTaskHuntingAction(uint8_t slot, uint8_t actionType, uint8_t upgrade, uint16_t raceId);
+     void sendOpenPortableForge();
+     void sendForgeRequest(Otc::ForgeAction_t actionType, bool convergence = false, uint16_t firstItemid = 0, uint8_t firstItemTier = 0, uint16_t secondItemId = 0, bool improveChance = false, bool tierLoss = false);
+     void sendForgeBrowseHistoryRequest(uint16_t page);
+@@ -152,6 +153,7 @@ public:
+     void sendOpenRewardWall();
+     void sendOpenRewardHistory();
+     void sendGetRewardDaily(const uint8_t bonusShrine, const std::map<uint16_t, uint8_t>& items);
++    void sendRewardChestCollect(const Position& pos, uint16_t itemId, uint8_t stackPos);
+     void sendStashWithdraw(uint16_t itemId, uint32_t count, uint8_t stackpos);
+     void sendStashStow(const Position& position, const uint16_t itemId, const uint32_t count, const uint8_t stackpos, const uint8_t action);
+     void sendHighscoreInfo(uint8_t action, uint8_t category, uint32_t vocation, std::string_view world, uint8_t worldType, uint8_t battlEye, uint16_t page, uint8_t totalPages);
+diff --git a/src/client/protocolgameparse.cpp b/src/client/protocolgameparse.cpp
+index 422b4a1..490052d 100644
+--- a/src/client/protocolgameparse.cpp
++++ b/src/client/protocolgameparse.cpp
+@@ -5050,32 +5050,47 @@ void ProtocolGame::parseTaskHuntingBasicData(const InputMessagePtr& msg)
+         auto soulsealEntries = buildTaskBoardSoulsealEntries(readTaskBoardMasteredRaceIds(msg));
+         g_lua.callGlobalField("g_game", "onSoulsealsData", soulsealEntries);
+     } else {
++        std::vector<std::tuple<uint16_t, uint8_t>> preysList;
+         const uint16_t preys = msg->getU16();
+         for (auto i = 0; std::cmp_less(i, preys); ++i) {
+-            msg->getU16(); // RaceID
+-            msg->getU8(); // Difficult
++            const uint16_t raceId = msg->getU16(); // RaceID
++            const uint8_t difficulty = msg->getU8(); // Difficult
++            preysList.emplace_back(raceId, difficulty);
+         }
++
++        std::vector<std::tuple<uint8_t, uint8_t, uint16_t, uint16_t, uint16_t, uint16_t>> optionsList;
+         const uint8_t options = msg->getU8();
+         for (auto i = 0; std::cmp_less(i, options); ++i) {
+-            msg->getU8(); // Difficult
+-            msg->getU8(); // Stars
+-            msg->getU16(); // First kill
+-            msg->getU16(); // First reward
+-            msg->getU16(); // Second kill
+-            msg->getU16(); // Second reward
++            const uint8_t difficulty = msg->getU8(); // Difficult
++            const uint8_t stars = msg->getU8(); // Stars
++            const uint16_t firstKill = msg->getU16(); // First kill
++            const uint16_t firstReward = msg->getU16(); // First reward
++            const uint16_t secondKill = msg->getU16(); // Second kill
++            const uint16_t secondReward = msg->getU16(); // Second reward
++            optionsList.emplace_back(difficulty, stars, firstKill, firstReward, secondKill, secondReward);
+         }
++
++        g_lua.callGlobalField("g_game", "onTaskHuntingBasicData", preysList, optionsList);
+     }
+ }
+ 
+ void ProtocolGame::parseTaskHuntingData(const InputMessagePtr& msg)
+ {
+-    msg->getU8(); // slot
++    const uint8_t slot = msg->getU8(); // slot
+     const auto state = static_cast<Otc::PreyTaskstate_t>(msg->getU8()); // slot state
+ 
++    uint8_t unlocked = 0;
++    std::vector<std::tuple<uint16_t, uint8_t>> creaturesList;
++    uint16_t raceId = 0;
++    uint8_t upgraded = 0;
++    uint16_t requiredKills = 0;
++    uint16_t currentKills = 0;
++    uint8_t rarity = 0;
++
+     switch (state) {
+         case Otc::PREY_TASK_STATE_LOCKED:
+         {
+-            msg->getU8(); // task slot unlocked
++            unlocked = msg->getU8(); // task slot unlocked
+             break;
+         }
+         case Otc::PREY_TASK_STATE_INACTIVE:
+@@ -5084,8 +5099,9 @@ void ProtocolGame::parseTaskHuntingData(const InputMessagePtr& msg)
+         {
+             const uint16_t creatures = msg->getU16();
+             for (auto i = 0; i < creatures; ++i) {
+-                msg->getU16(); // RaceID
+-                msg->getU8(); // Is unlocked
++                const uint16_t creatureRaceId = msg->getU16(); // RaceID
++                const uint8_t isUnlocked = msg->getU8(); // Is unlocked
++                creaturesList.emplace_back(creatureRaceId, isUnlocked);
+             }
+             break;
+         }
+@@ -5093,34 +5109,36 @@ void ProtocolGame::parseTaskHuntingData(const InputMessagePtr& msg)
+         {
+             const uint16_t creatures = msg->getU16();
+             for (auto i = 0; i < creatures; ++i) {
+-                msg->getU16(); // RaceID
+-                msg->getU8(); // Is unlocked
++                const uint16_t creatureRaceId = msg->getU16(); // RaceID
++                const uint8_t isUnlocked = msg->getU8(); // Is unlocked
++                creaturesList.emplace_back(creatureRaceId, isUnlocked);
+             }
+             break;
+         }
+         case Otc::PREY_TASK_STATE_ACTIVE:
+         {
+-            msg->getU16(); // RaceID
+-            msg->getU8(); // Upgraded
+-            msg->getU16(); // Required kills
+-            msg->getU16(); // Current kills
+-            msg->getU8(); // Stars
++            raceId = msg->getU16(); // RaceID
++            upgraded = msg->getU8(); // Upgraded
++            requiredKills = msg->getU16(); // Required kills
++            currentKills = msg->getU16(); // Current kills
++            rarity = msg->getU8(); // Stars
+             break;
+         }
+         case Otc::PREY_TASK_STATE_COMPLETED:
+         {
+-            msg->getU16(); // RaceID
+-            msg->getU8(); // Upgraded
+-            msg->getU16(); // Required kills
+-            msg->getU16(); // Current kills
++            raceId = msg->getU16(); // RaceID
++            upgraded = msg->getU8(); // Upgraded
++            requiredKills = msg->getU16(); // Required kills
++            currentKills = msg->getU16(); // Current kills
+             if (g_game.getClientVersion() >= 1285) {
+-                msg->getU8(); // rarity
++                rarity = msg->getU8(); // rarity
+             }
+             break;
+         }
+     }
+ 
+-    msg->getU32(); // next free roll
++    const uint32_t nextFreeRoll = msg->getU32(); // next free roll
++    g_lua.callGlobalField("g_game", "onTaskHuntingData", slot, static_cast<uint8_t>(state), unlocked, creaturesList, raceId, upgraded, requiredKills, currentKills, rarity, nextFreeRoll);
+ }
+ 
+ void ProtocolGame::parseExperienceTracker(const InputMessagePtr& msg)
+diff --git a/src/client/protocolgamesend.cpp b/src/client/protocolgamesend.cpp
+index d206e97..897a3c0 100644
+--- a/src/client/protocolgamesend.cpp
++++ b/src/client/protocolgamesend.cpp
+@@ -1499,6 +1499,17 @@ void ProtocolGame::sendPreyRequest()
+     send(msg);
+ }
+ 
++void ProtocolGame::sendTaskHuntingAction(const uint8_t slot, const uint8_t actionType, const uint8_t upgrade, const uint16_t raceId)
++{
++    const auto& msg = std::make_shared<OutputMessage>();
++    msg->addU8(0xBA); // ClientTaskHuntingAction
++    msg->addU8(slot);
++    msg->addU8(actionType);
++    msg->addU8(upgrade);
++    msg->addU16(raceId);
++    send(msg);
++}
++
+ void ProtocolGame::sendOpenPortableForge() {
+     const auto& msg = std::make_shared<OutputMessage>();
+     msg->addU8(Proto::ClientPreyRequest);
+@@ -1639,6 +1650,16 @@ void ProtocolGame::sendGetRewardDaily(const uint8_t bonusShrine, const std::map<
+     send(msg);
+ }
+ 
++void ProtocolGame::sendRewardChestCollect(const Position& pos, const uint16_t itemId, const uint8_t stackPos)
++{
++    const auto& msg = std::make_shared<OutputMessage>();
++    msg->addU8(0xFF);
++    addPosition(msg, pos);
++    msg->addU16(itemId);
++    msg->addU8(stackPos);
++    send(msg);
++}
++
+ void ProtocolGame::sendStashWithdraw(const uint16_t itemId, const uint32_t count, const uint8_t stackpos)
+ {
+     const auto& msg = std::make_shared<OutputMessage>();
+diff --git a/src/framework/graphics/ttfloader.cpp b/src/framework/graphics/ttfloader.cpp
+index d759047..582ccc4 100644
+--- a/src/framework/graphics/ttfloader.cpp
++++ b/src/framework/graphics/ttfloader.cpp
+@@ -21,6 +21,28 @@
+  */
+ 
+ #include "ttfloader.h"
++
++static uint32_t cp1250ToUnicode(uint32_t c) {
++    switch (c) {
++        case 0xA5: return 0x0104; // Ą
++        case 0xB9: return 0x0105; // ą
++        case 0xC6: return 0x0106; // Ć
++        case 0xE6: return 0x0107; // ć
++        case 0xCA: return 0x0118; // Ę
++        case 0xEA: return 0x0119; // ę
++        case 0xA3: return 0x0141; // Ł
++        case 0xB3: return 0x0142; // ł
++        case 0xD1: return 0x0143; // Ń
++        case 0xF1: return 0x0144; // ń
++        case 0x8C: return 0x015A; // Ś
++        case 0x9C: return 0x015B; // ś
++        case 0x8F: return 0x0179; // Ź
++        case 0x9F: return 0x017A; // ź
++        case 0xAF: return 0x017B; // Ż
++        case 0xBF: return 0x017C; // ż
++        default: return c;
++    }
++}
+ #include "bitmapfont.h"
+ #include "image.h"
+ #include "texture.h"
+@@ -231,7 +253,7 @@ BitmapFontPtr TTFLoader::load(const std::string &file, int fontSize,
+     }
+ 
+     for (int i = firstGlyph; i <= lastGlyph; ++i) {
+-      if (FT_Load_Char(face, i, FT_LOAD_DEFAULT)) {
++      if (FT_Load_Char(face, cp1250ToUnicode(i), FT_LOAD_DEFAULT)) {
+         continue;
+       }
+ 
+@@ -311,7 +333,7 @@ BitmapFontPtr TTFLoader::load(const std::string &file, int fontSize,
+         continue;
+       }
+ 
+-      if (FT_Load_Char(face, i, FT_LOAD_DEFAULT)) {
++      if (FT_Load_Char(face, cp1250ToUnicode(i), FT_LOAD_DEFAULT)) {
+         continue;
+       }
+ 
+diff --git a/src/framework/luafunctions.cpp b/src/framework/luafunctions.cpp
+index 3ff34dc..ce3c19f 100644
+--- a/src/framework/luafunctions.cpp
++++ b/src/framework/luafunctions.cpp
+@@ -211,6 +211,7 @@ void Application::registerLuaFunctions()
+     g_lua.registerClass<LoginHttp>();
+     g_lua.bindClassStaticFunction<LoginHttp>("create", [] { return std::make_shared<LoginHttp>(); });
+     g_lua.bindClassMemberFunction<LoginHttp>("httpLogin", &LoginHttp::httpLogin);
++    g_lua.bindClassStaticFunction<LoginHttp>("statusRequest", &LoginHttp::statusRequest);
+ 
+     // Http
+     g_lua.registerSingletonClass("g_http");
+@@ -412,6 +413,8 @@ void Application::registerLuaFunctions()
+     g_lua.registerSingletonClass("g_window");
+     g_lua.bindSingletonFunction("g_window", "move", &PlatformWindow::move, &g_window);
+     g_lua.bindSingletonFunction("g_window", "resize", &PlatformWindow::resize, &g_window);
++    g_lua.bindSingletonFunction("g_window", "setGeometry", &PlatformWindow::setGeometry, &g_window);
++    g_lua.bindSingletonFunction("g_window", "setRect", &PlatformWindow::setRect, &g_window);
+     g_lua.bindSingletonFunction("g_window", "show", &PlatformWindow::show, &g_window);
+     g_lua.bindSingletonFunction("g_window", "hide", &PlatformWindow::hide, &g_window);
+     g_lua.bindSingletonFunction("g_window", "poll", &PlatformWindow::poll, &g_window);
+diff --git a/src/framework/net/httplogin.cpp b/src/framework/net/httplogin.cpp
+index d4ce90c..4d1c413 100644
+--- a/src/framework/net/httplogin.cpp
++++ b/src/framework/net/httplogin.cpp
+@@ -30,6 +30,8 @@
+ #include <httplib.h>
+ 
+ #include "httplogin.h"
++#include <framework/luaengine/luainterface.h>
++#include <thread>
+ #include <framework/core/asyncdispatcher.h>
+ #include <framework/core/eventdispatcher.h>
+ #include <framework/core/logger.h>
+@@ -496,3 +498,60 @@ bool LoginHttp::parseJsonResponse(const std::string& body) {
+ 
+     return true;
+ }
++
++void LoginHttp::statusRequest(const std::string& host, const std::string& path, uint16_t port, const std::string& requestType)
++{
++    std::thread([host, path, port, requestType]() {
++        std::string body;
++        std::string err;
++
++        try {
++            const std::string cleanPath = path.empty() ? "/" : path;
++            const std::string payload = std::string("{\"type\":\"") + requestType + "\"}";
++            httplib::Headers headers = {
++                { "User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36" },
++                { "Accept", "application/json, text/plain, */*" }
++            };
++
++#ifdef CPPHTTPLIB_OPENSSL_SUPPORT
++            if (port == 443) {
++                httplib::SSLClient cli(host, port);
++                cli.set_connection_timeout(10, 0);
++                cli.set_read_timeout(10, 0);
++                cli.set_follow_location(true);
++                cli.enable_server_certificate_verification(false);
++                if (auto res = cli.Post(cleanPath.c_str(), headers, payload, "application/json")) {
++                    if (res->status >= 200 && res->status < 300) {
++                        body = res->body;
++                    } else {
++                        err = "HTTP status " + std::to_string(res->status);
++                    }
++                } else {
++                    err = "HTTP error " + std::to_string(static_cast<int>(res.error()));
++                }
++            } else
++#endif
++            {
++                httplib::Client cli(host, port);
++                cli.set_connection_timeout(10, 0);
++                cli.set_read_timeout(10, 0);
++                cli.set_follow_location(true);
++                if (auto res = cli.Post(cleanPath.c_str(), headers, payload, "application/json")) {
++                    if (res->status >= 200 && res->status < 300) {
++                        body = res->body;
++                    } else {
++                        err = "HTTP status " + std::to_string(res->status);
++                    }
++                } else {
++                    err = "HTTP error " + std::to_string(static_cast<int>(res.error()));
++                }
++            }
++        } catch (const std::exception& e) {
++            err = e.what();
++        }
++
++        g_dispatcher.addEvent([requestType, body = std::move(body), err = std::move(err)]() {
++            g_lua.callGlobalField("EnterGame", "onStatusResponse", requestType, body, err);
++        });
++    }).detach();
++}
+diff --git a/src/framework/net/httplogin.h b/src/framework/net/httplogin.h
+index 04bd683..b590cf8 100644
+--- a/src/framework/net/httplogin.h
++++ b/src/framework/net/httplogin.h
+@@ -51,6 +51,7 @@ public:
+                    uint16_t port, const std::string& email,
+                     const std::string& password, int request_id, bool httpLogin, const std::string& token);
+ 
++    static void statusRequest(const std::string& host, const std::string& path, uint16_t port, const std::string& requestType);
+     void cancel();
+ 
+     enum Result : int { Success = 200, Error = -1 };
+diff --git a/src/framework/platform/platformwindow.h b/src/framework/platform/platformwindow.h
+index ee848c3..2168419 100644
+--- a/src/framework/platform/platformwindow.h
++++ b/src/framework/platform/platformwindow.h
+@@ -55,6 +55,20 @@ public:
+ 
+     virtual void move(const Point& pos) = 0;
+     virtual void resize(const Size& size) = 0;
++    void setGeometry(int x, int y, int w, int h) {
++        if (w > 0 && h > 0) {
++            resize(Size(w, h));
++        }
++        move(Point(x, y));
++    }
++    void setRect(const Rect& rect) {
++        const int w = rect.width();
++        const int h = rect.height();
++        if (w > 0 && h > 0) {
++            resize(Size(w, h));
++        }
++        move(Point(rect.left(), rect.top()));
++    }
+     virtual void show() = 0;
+     virtual void hide() = 0;
+     virtual void maximize() = 0;

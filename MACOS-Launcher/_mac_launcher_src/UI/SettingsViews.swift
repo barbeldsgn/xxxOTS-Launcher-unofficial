@@ -456,6 +456,20 @@ struct InlineOptionsView: View {
     let barbelModsRemoteVersion: String?
     let barbelModsWikiDate: String?
     let barbelModsError: String?
+    let localGameAppVersion: String?
+    let localGameAppBuildDate: String?
+    let remoteGameAppManifest: MacClientManifestJSON?
+    let gameAppUpdateStage: GameAppUpdateStage
+    let gameAppUpdateProgress: Double
+    let gameAppUpdateStatusText: String
+    let gameAppUpdateBytesDone: Int64
+    let gameAppUpdateBytesTotal: Int64
+    let canCheckGameAppUpdate: Bool
+    let onCheckGameAppUpdate: () -> Void
+    let showAccessibilityReminder: Bool
+    let accessibilityReminderApps: [String]
+    let onOpenAccessibilitySettings: () -> Void
+    let onDismissAccessibilityReminder: () -> Void
     let saveAckToken: Int
     let onRequestFullUninstall: () -> Void
     let onSave: () -> Void
@@ -982,10 +996,12 @@ struct InlineOptionsView: View {
                         Button {
                             if activeTab == 0 {
                                 let keepAutoUpd = draft.autoCheckLauncherUpdates
+                                let keepAutoGameApp = draft.autoUpdateGameApp
                                 let keepBarbelLong = draft.enableBarbelModsLong
                                 let keepBarbelUltra = draft.enableBarbelModsUltra
                                 var defaults = AppPatchOptions()
                                 defaults.autoCheckLauncherUpdates = keepAutoUpd
+                                defaults.autoUpdateGameApp = keepAutoGameApp
                                 defaults.enableBarbelModsLong = keepBarbelLong
                                 defaults.enableBarbelModsUltra = keepBarbelUltra
                                 if animOn {
@@ -1000,11 +1016,13 @@ struct InlineOptionsView: View {
                                 if animOn {
                                     withAnimation(.spring(response: 0.28, dampingFraction: 0.78)) {
                                         draft.autoCheckLauncherUpdates = true
+                                        draft.autoUpdateGameApp = true
                                         draft.enableBarbelModsLong = true
                                         draft.enableBarbelModsUltra = false
                                     }
                                 } else {
                                     draft.autoCheckLauncherUpdates = true
+                                    draft.autoUpdateGameApp = true
                                     draft.enableBarbelModsLong = true
                                     draft.enableBarbelModsUltra = false
                                 }

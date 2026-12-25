@@ -37,7 +37,7 @@ struct VersionStateJSON: Codable {
     var updatedAt: String?
 }
 
-enum SupportedExeSha256Value: Decodable {
+enum SupportedExeSha256Value: Codable, Equatable {
     case single(String)
     case map([String: String])
 
@@ -49,6 +49,16 @@ enum SupportedExeSha256Value: Decodable {
             self = .single(str)
         } else {
             self = .map([:])
+        }
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var container = encoder.singleValueContainer()
+        switch self {
+        case .single(let value):
+            try container.encode(value)
+        case .map(let dict):
+            try container.encode(dict)
         }
     }
 
@@ -71,12 +81,48 @@ enum SupportedExeSha256Value: Decodable {
     }
 }
 
-struct MacClientManifestJSON: Decodable {
+struct MacClientManifestJSON: Codable, Equatable {
     let version: String
+    let buildDate: String?
     let arch: String
+    let minMacOS: String?
+    let otclientCommit: String?
+    let patchesSha256: String?
     let templateUrl: String
     let templateSha256: String
+    let templateSize: Int64?
     let supportedExeSha256: SupportedExeSha256Value?
+}
+
+enum GameAppUpdateStage: Equatable {
+    case idle
+    case checking
+    case downloading
+    case verifying
+    case replacing
+    case done
+    case deferredRunning
+    case unavailable
+    case failed(String)
+
+    var isActive: Bool {
+        switch self {
+        case .checking, .downloading, .verifying, .replacing:
+            return true
+        default:
+            return false
+        }
+    }
+
+    var stageIndex: Int {
+        switch self {
+        case .downloading: return 0
+        case .verifying: return 1
+        case .replacing: return 2
+        case .done: return 3
+        default: return -1
+        }
+    }
 }
 
 struct LauncherManifestJSON: Decodable {
@@ -195,6 +241,7 @@ struct AppPatchOptions: Codable, Equatable {
     var relaunchOnClientsClosed: Bool = false
     var enableAnimations: Bool = true
     var autoCheckLauncherUpdates: Bool = true
+    var autoUpdateGameApp: Bool = true
     var enableBarbelModsLong: Bool = true
     var enableBarbelModsUltra: Bool = false
     var defaultServerId: String = "long"
@@ -209,7 +256,7 @@ struct AppPatchOptions: Codable, Equatable {
     }
 
     enum CodingKeys: String, CodingKey {
-        case fixMouseScaling, customMcForceExit, swapCtrlCmd, rotateCtrlOnly, separateHotkeyMods, keepCmdTextShortcuts, allowCtrlTextShortcuts, blockCtrlArrows, autoCloseOnPlay, reactivateOnClientsClosed, relaunchOnClientsClosed, enableAnimations, autoCheckLauncherUpdates, enableBarbelModsLong, enableBarbelModsUltra, defaultServerId, singleServerMode
+        case fixMouseScaling, customMcForceExit, swapCtrlCmd, rotateCtrlOnly, separateHotkeyMods, keepCmdTextShortcuts, allowCtrlTextShortcuts, blockCtrlArrows, autoCloseOnPlay, reactivateOnClientsClosed, relaunchOnClientsClosed, enableAnimations, autoCheckLauncherUpdates, autoUpdateGameApp, enableBarbelModsLong, enableBarbelModsUltra, defaultServerId, singleServerMode
     }
 
     private enum LegacyCodingKeys: String, CodingKey {
@@ -230,6 +277,7 @@ struct AppPatchOptions: Codable, Equatable {
         relaunchOnClientsClosed: Bool = false,
         enableAnimations: Bool = true,
         autoCheckLauncherUpdates: Bool = true,
+        autoUpdateGameApp: Bool = true,
         enableBarbelModsLong: Bool = true,
         enableBarbelModsUltra: Bool = false,
         defaultServerId: String = "long",
@@ -248,6 +296,7 @@ struct AppPatchOptions: Codable, Equatable {
         self.relaunchOnClientsClosed = relaunchOnClientsClosed
         self.enableAnimations = enableAnimations
         self.autoCheckLauncherUpdates = autoCheckLauncherUpdates
+        self.autoUpdateGameApp = autoUpdateGameApp
         self.enableBarbelModsLong = enableBarbelModsLong
         self.enableBarbelModsUltra = enableBarbelModsUltra
         self.defaultServerId = (defaultServerId == "ultra") ? "ultra" : "long"
@@ -270,6 +319,7 @@ struct AppPatchOptions: Codable, Equatable {
         relaunchOnClientsClosed = try c.decodeIfPresent(Bool.self, forKey: .relaunchOnClientsClosed) ?? false
         enableAnimations = try c.decodeIfPresent(Bool.self, forKey: .enableAnimations) ?? true
         autoCheckLauncherUpdates = try c.decodeIfPresent(Bool.self, forKey: .autoCheckLauncherUpdates) ?? true
+        autoUpdateGameApp = try c.decodeIfPresent(Bool.self, forKey: .autoUpdateGameApp) ?? true
         let legacyBarbel = try legacy.decodeIfPresent(Bool.self, forKey: .enableBarbelMods)
         enableBarbelModsLong = try c.decodeIfPresent(Bool.self, forKey: .enableBarbelModsLong) ?? legacyBarbel ?? true
         enableBarbelModsUltra = try c.decodeIfPresent(Bool.self, forKey: .enableBarbelModsUltra) ?? false
@@ -285,6 +335,11 @@ struct MacMetaJSON: Codable {
     var exeSha256: [String: String] = [:]
     var lastUpdated: [String: String] = [:]
     var installedTemplateSha256: [String: String] = [:]
+    var installedTemplateVersion: [String: String] = [:]
+    var installedTemplateBuildDate: [String: String] = [:]
+    var cachedTemplateVersion: String? = nil
+    var cachedTemplateBuildDate: String? = nil
+    var cachedTemplateSha256: String? = nil
     var pendingUpdateCelebration: PendingUpdateCelebration? = nil
     var skippedLauncherVersion: String? = nil
     var pendingLayoutTransition: String? = nil
@@ -293,6 +348,11 @@ struct MacMetaJSON: Codable {
         case exeSha256
         case lastUpdated
         case installedTemplateSha256
+        case installedTemplateVersion
+        case installedTemplateBuildDate
+        case cachedTemplateVersion
+        case cachedTemplateBuildDate
+        case cachedTemplateSha256
         case pendingUpdateCelebration
         case skippedLauncherVersion
         case pendingLayoutTransition
@@ -302,6 +362,11 @@ struct MacMetaJSON: Codable {
         exeSha256: [String: String] = [:],
         lastUpdated: [String: String] = [:],
         installedTemplateSha256: [String: String] = [:],
+        installedTemplateVersion: [String: String] = [:],
+        installedTemplateBuildDate: [String: String] = [:],
+        cachedTemplateVersion: String? = nil,
+        cachedTemplateBuildDate: String? = nil,
+        cachedTemplateSha256: String? = nil,
         pendingUpdateCelebration: PendingUpdateCelebration? = nil,
         skippedLauncherVersion: String? = nil,
         pendingLayoutTransition: String? = nil
@@ -309,6 +374,11 @@ struct MacMetaJSON: Codable {
         self.exeSha256 = exeSha256
         self.lastUpdated = lastUpdated
         self.installedTemplateSha256 = installedTemplateSha256
+        self.installedTemplateVersion = installedTemplateVersion
+        self.installedTemplateBuildDate = installedTemplateBuildDate
+        self.cachedTemplateVersion = cachedTemplateVersion
+        self.cachedTemplateBuildDate = cachedTemplateBuildDate
+        self.cachedTemplateSha256 = cachedTemplateSha256
         self.pendingUpdateCelebration = pendingUpdateCelebration
         self.skippedLauncherVersion = skippedLauncherVersion
         self.pendingLayoutTransition = pendingLayoutTransition
@@ -319,6 +389,11 @@ struct MacMetaJSON: Codable {
         exeSha256 = try c.decodeIfPresent([String: String].self, forKey: .exeSha256) ?? [:]
         lastUpdated = try c.decodeIfPresent([String: String].self, forKey: .lastUpdated) ?? [:]
         installedTemplateSha256 = try c.decodeIfPresent([String: String].self, forKey: .installedTemplateSha256) ?? [:]
+        installedTemplateVersion = try c.decodeIfPresent([String: String].self, forKey: .installedTemplateVersion) ?? [:]
+        installedTemplateBuildDate = try c.decodeIfPresent([String: String].self, forKey: .installedTemplateBuildDate) ?? [:]
+        cachedTemplateVersion = try c.decodeIfPresent(String.self, forKey: .cachedTemplateVersion)
+        cachedTemplateBuildDate = try c.decodeIfPresent(String.self, forKey: .cachedTemplateBuildDate)
+        cachedTemplateSha256 = try c.decodeIfPresent(String.self, forKey: .cachedTemplateSha256)
         pendingUpdateCelebration = try c.decodeIfPresent(PendingUpdateCelebration.self, forKey: .pendingUpdateCelebration)
         skippedLauncherVersion = try c.decodeIfPresent(String.self, forKey: .skippedLauncherVersion)
         pendingLayoutTransition = try c.decodeIfPresent(String.self, forKey: .pendingLayoutTransition)

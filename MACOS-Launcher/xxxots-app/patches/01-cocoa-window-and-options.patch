@@ -1,0 +1,1335 @@
+diff --git a/src/framework/platform/cocoawindow.h b/src/framework/platform/cocoawindow.h
+index d84d768..291a76d 100644
+--- a/src/framework/platform/cocoawindow.h
++++ b/src/framework/platform/cocoawindow.h
+@@ -249,6 +249,9 @@ public:
+      */
+     bool isSpecialKey(Fw::Key key);
+ 
++    /** Reloads mac_options.cfg and applies all 8 macOS options live. */
++    void reloadMacOptions();
++
+ protected:
+     /**
+      * Loads a custom mouse cursor from an image.
+@@ -259,6 +262,8 @@ protected:
+     int internalLoadMouseCursor(const ImagePtr& image, const Point& hotSpot) override;
+ 
+ private:
++    bool m_initialGeometryApplied = false;
++    bool m_macOptionsObserverRegistered = false;
+     /**
+      * Creates the native NSWindow and initializes all UI components.
+      */
+diff --git a/src/framework/platform/cocoawindow.mm b/src/framework/platform/cocoawindow.mm
+index c9ef1a0..c800420 100644
+--- a/src/framework/platform/cocoawindow.mm
++++ b/src/framework/platform/cocoawindow.mm
+@@ -41,9 +41,673 @@
+ #undef Rect
+ 
+ #include "cocoawindow.h"
++#include <CoreFoundation/CoreFoundation.h>
++#include <mach-o/dyld.h>
++#include <libgen.h>
++#include <limits.h>
++#include <unistd.h>
++#include <pthread.h>
++#include <dlfcn.h>
++#include <cstdio>
++#include <cstdlib>
+ #include "cocoaview.h"
+ #include <framework/core/eventdispatcher.h>
+ #include <framework/graphics/image.h>
++#include <framework/ui/uimanager.h>
++#include <framework/ui/uiwidget.h>
++#include <framework/ui/uitextedit.h>
++
++extern "C" void otclientHotkeyGuardRestoreOnExit();
++
++@interface OTCenteredTitleField : NSTextField
++@end
++@implementation OTCenteredTitleField
++- (NSView *)hitTest:(NSPoint)point {
++    (void)point;
++    return nil;
++}
++@end
++
++@interface OTForceExitTarget : NSObject
++- (void)forceExit:(id)sender;
++@end
++@implementation OTForceExitTarget
++- (void)forceExit:(id)sender {
++    otclientHotkeyGuardRestoreOnExit();
++    _exit(0);
++}
++@end
++
++// OT_MAC_OPTIONS_V4_START
++#include <fstream>
++#include <atomic>
++#include <array>
++#include <mutex>
++#include <thread>
++#include <cstdint>
++
++enum class OTModMode { Normal, ForceTextPrimary, ForceRotateCtrl, MouseEvent };
++
++struct OTMacOptions {
++    bool fixMouseScaling = true;
++    bool customMcForceExit = true;
++    bool swapCtrlCmd = true;
++    bool rotateCtrlOnly = true;
++    bool separateHotkeyMods = true;
++    bool keepCmdTextShortcuts = true;
++    bool allowCtrlTextShortcuts = true;
++    bool blockCtrlArrows = true;
++};
++
++static OTMacOptions g_macOptions;
++static std::atomic<bool> g_otBlockCtrlArrows{true};
++static OTModMode g_otModMode = OTModMode::Normal;
++static std::atomic<bool> g_otGameOnline{false};
++static std::atomic<bool> g_otWindowFocused{false};
++static std::atomic<bool> g_otUsingEventTap{false};
++static std::array<bool, Fw::KeyLast> g_otCtrlKeyDown{};
++static CocoaWindow* g_otActiveCocoaWindow = nullptr;
++static NSWindow* g_otMainWindow = nil;
++static OTCenteredTitleField* g_otCenteredTitleLabel = nil;
++static NSMenuItem* g_otMcMenuItem = nil;
++static NSMenuItem* g_otForceExitMenuItem = nil;
++static id g_otLatencyActivity = nil;
++static std::mutex g_otCharMutex;
++static std::string g_otCharName;
++static uint16_t g_otCharLevel = 0;
++static int g_otCharVocation = -1;
++static std::string g_otLastCmdTabName;
++static std::string g_otMacOptionsPath;
++static const CFStringRef kOTMacOptionsChangedNotification = CFSTR("com.xxxots.launcher.macOptionsChanged");
++
++// --- Zoptymalizowany, MC-safe, zero-lag guard Control + Strzalki w samej grze ---
++typedef uint8_t (*OTCGSIsHotKeyFn)(int32_t);
++typedef int32_t (*OTCGSSetHotKeyFn)(int32_t, uint8_t);
++typedef Boolean (*OTAXTrustedFn)(void);
++
++static OTCGSIsHotKeyFn g_otCgsIsEnabled = nullptr;
++static OTCGSSetHotKeyFn g_otCgsSetEnabled = nullptr;
++static OTAXTrustedFn g_otAxIsTrusted = nullptr;
++static dispatch_queue_t g_otHotkeyQueue = nullptr;
++static std::mutex g_otEventTapMutex;
++static CFMachPortRef g_otEventTapPort = nullptr;
++static CFRunLoopRef g_otEventTapRunLoop = nullptr;
++static bool g_otEventTapWantRunning = false;
++static bool g_otEventTapThreadRunning = false;
++static std::atomic<bool> g_otHotkeysCurrentlyOff{false};
++static uint32_t g_otCachedOrigMask = 0;
++static const int32_t kOTArrowHotkeyIds[10] = {32, 33, 34, 35, 36, 37, 79, 80, 81, 82};
++static const char* kOTHotkeyMaskPath = "/tmp/xxxots_hk_mask.bin";
++
++static bool otclientIsAnyGameFrontmost() {
++    NSRunningApplication* front = [[NSWorkspace sharedWorkspace] frontmostApplication];
++    NSString* bid = [front bundleIdentifier];
++    if (!bid) return false;
++    return [bid isEqualToString:@"com.xxxots.otclient.long"] ||
++           [bid isEqualToString:@"com.xxxots.otclient.ultra"];
++}
++
++static bool otclientHasOtherRunningGame() {
++    pid_t me = getpid();
++    NSArray<NSString*>* bids = @[@"com.xxxots.otclient.long", @"com.xxxots.otclient.ultra"];
++    for (NSString* bid in bids) {
++        for (NSRunningApplication* app in [NSRunningApplication runningApplicationsWithBundleIdentifier:bid]) {
++            if ([app processIdentifier] != me && ![app isTerminated]) return true;
++        }
++    }
++    return false;
++}
++
++static CGEventRef otclientEventTapCallback(CGEventTapProxy proxy, CGEventType type, CGEventRef event, void* refcon) {
++    (void)proxy;
++    (void)refcon;
++    if (type == kCGEventTapDisabledByTimeout || type == kCGEventTapDisabledByUserInput) {
++        if (g_otEventTapPort) CGEventTapEnable(g_otEventTapPort, true);
++        return event;
++    }
++    if (CGEventGetIntegerValueField(event, kCGEventSourceUserData) == 0x5858584F) {
++        return event;
++    }
++    if (!g_otWindowFocused.load(std::memory_order_relaxed) || !g_otBlockCtrlArrows.load(std::memory_order_relaxed)) {
++        return event;
++    }
++    int64_t kc = CGEventGetIntegerValueField(event, kCGKeyboardEventKeycode);
++    CGEventFlags flags = CGEventGetFlags(event);
++    if (kc >= 123 && kc <= 126 && (flags & kCGEventFlagMaskControl) && !(flags & kCGEventFlagMaskCommand)) {
++        CGEventRef copy = CGEventCreateCopy(event);
++        if (copy) {
++            CGEventSetIntegerValueField(copy, kCGEventSourceUserData, 0x5858584F);
++            CGEventPostToPid(getpid(), copy);
++            CFRelease(copy);
++        }
++        return nullptr;
++    }
++    return event;
++}
++
++static uint32_t otclientReadSharedMask() {
++    uint32_t mask = 0;
++    std::ifstream in(kOTHotkeyMaskPath, std::ios::binary);
++    if (in.is_open()) {
++        in.read(reinterpret_cast<char*>(&mask), sizeof(mask));
++    }
++    return mask;
++}
++
++static void otclientWriteSharedMask(uint32_t mask) {
++    std::ofstream out(kOTHotkeyMaskPath, std::ios::binary | std::ios::trunc);
++    if (out.is_open()) {
++        out.write(reinterpret_cast<const char*>(&mask), sizeof(mask));
++    }
++}
++
++static void otclientSkyLightDisableLocked() {
++    if (!g_otCgsIsEnabled || !g_otCgsSetEnabled) return;
++    if (g_otHotkeysCurrentlyOff.load(std::memory_order_relaxed)) return;
++
++    uint32_t mask = otclientReadSharedMask();
++    if (mask == 0) {
++        for (int i = 0; i < 10; ++i) {
++            if (g_otCgsIsEnabled(kOTArrowHotkeyIds[i]) != 0) {
++                mask |= (1u << i);
++            }
++        }
++        if (mask != 0) {
++            otclientWriteSharedMask(mask);
++        }
++    }
++    g_otCachedOrigMask = mask;
++    for (int i = 0; i < 10; ++i) {
++        if ((mask & (1u << i)) && g_otCgsIsEnabled(kOTArrowHotkeyIds[i]) != 0) {
++            g_otCgsSetEnabled(kOTArrowHotkeyIds[i], 0);
++        }
++    }
++    g_otHotkeysCurrentlyOff.store(true, std::memory_order_relaxed);
++}
++
++static void otclientSkyLightRestoreLocked() {
++    if (!g_otCgsSetEnabled) return;
++    uint32_t mask = otclientReadSharedMask();
++    if (mask == 0) mask = g_otCachedOrigMask;
++    if (mask != 0) {
++        for (int i = 0; i < 10; ++i) {
++            if (mask & (1u << i)) {
++                g_otCgsSetEnabled(kOTArrowHotkeyIds[i], 1);
++            }
++        }
++        unlink(kOTHotkeyMaskPath);
++    }
++    g_otCachedOrigMask = 0;
++    g_otHotkeysCurrentlyOff.store(false, std::memory_order_relaxed);
++}
++
++static void otclientStartEventTapThread() {
++    std::lock_guard<std::mutex> lk(g_otEventTapMutex);
++    g_otEventTapWantRunning = true;
++    if (g_otEventTapThreadRunning) return;
++    g_otEventTapThreadRunning = true;
++
++    std::thread([]() {
++        pthread_set_qos_class_self_np(QOS_CLASS_USER_INTERACTIVE, 0);
++        for (;;) {
++            {
++                std::lock_guard<std::mutex> lk(g_otEventTapMutex);
++                if (!g_otEventTapWantRunning) {
++                    g_otEventTapThreadRunning = false;
++                    return;
++                }
++            }
++
++            CGEventMask mask = CGEventMaskBit(kCGEventKeyDown) | CGEventMaskBit(kCGEventKeyUp);
++            CFMachPortRef tap = CGEventTapCreate(kCGHIDEventTap, kCGHeadInsertEventTap, kCGEventTapOptionDefault, mask, otclientEventTapCallback, nullptr);
++            if (!tap) {
++                std::lock_guard<std::mutex> lk(g_otEventTapMutex);
++                g_otEventTapWantRunning = false;
++                g_otEventTapThreadRunning = false;
++                return;
++            }
++
++            CFRunLoopRef rl = CFRunLoopGetCurrent();
++            CFRunLoopSourceRef src = CFMachPortCreateRunLoopSource(kCFAllocatorDefault, tap, 0);
++            CFRunLoopAddSource(rl, src, kCFRunLoopCommonModes);
++            CGEventTapEnable(tap, true);
++
++            bool shouldRun = false;
++            {
++                std::lock_guard<std::mutex> lk(g_otEventTapMutex);
++                g_otEventTapPort = tap;
++                g_otEventTapRunLoop = rl;
++                shouldRun = g_otEventTapWantRunning;
++            }
++
++            if (shouldRun) {
++                g_otUsingEventTap.store(true, std::memory_order_relaxed);
++                CFRunLoopRun();
++            }
++
++            g_otUsingEventTap.store(false, std::memory_order_relaxed);
++            {
++                std::lock_guard<std::mutex> lk(g_otEventTapMutex);
++                g_otEventTapRunLoop = nullptr;
++                g_otEventTapPort = nullptr;
++            }
++            CGEventTapEnable(tap, false);
++            CFRunLoopRemoveSource(rl, src, kCFRunLoopCommonModes);
++            CFRelease(src);
++            CFRelease(tap);
++
++            std::lock_guard<std::mutex> lk(g_otEventTapMutex);
++            if (!g_otEventTapWantRunning) {
++                g_otEventTapThreadRunning = false;
++                return;
++            }
++        }
++    }).detach();
++}
++
++static void otclientStopEventTapThread() {
++    std::lock_guard<std::mutex> lk(g_otEventTapMutex);
++    g_otEventTapWantRunning = false;
++    g_otUsingEventTap.store(false, std::memory_order_relaxed);
++    if (g_otEventTapRunLoop) {
++        CFRunLoopStop(g_otEventTapRunLoop);
++    }
++}
++
++static void otclientHotkeyGuardSyncWithOptions() {
++    if (!g_otHotkeyQueue) return;
++
++    if (!g_otBlockCtrlArrows.load(std::memory_order_relaxed)) {
++        otclientStopEventTapThread();
++        dispatch_async(g_otHotkeyQueue, ^{
++            otclientSkyLightRestoreLocked();
++        });
++        return;
++    }
++
++    // Opcjonalny tryb PRO: jesli gra ma Dostepnosc, uruchamia CGEventTap w OSOBNYM watku (0 ms lag, 0 timeoutow)
++    if (g_otAxIsTrusted && g_otAxIsTrusted()) {
++        if (g_otHotkeysCurrentlyOff.load(std::memory_order_relaxed)) {
++            dispatch_async(g_otHotkeyQueue, ^{
++                otclientSkyLightRestoreLocked();
++            });
++        }
++        otclientStartEventTapThread();
++        return;
++    }
++
++    otclientStopEventTapThread();
++    if (g_otWindowFocused.load(std::memory_order_relaxed)) {
++        dispatch_async(g_otHotkeyQueue, ^{
++            otclientSkyLightDisableLocked();
++        });
++    }
++}
++
++extern "C" void otclientHotkeyGuardRestoreOnExit() {
++    otclientStopEventTapThread();
++    if (!otclientHasOtherRunningGame()) {
++        if (g_otHotkeyQueue) {
++            dispatch_sync(g_otHotkeyQueue, ^{ otclientSkyLightRestoreLocked(); });
++        } else {
++            otclientSkyLightRestoreLocked();
++        }
++    }
++}
++
++static void otclientHotkeyGuardInit() {
++    static bool s_inited = false;
++    if (s_inited) return;
++    s_inited = true;
++
++    g_otHotkeyQueue = dispatch_queue_create("com.xxxots.game.hotkeyguard", DISPATCH_QUEUE_SERIAL);
++
++    const char* libs[] = {
++        "/System/Library/PrivateFrameworks/SkyLight.framework/SkyLight",
++        "/System/Library/Frameworks/CoreGraphics.framework/CoreGraphics"
++    };
++    for (const char* path : libs) {
++        void* h = dlopen(path, RTLD_LAZY);
++        if (!h) continue;
++        void* pIs = dlsym(h, "CGSIsSymbolicHotKeyEnabled");
++        void* pSet = dlsym(h, "CGSSetSymbolicHotKeyEnabled");
++        if (pIs && pSet) {
++            g_otCgsIsEnabled = reinterpret_cast<OTCGSIsHotKeyFn>(pIs);
++            g_otCgsSetEnabled = reinterpret_cast<OTCGSSetHotKeyFn>(pSet);
++            break;
++        }
++    }
++
++    void* axLib = dlopen("/System/Library/Frameworks/ApplicationServices.framework/ApplicationServices", RTLD_LAZY);
++    g_otAxIsTrusted = reinterpret_cast<OTAXTrustedFn>(dlsym(axLib ? axLib : RTLD_DEFAULT, "AXIsProcessTrusted"));
++
++    otclientHotkeyGuardSyncWithOptions();
++
++    [[NSNotificationCenter defaultCenter] addObserverForName:NSApplicationWillTerminateNotification
++                                                      object:nil
++                                                       queue:nil
++                                                  usingBlock:^(NSNotification* note) {
++        (void)note;
++        otclientHotkeyGuardRestoreOnExit();
++    }];
++}
++
++static void otclientHotkeyGuardOnFocusChange(bool focused) {
++    g_otWindowFocused.store(focused, std::memory_order_relaxed);
++
++    // Natywne przygaszanie wysrodkowanego napisu gdy okno w tle
++    dispatch_async(dispatch_get_main_queue(), ^{
++        if (g_otCenteredTitleLabel) {
++            [g_otCenteredTitleLabel setTextColor:(focused ? [NSColor labelColor] : [NSColor secondaryLabelColor])];
++        }
++    });
++
++    if (!g_otBlockCtrlArrows.load(std::memory_order_relaxed) || g_otUsingEventTap.load(std::memory_order_relaxed) || !g_otHotkeyQueue) {
++        return;
++    }
++
++    if (focused) {
++        dispatch_async(g_otHotkeyQueue, ^{
++            otclientSkyLightDisableLocked();
++        });
++    } else {
++        // 60 ms MC-debounce: przy przelaczaniu MC1 <-> MC2 robi ZERO wywolan SkyLight (0 lag!)
++        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(60 * NSEC_PER_MSEC)), dispatch_get_main_queue(), ^{
++            if (!g_otWindowFocused.load(std::memory_order_relaxed) && !otclientIsAnyGameFrontmost()) {
++                dispatch_async(g_otHotkeyQueue, ^{
++                    otclientSkyLightRestoreLocked();
++                });
++            }
++        });
++    }
++}
++
++// --- Wyśrodkowany pasek tytułu + czyste Cmd+Tab ---
++static NSString* otclientServerDisplayName() {
++    NSString* name = [[NSBundle mainBundle] objectForInfoDictionaryKey:@"CFBundleDisplayName"];
++    if (!name || name.length == 0)
++        name = [[NSBundle mainBundle] objectForInfoDictionaryKey:@"CFBundleName"];
++    if (!name || name.length == 0)
++        name = @"XXXOTS";
++    return name;
++}
++
++static NSString* otclientVocationShort(int voc, uint16_t level) {
++    (void)level;
++    switch (voc) {
++        case 1: return (level >= 20) ? @"EK" : @"K";
++        case 2: return (level >= 20) ? @"RP" : @"P";
++        case 3: return (level >= 20) ? @"MS" : @"S";
++        case 4: return (level >= 20) ? @"ED" : @"D";
++        case 5: return (level >= 20) ? @"EM" : @"M";
++        case 11: return @"EK";
++        case 12: return @"RP";
++        case 13: return @"MS";
++        case 14: return @"ED";
++        case 15: return @"EM";
++        default: return @"";
++    }
++}
++
++static NSString* otclientBuildLvlVoc(uint16_t level, NSString* vocShort) {
++    if (level > 0 && vocShort.length > 0)
++        return [NSString stringWithFormat:@"%u%@", (unsigned)level, vocShort];
++    if (level > 0)
++        return [NSString stringWithFormat:@"%u", (unsigned)level];
++    return vocShort ?: @"";
++}
++
++static OSStatus otclientApplyCmdTabAppName(NSString* newName) {
++    typedef CFTypeRef (*LSGetASN_t)(void);
++    typedef OSStatus (*LSSetInfo_t)(int32_t, CFTypeRef, CFStringRef, CFTypeRef, CFDictionaryRef*);
++
++    static LSGetASN_t fnGetASN = nullptr;
++    static LSSetInfo_t fnSetInfo = nullptr;
++    static CFStringRef displayNameKey = nullptr;
++    static bool resolved = false;
++
++    if (!resolved) {
++        resolved = true;
++        void* handle = dlopen("/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/LaunchServices", RTLD_LAZY);
++        if (!handle) handle = RTLD_DEFAULT;
++        fnGetASN = reinterpret_cast<LSGetASN_t>(dlsym(handle, "_LSGetCurrentApplicationASN"));
++        fnSetInfo = reinterpret_cast<LSSetInfo_t>(dlsym(handle, "_LSSetApplicationInformationItem"));
++        CFStringRef* keyPtr = reinterpret_cast<CFStringRef*>(dlsym(handle, "_kLSDisplayNameKey"));
++        if (keyPtr && *keyPtr) displayNameKey = *keyPtr;
++        if (!displayNameKey) displayNameKey = CFSTR("LSDisplayName");
++    }
++    if (!fnGetASN || !fnSetInfo) return -1;
++    CFTypeRef asn = fnGetASN();
++    if (!asn) return -2;
++    return fnSetInfo(-2, asn, displayNameKey, (__bridge CFStringRef)newName, nullptr);
++}
++
++static void otclientEnsureCenteredTitleLabel(NSWindow* win) {
++    if (!win || g_otCenteredTitleLabel) return;
++    NSButton* closeBtn = [win standardWindowButton:NSWindowCloseButton];
++    NSView* titlebarView = closeBtn ? [closeBtn superview] : nil;
++    if (!titlebarView) return;
++
++    [win setTitleVisibility:NSWindowTitleHidden];
++
++    OTCenteredTitleField* lbl = [OTCenteredTitleField labelWithString:@""];
++    [lbl setTranslatesAutoresizingMaskIntoConstraints:NO];
++    [lbl setAlignment:NSTextAlignmentCenter];
++    [lbl setLineBreakMode:NSLineBreakByTruncatingMiddle];
++    [lbl setFont:[NSFont systemFontOfSize:13.0 weight:NSFontWeightSemibold]];
++    [lbl setTextColor:[NSColor labelColor]];
++    [lbl setBackgroundColor:[NSColor clearColor]];
++    [lbl setDrawsBackground:NO];
++    [lbl setBezeled:NO];
++    [lbl setEditable:NO];
++    [lbl setSelectable:NO];
++
++    [titlebarView addSubview:lbl];
++    [NSLayoutConstraint activateConstraints:@[
++        [lbl.centerXAnchor constraintEqualToAnchor:titlebarView.centerXAnchor],
++        [lbl.centerYAnchor constraintEqualToAnchor:titlebarView.centerYAnchor],
++        [lbl.leadingAnchor constraintGreaterThanOrEqualToAnchor:titlebarView.leadingAnchor constant:78.0],
++        [lbl.trailingAnchor constraintLessThanOrEqualToAnchor:titlebarView.trailingAnchor constant:-78.0]
++    ]];
++    g_otCenteredTitleLabel = lbl;
++}
++
++static void otclientRefreshTitleAndDock() {
++    std::string cName;
++    uint16_t cLevel = 0;
++    int cVoc = -1;
++    bool online = g_otGameOnline.load();
++    {
++        std::lock_guard<std::mutex> lk(g_otCharMutex);
++        cName = g_otCharName;
++        cLevel = g_otCharLevel;
++        cVoc = g_otCharVocation;
++    }
++
++    NSString* nick = [NSString stringWithUTF8String:cName.c_str()];
++    dispatch_async(dispatch_get_main_queue(), ^{
++        NSString* serverName = otclientServerDisplayName();
++        NSString* vocShort = otclientVocationShort(cVoc, cLevel);
++        NSString* lvlVoc = otclientBuildLvlVoc(cLevel, vocShort);
++        NSString* dot = @"•";
++
++        // Ten sam czysty napis na wysrodkowanym pasku i przekazywany do LSDisplayName (Cmd+Tab)
++        NSString* finalTitle = serverName;
++        if (online && nick.length > 0) {
++            if (lvlVoc.length > 0) {
++                finalTitle = [NSString stringWithFormat:@"%@ %@ %@ %@ %@", nick, dot, lvlVoc, dot, serverName];
++            } else {
++                finalTitle = [NSString stringWithFormat:@"%@ %@ %@", nick, dot, serverName];
++            }
++        }
++
++        if (g_otMainWindow) {
++            [g_otMainWindow setTitle:finalTitle];
++            otclientEnsureCenteredTitleLabel(g_otMainWindow);
++            if (g_otCenteredTitleLabel) {
++                [g_otCenteredTitleLabel setStringValue:finalTitle];
++            }
++        }
++
++        // 100% czysta natywna ikona Dark Mode (ZERO czerwonej pigulki i nakladek!)
++        NSDockTile* tile = [NSApp dockTile];
++        if ([tile contentView] != nil || [tile badgeLabel] != nil) {
++            [tile setContentView:nil];
++            [tile setBadgeLabel:nil];
++            [tile display];
++        }
++
++        std::string targetUtf8 = finalTitle ? std::string([finalTitle UTF8String]) : "";
++        if (targetUtf8 != g_otLastCmdTabName && !targetUtf8.empty()) {
++            (void)otclientApplyCmdTabAppName(finalTitle);
++            g_otLastCmdTabName = targetUtf8;
++        }
++    });
++}
++
++extern "C" void otclientSetGameOnline(bool online) {
++    g_otGameOnline.store(online);
++    if (!online) {
++        std::lock_guard<std::mutex> lk(g_otCharMutex);
++        g_otCharName.clear();
++        g_otCharLevel = 0;
++        g_otCharVocation = -1;
++    }
++    otclientRefreshTitleAndDock();
++}
++
++extern "C" void otclientSetCharacterInfo(const char* name, uint16_t level, int vocation) {
++    {
++        std::lock_guard<std::mutex> lk(g_otCharMutex);
++        if (name && name[0] != 0) g_otCharName = name;
++        if (level > 0) g_otCharLevel = level;
++        if (vocation > 0) g_otCharVocation = vocation;
++    }
++    otclientRefreshTitleAndDock();
++}
++
++extern "C" void otclientSetCharacterLevel(uint16_t level) {
++    {
++        std::lock_guard<std::mutex> lk(g_otCharMutex);
++        g_otCharLevel = level;
++    }
++    otclientRefreshTitleAndDock();
++}
++
++extern "C" void otclientSetCharacterVocation(int vocation) {
++    {
++        std::lock_guard<std::mutex> lk(g_otCharMutex);
++        if (vocation > 0) g_otCharVocation = vocation;
++    }
++    otclientRefreshTitleAndDock();
++}
++
++static void otclientLoadMacOptions() {
++    OTMacOptions next;
++    const std::string cfgPath = g_otMacOptionsPath.empty() ? std::string("mac_options.cfg") : g_otMacOptionsPath;
++    std::ifstream in(cfgPath);
++    if (in.is_open()) {
++        std::string line;
++        while (std::getline(in, line)) {
++            auto eq = line.find('=');
++            if (eq == std::string::npos) continue;
++            std::string k = line.substr(0, eq);
++            std::string v = line.substr(eq + 1);
++            while (!k.empty() && (k.back() == 13 || k.back() == 32 || k.back() == 9)) k.pop_back();
++            while (!v.empty() && (v.back() == 13 || v.back() == 32 || v.back() == 9)) v.pop_back();
++            bool on = (v == "1" || v == "true");
++            if (k == "fix_mouse_scaling") next.fixMouseScaling = on;
++            else if (k == "custom_mc_force_exit") next.customMcForceExit = on;
++            else if (k == "swap_ctrl_cmd") next.swapCtrlCmd = on;
++            else if (k == "rotate_ctrl_only") next.rotateCtrlOnly = on;
++            else if (k == "separate_hotkey_mods") next.separateHotkeyMods = on;
++            else if (k == "keep_cmd_text_shortcuts") next.keepCmdTextShortcuts = on;
++            else if (k == "allow_ctrl_text_shortcuts") next.allowCtrlTextShortcuts = on;
++            else if (k == "block_ctrl_arrows") next.blockCtrlArrows = on;
++        }
++    }
++    g_macOptions = next;
++    g_otBlockCtrlArrows.store(g_macOptions.blockCtrlArrows, std::memory_order_relaxed);
++}
++
++static void otclientDarwinMacOptionsCallback(
++    CFNotificationCenterRef center,
++    void* observer,
++    CFNotificationName name,
++    const void* object,
++    CFDictionaryRef userInfo)
++{
++    (void)center;
++    (void)observer;
++    (void)name;
++    (void)object;
++    (void)userInfo;
++    dispatch_async(dispatch_get_main_queue(), ^{
++        if (g_otActiveCocoaWindow) {
++            g_otActiveCocoaWindow->reloadMacOptions();
++        }
++    });
++}
++
++static bool isArrowKeyCode(unsigned short kc) {
++    return kc == kVK_UpArrow || kc == kVK_DownArrow || kc == kVK_LeftArrow || kc == kVK_RightArrow;
++}
++
++static bool isWasdKeyCode(unsigned short kc) {
++    return kc == kVK_ANSI_W || kc == kVK_ANSI_A || kc == kVK_ANSI_S || kc == kVK_ANSI_D;
++}
++
++static bool isTextEditKeyCode(unsigned short kc) {
++    return kc == kVK_ANSI_A || kc == kVK_ANSI_C || kc == kVK_ANSI_V || kc == kVK_ANSI_X || kc == kVK_ANSI_Z;
++}
++
++static bool hasActiveEditableTextEdit(const UIWidgetPtr& node, int depth = 0) {
++    if (!node || depth > 64 || !node->isVisible() || !node->isEnabled())
++        return false;
++
++    if (auto textEdit = std::dynamic_pointer_cast<UITextEdit>(node)) {
++        if (textEdit->isEditable() && textEdit->isActive())
++            return true;
++    }
++
++    for (const auto& child : node->getChildren()) {
++        if (hasActiveEditableTextEdit(child, depth + 1))
++            return true;
++    }
++    return false;
++}
++
++static bool isEditableTextWidgetFocused() {
++    auto root = g_ui.getRootWidget();
++    if (!root)
++        return false;
++
++    // 1. Sprawdz KAZDY wezel na sciezce fokusu (nie tylko ostatni lisc),
++    //    bo zlozone pola typu HiddenTextQtToggleEdit (Email z ikonka oka) moga miec dzieci wewnatrz UITextEdit.
++    auto w = root;
++    int depth = 0;
++    while (w && depth < 64) {
++        if (!w->isVisible() || !w->isEnabled())
++            break;
++        if (auto textEdit = std::dynamic_pointer_cast<UITextEdit>(w)) {
++            if (textEdit->isEditable())
++                return true;
++        }
++        auto next = w->getFocusedChild();
++        if (!next) break;
++        w = next;
++        ++depth;
++    }
++
++    // 2. Fallback: jesli lancuch getFocusedChild() zatrzymal sie wyzej (np. okno modalne / Tab),
++    //    sprawdz czy w widocznym drzewie UI istnieje aktywny (z migajacym kursorem) UITextEdit.
++    return hasActiveEditableTextEdit(root);
++}
++
++extern "C" bool otclientShouldSeparateHotkeyMods() {
++    return g_macOptions.swapCtrlCmd && g_macOptions.separateHotkeyMods;
++}
++// OT_MAC_OPTIONS_V4_END
+ 
+ CocoaWindow::CocoaWindow()
+ {
+@@ -59,6 +723,7 @@ CocoaWindow::CocoaWindow()
+     m_minimumSize = Size(600, 480);
+     m_size = Size(600, 480);
+ 
++    otclientLoadMacOptions();
+     internalInitKeyMap();
+ }
+ 
+@@ -88,14 +753,15 @@ void CocoaWindow::internalInitKeyMap()
+ 
+     m_keyMap[kVK_CapsLock] = Fw::KeyCapsLock;
+ 
+-    m_keyMap[kVK_Control] = Fw::KeyCtrl;
+-    m_keyMap[kVK_RightControl] = Fw::KeyCtrl;
++    const bool swapKeyboardModKeys = g_macOptions.swapCtrlCmd && !g_macOptions.separateHotkeyMods;
++    m_keyMap[kVK_Control] = swapKeyboardModKeys ? Fw::KeyMeta : Fw::KeyCtrl;
++    m_keyMap[kVK_RightControl] = swapKeyboardModKeys ? Fw::KeyMeta : Fw::KeyCtrl;
+     m_keyMap[kVK_Shift] = Fw::KeyShift;
+     m_keyMap[kVK_RightShift] = Fw::KeyShift;
+     m_keyMap[kVK_Option] = Fw::KeyAlt;
+     m_keyMap[kVK_RightOption] = Fw::KeyAlt;
+-    m_keyMap[kVK_Command] = Fw::KeyMeta;
+-    m_keyMap[kVK_RightCommand] = Fw::KeyMeta;
++    m_keyMap[kVK_Command] = swapKeyboardModKeys ? Fw::KeyCtrl : Fw::KeyMeta;
++    m_keyMap[kVK_RightCommand] = swapKeyboardModKeys ? Fw::KeyCtrl : Fw::KeyMeta;
+ 
+     m_keyMap[kVK_ANSI_A] = Fw::KeyA;
+     m_keyMap[kVK_ANSI_B] = Fw::KeyB;
+@@ -190,22 +856,143 @@ bool CocoaWindow::isSpecialKey(Fw::Key key)
+            (key >= Fw::KeyF1 && key <= Fw::KeyF12);
+ }
+ 
++__attribute__((constructor))
++static void otclientFixMacOSWorkDir()
++{
++    char exe[PATH_MAX], realExe[PATH_MAX], tmp[PATH_MAX], dir[PATH_MAX], check[PATH_MAX];
++    uint32_t size = sizeof(exe);
++    if (_NSGetExecutablePath(exe, &size) != 0) return;
++    if (!realpath(exe, realExe)) return;
++
++    snprintf(tmp, sizeof(tmp), "%s", realExe);
++    char *macosDir = dirname(tmp);
++    if (!macosDir) return;
++
++    snprintf(dir, sizeof(dir), "%s/../../..", macosDir);
++    snprintf(check, sizeof(check), "%s/init.lua", dir);
++    if (access(check, R_OK) == 0) {
++        (void)chdir(dir);
++        g_otMacOptionsPath = std::string(dir) + "/mac_options.cfg";
++        return;
++    }
++
++    snprintf(dir, sizeof(dir), "%s/../../../XXXOTS-OTClient", macosDir);
++    snprintf(check, sizeof(check), "%s/init.lua", dir);
++    if (access(check, R_OK) == 0) {
++        (void)chdir(dir);
++        g_otMacOptionsPath = std::string(dir) + "/mac_options.cfg";
++    }
++}
++
++@interface OTMultiClientTarget : NSObject
++- (void)openNewClient:(id)sender;
++@end
++
++@implementation OTMultiClientTarget
++- (void)openNewClient:(id)sender
++{
++    (void)sender;
++    NSURL *bundleURL = [[NSBundle mainBundle] bundleURL];
++    if (!bundleURL) return;
++    NSWorkspaceOpenConfiguration *cfg = [NSWorkspaceOpenConfiguration configuration];
++    cfg.createsNewApplicationInstance = YES;
++    [[NSWorkspace sharedWorkspace] openApplicationAtURL:bundleURL
++                                          configuration:cfg
++                                      completionHandler:nil];
++}
++@end
++
+ void CocoaWindow::init()
+ {
+     @autoreleasepool {
+         [NSApplication sharedApplication];
+         [NSApp setActivationPolicy:NSApplicationActivationPolicyRegular];
+         [NSApp finishLaunching];
+-
++        pthread_set_qos_class_self_np(QOS_CLASS_USER_INTERACTIVE, 0);
++        g_otActiveCocoaWindow = this;
++        if (!m_macOptionsObserverRegistered) {
++            CFNotificationCenterAddObserver(
++                CFNotificationCenterGetDarwinNotifyCenter(),
++                this,
++                otclientDarwinMacOptionsCallback,
++                kOTMacOptionsChangedNotification,
++                nullptr,
++                CFNotificationSuspensionBehaviorDeliverImmediately
++            );
++            m_macOptionsObserverRegistered = true;
++        }
++        otclientHotkeyGuardInit();
++        dlopen("/System/Library/Frameworks/GameController.framework/GameController", RTLD_LAZY);
++        dlopen("/System/Library/Frameworks/Metal.framework/Metal", RTLD_LAZY);
++        if (!g_otLatencyActivity) {
++            g_otLatencyActivity = [[NSProcessInfo processInfo] beginActivityWithOptions:(NSActivityUserInitiated | NSActivityLatencyCritical) reason:@"XXXOTS Gameplay"];
++        }
++        g_logger.info("OT_MAC_OPTS_V4_ACTIVE (mouse={}, mc={}, swap={}, rotCtrl={}, sepHk={}, cmdText={}, ctrlText={}, blockArrows={})", g_macOptions.fixMouseScaling, g_macOptions.customMcForceExit, g_macOptions.swapCtrlCmd, g_macOptions.rotateCtrlOnly, g_macOptions.separateHotkeyMods, g_macOptions.keepCmdTextShortcuts, g_macOptions.allowCtrlTextShortcuts, g_macOptions.blockCtrlArrows);
++        {
++            static OTForceExitTarget *forceExitTarget = [[OTForceExitTarget alloc] init];
++            static OTMultiClientTarget *mcTarget = [[OTMultiClientTarget alloc] init];
++            NSMenu *mainMenu = [[NSMenu alloc] init];
++            NSMenuItem *appMenuItem = [[NSMenuItem alloc] init];
++            [mainMenu addItem:appMenuItem];
++            NSMenu *appMenu = [[NSMenu alloc] initWithTitle:@"OTClient"];
++            [appMenu setAutoenablesItems:NO];
++
++            NSMenuItem *mcItem = [[NSMenuItem alloc] initWithTitle:@"New Client (MC)"
++                                                            action:@selector(openNewClient:)
++                                                     keyEquivalent:@"n"];
++            [mcItem setKeyEquivalentModifierMask:(NSEventModifierFlagControl | NSEventModifierFlagShift)];
++            [mcItem setEnabled:(g_macOptions.customMcForceExit ? YES : NO)];
++            [mcItem setTarget:mcTarget];
++            g_otMcMenuItem = mcItem;
++            [appMenu addItem:mcItem];
++
++            [appMenu addItem:[NSMenuItem separatorItem]];
++
++            NSMenuItem *quitItem = [[NSMenuItem alloc] initWithTitle:@"Force Exit (X-Log)"
++                                                              action:@selector(forceExit:)
++                                                       keyEquivalent:@"q"];
++            [quitItem setKeyEquivalentModifierMask:(NSEventModifierFlagControl | NSEventModifierFlagShift | NSEventModifierFlagCommand)];
++            [quitItem setEnabled:(g_macOptions.customMcForceExit ? YES : NO)];
++            [quitItem setTarget:forceExitTarget];
++            g_otForceExitMenuItem = quitItem;
++            [appMenu addItem:quitItem];
++
++            [appMenuItem setSubmenu:appMenu];
++            [NSApp setMainMenu:mainMenu];
++
++            static id otKeyMonitor = nil;
++            if (!otKeyMonitor) {
++                otKeyMonitor = [NSEvent addLocalMonitorForEventsMatchingMask:NSEventMaskKeyDown handler:^NSEvent *(NSEvent *event) {
++                    const NSEventModifierFlags mask = (NSEventModifierFlagCommand | NSEventModifierFlagShift | NSEventModifierFlagControl | NSEventModifierFlagOption);
++                    const NSEventModifierFlags flags = [event modifierFlags] & mask;
++                    NSString *chars = [[event charactersIgnoringModifiers] lowercaseString];
++                    const unsigned short kc = [event keyCode];
++
++                    // Cmd+Q: na ekranie logowania zamyka normalnie; po zalogowaniu na postac blokuje (gdy opcja 2 ON)
++                    if (flags == NSEventModifierFlagCommand && ([chars isEqualToString:@"q"] || kc == 12)) {
++                        if (g_macOptions.customMcForceExit && g_otGameOnline.load()) {
++                            return nil;
++                        }
++                        return event;
++                    }
++                    // Force Exit: Ctrl+Shift+Cmd+Q
++                    if (g_macOptions.customMcForceExit &&
++                        flags == (NSEventModifierFlagControl | NSEventModifierFlagShift | NSEventModifierFlagCommand) && ([chars isEqualToString:@"q"] || kc == 12)) {
++                        [forceExitTarget forceExit:nil];
++                        return nil;
++                    }
++                    // Multi-Client: Control+Shift+N
++                    if (g_macOptions.customMcForceExit &&
++                        flags == (NSEventModifierFlagControl | NSEventModifierFlagShift) && ([chars isEqualToString:@"n"] || kc == 45)) {
++                        [mcTarget openNewClient:nil];
++                        return nil;
++                    }
++                    return event;
++                }];
++            }
++        }
+         internalCreateWindow();
+         internalCreateGLContext();
+-
+-        glewExperimental = GL_TRUE;
+-
+-        m_defaultCursor = [NSCursor arrowCursor];
+-        m_currentCursor = m_defaultCursor;
+-
+-        m_created = true;
+     }
+ }
+ 
+@@ -222,7 +1009,9 @@ void CocoaWindow::internalCreateWindow()
+                                              backing:NSBackingStoreBuffered
+                                                defer:NO];
+ 
+-    [m_window setTitle:@"OTClient"];
++    g_otMainWindow = m_window;
++    [m_window setCollectionBehavior:(NSWindowCollectionBehaviorFullScreenPrimary | NSWindowCollectionBehaviorManaged)];
++    otclientRefreshTitleAndDock();
+     [m_window center];
+     [m_window setMinSize:NSMakeSize(m_minimumSize.width(), m_minimumSize.height())];
+ 
+@@ -306,7 +1095,25 @@ void CocoaWindow::terminate()
+             m_delegate = nil;
+         }
+ 
++        if (m_macOptionsObserverRegistered) {
++            CFNotificationCenterRemoveObserver(
++                CFNotificationCenterGetDarwinNotifyCenter(),
++                this,
++                kOTMacOptionsChangedNotification,
++                nullptr
++            );
++            m_macOptionsObserverRegistered = false;
++        }
++        if (g_otActiveCocoaWindow == this) {
++            g_otActiveCocoaWindow = nullptr;
++        }
++        g_otMcMenuItem = nil;
++        g_otForceExitMenuItem = nil;
++
+         if (m_window) {
++            otclientHotkeyGuardRestoreOnExit();
++            g_otCenteredTitleLabel = nil;
++            g_otMainWindow = nil;
+             [m_window close];
+             m_window = nil;
+         }
+@@ -358,9 +1165,21 @@ void CocoaWindow::show()
+         }
+ 
+         g_logger.info("CocoaWindow::show() - making window visible");
+-
+         [m_window setIsVisible:YES];
++        if (!m_initialGeometryApplied) {
++            m_initialGeometryApplied = true;
++            NSScreen* screen = m_window.screen ?: [NSScreen mainScreen];
++            if (screen) {
++                NSRect visible = screen.visibleFrame;
++                CGFloat targetW = std::min<CGFloat>(3840.0, visible.size.width);
++                CGFloat targetH = std::min<CGFloat>(2160.0, visible.size.height);
++                CGFloat x = visible.origin.x + std::floor((visible.size.width - targetW) * 0.5);
++                CGFloat y = visible.origin.y + std::floor((visible.size.height - targetH) * 0.5);
++                [m_window setFrame:NSMakeRect(x, y, targetW, targetH) display:YES animate:NO];
++            }
++        }
+         [m_window makeKeyAndOrderFront:nil];
++        [m_window orderFrontRegardless];
+         [NSApp activateIgnoringOtherApps:YES];
+ 
+         [m_glView setNeedsDisplay:YES];
+@@ -465,12 +1284,11 @@ void CocoaWindow::restoreMouseCursor()
+ 
+ void CocoaWindow::setTitle(std::string_view title)
+ {
++    (void)title;
+     @autoreleasepool {
+         if (!m_window) return;
+-        NSString* nsTitle = [[NSString alloc] initWithBytes:title.data()
+-                                                     length:title.size()
+-                                                   encoding:NSUTF8StringEncoding];
+-        [m_window setTitle:nsTitle];
++        g_otMainWindow = m_window;
++        otclientRefreshTitleAndDock();
+     }
+ }
+ 
+@@ -512,39 +1330,7 @@ void CocoaWindow::setVerticalSync(bool enable)
+ 
+ void CocoaWindow::setIcon(const std::string& file)
+ {
+-    @autoreleasepool {
+-        auto image = Image::load(file);
+-        if (!image) {
+-            g_logger.traceError("unable to load icon {}", file);
+-            return;
+-        }
+-
+-        int width = image->getWidth();
+-        int height = image->getHeight();
+-        const uint8_t* pixels = image->getPixelData();
+-
+-        NSBitmapImageRep* rep = [[NSBitmapImageRep alloc]
+-            initWithBitmapDataPlanes:nullptr
+-                          pixelsWide:width
+-                          pixelsHigh:height
+-                       bitsPerSample:8
+-                     samplesPerPixel:4
+-                            hasAlpha:YES
+-                            isPlanar:NO
+-                      colorSpaceName:NSDeviceRGBColorSpace
+-                         bytesPerRow:width * 4
+-                        bitsPerPixel:32];
+-
+-        memcpy([rep bitmapData], pixels, width * height * 4);
+-
+-        CGFloat scale = [[NSScreen mainScreen] backingScaleFactor];
+-        NSSize sizeInPoints = NSMakeSize(width / scale, height / scale);
+-        [rep setSize:sizeInPoints];
+-
+-        NSImage* nsImage = [[NSImage alloc] initWithSize:sizeInPoints];
+-        [nsImage addRepresentation:rep];
+-        [NSApp setApplicationIconImage:nsImage];
+-    }
++    (void)file;
+ }
+ 
+ void CocoaWindow::setClipboardText(std::string_view text)
+@@ -620,76 +1406,168 @@ int CocoaWindow::internalLoadMouseCursor(const ImagePtr& image, const Point& hot
+ void CocoaWindow::handleKeyDown(unsigned short keyCode, unsigned int modifiers, const std::string& characters)
+ {
+     (void)characters;
++    g_otModMode = OTModMode::Normal;
++
++    const bool physCtrl = (modifiers & NSEventModifierFlagControl) != 0;
++    const bool physCmd  = (modifiers & NSEventModifierFlagCommand) != 0;
++
++    // 0. Zwykle klawisze bez Ctrl/Cmd (w tym chodzenie WASD) -> ZAWSZE bez filtrowania
++    if (!physCtrl && !physCmd) {
++        updateModifiers(modifiers);
++        Fw::Key key = translateKeyCode(keyCode);
++        if (key < Fw::KeyLast) {
++            processKeyDown(key);
++        }
++        return;
++    }
++
++    // 1. Natywne skroty edycji tekstu: Cmd+A/C/V/X/Z oraz opcjonalnie Control+A/C/V/X/Z w aktywnym polu tekstowym
++    //    (oraz poza swiatem gry, tj. na ekranie logowania / listy postaci)
++    if (g_macOptions.keepCmdTextShortcuts && isTextEditKeyCode(keyCode)) {
++        const bool inTextField = isEditableTextWidgetFocused() || !g_otGameOnline.load(std::memory_order_relaxed);
++        if (physCmd && !physCtrl && inTextField) {
++            g_otModMode = OTModMode::ForceTextPrimary;
++            updateModifiers(modifiers);
++            g_otModMode = OTModMode::Normal;
++            Fw::Key key = translateKeyCode(keyCode);
++            if (key < Fw::KeyLast) {
++                m_commandKeyDown[static_cast<size_t>(key)] = true;
++                processKeyDown(key);
++            }
++            return;
++        }
++        if (g_macOptions.allowCtrlTextShortcuts && physCtrl && !physCmd && inTextField) {
++            g_otModMode = OTModMode::ForceTextPrimary;
++            updateModifiers(modifiers);
++            g_otModMode = OTModMode::Normal;
++            Fw::Key key = translateKeyCode(keyCode);
++            if (key < Fw::KeyLast) {
++                g_otCtrlKeyDown[static_cast<size_t>(key)] = true;
++                processKeyDown(key);
++            }
++            return;
++        }
++    }
++
++    // 2-3. Podopcja pod swapCtrlCmd: rotacja postaci TYLKO pod fizycznym Control + Strzalki / WASD
++    //      oraz blokada przypadkowej rotacji pod Command + Strzalki / WASD poza polem tekstowym
++    if (g_macOptions.swapCtrlCmd && g_macOptions.rotateCtrlOnly && (isArrowKeyCode(keyCode) || isWasdKeyCode(keyCode))) {
++        if (physCmd && !physCtrl) {
++            return;
++        }
++        if (physCtrl && !physCmd) {
++            g_otModMode = OTModMode::ForceRotateCtrl;
++            updateModifiers(modifiers);
++            g_otModMode = OTModMode::Normal;
++            Fw::Key key = translateKeyCode(keyCode);
++            if (key < Fw::KeyLast) {
++                g_otCtrlKeyDown[static_cast<size_t>(key)] = true;
++                processKeyDown(key);
++            }
++            return;
++        }
++    }
++
++    // 4. Zachowaj standardowe skroty wylogowania Control+Q / Control+L w grze nawet przy rozdzielonych hotkeyach
++    if (g_macOptions.swapCtrlCmd && g_macOptions.separateHotkeyMods && physCtrl && !physCmd &&
++        !(modifiers & (NSEventModifierFlagShift | NSEventModifierFlagOption)) &&
++        (keyCode == kVK_ANSI_Q || keyCode == kVK_ANSI_L) &&
++        g_otGameOnline.load(std::memory_order_relaxed)) {
++        g_otModMode = OTModMode::ForceTextPrimary;
++        updateModifiers(modifiers);
++        g_otModMode = OTModMode::Normal;
++        Fw::Key key = translateKeyCode(keyCode);
++        if (key < Fw::KeyLast) {
++            g_otCtrlKeyDown[static_cast<size_t>(key)] = true;
++            processKeyDown(key);
++        }
++        return;
++    }
++
+     updateModifiers(modifiers);
+     Fw::Key key = translateKeyCode(keyCode);
+     if (key >= Fw::KeyLast)
+         return;
+ 
+-    const bool cmdPressed = (modifiers & NSEventModifierFlagCommand) != 0;
+     const auto keyIndex = static_cast<size_t>(key);
+-    if (cmdPressed && key != Fw::KeyMeta && key != Fw::KeyCtrl && key != Fw::KeyAlt && key != Fw::KeyShift) {
+-        m_commandKeyDown[keyIndex] = true;
++    const bool isModKey = (key == Fw::KeyMeta || key == Fw::KeyCtrl || key == Fw::KeyAlt || key == Fw::KeyShift);
++    if (!isModKey) {
++        if (physCmd) m_commandKeyDown[keyIndex] = true;
++        if (physCtrl) g_otCtrlKeyDown[keyIndex] = true;
+     }
+     processKeyDown(key);
+ }
+ 
+ void CocoaWindow::handleKeyUp(unsigned short keyCode, unsigned int modifiers)
+ {
++    g_otModMode = OTModMode::Normal;
+     updateModifiers(modifiers);
+     Fw::Key key = translateKeyCode(keyCode);
+     if (key < Fw::KeyLast) {
+         const auto keyIndex = static_cast<size_t>(key);
+         m_commandKeyDown[keyIndex] = false;
++        g_otCtrlKeyDown[keyIndex] = false;
+     }
+     processKeyUp(key);
+ }
+ 
+ void CocoaWindow::handleFlagsChanged(unsigned int modifiers)
+ {
++    g_otModMode = OTModMode::Normal;
+     updateModifiers(modifiers);
+ 
+-    bool cmdPressed = (modifiers & NSEventModifierFlagCommand) != 0;
+-    bool cmdWasPressed = (m_lastModifiers & NSEventModifierFlagCommand) != 0;
+-    if (cmdPressed != cmdWasPressed) {
+-        if (cmdPressed)
+-            processKeyDown(Fw::KeyMeta);
+-        else
+-            processKeyUp(Fw::KeyMeta);
+-        if (!cmdPressed) {
+-            for (size_t keyIndex = 0; keyIndex < m_commandKeyDown.size(); ++keyIndex) {
+-                if (!m_commandKeyDown[keyIndex])
+-                    continue;
+-                m_commandKeyDown[keyIndex] = false;
+-                processKeyUp(static_cast<Fw::Key>(keyIndex));
+-            }
++    const bool swapKeyboardModKeys = g_macOptions.swapCtrlCmd && !g_macOptions.separateHotkeyMods;
++    const unsigned int metaMask = swapKeyboardModKeys ? NSEventModifierFlagControl : NSEventModifierFlagCommand;
++    const unsigned int ctrlMask = swapKeyboardModKeys ? NSEventModifierFlagCommand : NSEventModifierFlagControl;
++
++    bool metaPressed = (modifiers & metaMask) != 0;
++    bool metaWasPressed = (m_lastModifiers & metaMask) != 0;
++    if (metaPressed != metaWasPressed) {
++        if (metaPressed) processKeyDown(Fw::KeyMeta);
++        else processKeyUp(Fw::KeyMeta);
++    }
++
++    // Zwolnij klawisze wcisniete z fizycznym Command po jego puszczeniu
++    bool physCmdPressed = (modifiers & NSEventModifierFlagCommand) != 0;
++    bool physCmdWasPressed = (m_lastModifiers & NSEventModifierFlagCommand) != 0;
++    if (!physCmdPressed && physCmdWasPressed) {
++        for (size_t keyIndex = 0; keyIndex < m_commandKeyDown.size(); ++keyIndex) {
++            if (!m_commandKeyDown[keyIndex]) continue;
++            m_commandKeyDown[keyIndex] = false;
++            processKeyUp(static_cast<Fw::Key>(keyIndex));
++        }
++    }
++
++    // FIX ZACINANIA BIEGANIA: zwolnij klawisze wcisniete z fizycznym Control po jego puszczeniu
++    bool physCtrlPressed = (modifiers & NSEventModifierFlagControl) != 0;
++    bool physCtrlWasPressed = (m_lastModifiers & NSEventModifierFlagControl) != 0;
++    if (!physCtrlPressed && physCtrlWasPressed) {
++        for (size_t keyIndex = 0; keyIndex < g_otCtrlKeyDown.size(); ++keyIndex) {
++            if (!g_otCtrlKeyDown[keyIndex]) continue;
++            g_otCtrlKeyDown[keyIndex] = false;
++            processKeyUp(static_cast<Fw::Key>(keyIndex));
+         }
+     }
+ 
+     bool optPressed = (modifiers & NSEventModifierFlagOption) != 0;
+     bool optWasPressed = (m_lastModifiers & NSEventModifierFlagOption) != 0;
+     if (optPressed != optWasPressed) {
+-        if (optPressed)
+-            processKeyDown(Fw::KeyAlt);
+-        else
+-            processKeyUp(Fw::KeyAlt);
++        if (optPressed) processKeyDown(Fw::KeyAlt);
++        else processKeyUp(Fw::KeyAlt);
+     }
+ 
+-    bool ctrlPressed = (modifiers & NSEventModifierFlagControl) != 0;
+-    bool ctrlWasPressed = (m_lastModifiers & NSEventModifierFlagControl) != 0;
++    bool ctrlPressed = (modifiers & ctrlMask) != 0;
++    bool ctrlWasPressed = (m_lastModifiers & ctrlMask) != 0;
+     if (ctrlPressed != ctrlWasPressed) {
+-        if (ctrlPressed)
+-            processKeyDown(Fw::KeyCtrl);
+-        else
+-            processKeyUp(Fw::KeyCtrl);
++        if (ctrlPressed) processKeyDown(Fw::KeyCtrl);
++        else processKeyUp(Fw::KeyCtrl);
+     }
+ 
+     bool shiftPressed = (modifiers & NSEventModifierFlagShift) != 0;
+     bool shiftWasPressed = (m_lastModifiers & NSEventModifierFlagShift) != 0;
+     if (shiftPressed != shiftWasPressed) {
+-        if (shiftPressed)
+-            processKeyDown(Fw::KeyShift);
+-        else
+-            processKeyUp(Fw::KeyShift);
++        if (shiftPressed) processKeyDown(Fw::KeyShift);
++        else processKeyUp(Fw::KeyShift);
+     }
+ 
+     m_lastModifiers = modifiers;
+@@ -697,7 +1575,43 @@ void CocoaWindow::handleFlagsChanged(unsigned int modifiers)
+ 
+ void CocoaWindow::updateModifiers(unsigned int modifiers)
+ {
+-    if (modifiers & NSEventModifierFlagCommand)
++    const bool physCtrl = (modifiers & NSEventModifierFlagControl) != 0;
++    const bool physCmd  = (modifiers & NSEventModifierFlagCommand) != 0;
++
++    bool outCtrl = false;
++    bool outPrimary = false;
++
++    if (g_otModMode == OTModMode::ForceTextPrimary) {
++        outPrimary = true;
++        outCtrl = false;
++    } else if (g_otModMode == OTModMode::ForceRotateCtrl) {
++        outCtrl = true;
++        outPrimary = false;
++    } else if (g_otModMode == OTModMode::MouseEvent) {
++        if (g_macOptions.swapCtrlCmd) {
++            outCtrl = physCmd;
++            outPrimary = physCtrl;
++        } else {
++            outCtrl = physCtrl;
++            outPrimary = physCmd;
++        }
++    } else if (g_macOptions.swapCtrlCmd && g_macOptions.separateHotkeyMods) {
++        // Rozdzielone Control i Command w hotkeyach i klawiaturze (podopcja swapCtrlCmd):
++        // fizyczny Control -> KeyboardCtrlModifier ("Control+klawisz")
++        // fizyczny Command -> KeyboardPrimaryModifier ("Cmd+klawisz")
++        outCtrl = physCtrl;
++        outPrimary = physCmd;
++    } else if (g_macOptions.swapCtrlCmd) {
++        outCtrl = physCmd;
++        outPrimary = physCtrl;
++    } else {
++        outCtrl = physCtrl;
++        outPrimary = physCmd;
++    }
++
++    m_inputEvent.keyboardModifiers &= ~Fw::KeyboardMetaModifier;
++
++    if (outPrimary)
+         m_inputEvent.keyboardModifiers |= Fw::KeyboardPrimaryModifier;
+     else
+         m_inputEvent.keyboardModifiers &= ~Fw::KeyboardPrimaryModifier;
+@@ -707,7 +1621,7 @@ void CocoaWindow::updateModifiers(unsigned int modifiers)
+     else
+         m_inputEvent.keyboardModifiers &= ~Fw::KeyboardAltModifier;
+ 
+-    if (modifiers & NSEventModifierFlagControl)
++    if (outCtrl)
+         m_inputEvent.keyboardModifiers |= Fw::KeyboardCtrlModifier;
+     else
+         m_inputEvent.keyboardModifiers &= ~Fw::KeyboardCtrlModifier;
+@@ -720,7 +1634,12 @@ void CocoaWindow::updateModifiers(unsigned int modifiers)
+ 
+ void CocoaWindow::handleMouseButton(Fw::MouseButton button, bool pressed, const Point& position)
+ {
+-    m_inputEvent.mousePos = position;
++    g_otModMode = OTModMode::MouseEvent;
++    updateModifiers(static_cast<unsigned int>([NSEvent modifierFlags]));
++    g_otModMode = OTModMode::Normal;
++
++    Point scaledPos = g_macOptions.fixMouseScaling ? (position / m_displayDensity) : position;
++    m_inputEvent.mousePos = scaledPos;
+ 
+     if (pressed) {
+         m_mouseButtonStates |= (1u << button);
+@@ -738,9 +1657,14 @@ void CocoaWindow::handleMouseButton(Fw::MouseButton button, bool pressed, const
+ 
+ void CocoaWindow::handleMouseMove(const Point& position)
+ {
++    g_otModMode = OTModMode::MouseEvent;
++    updateModifiers(static_cast<unsigned int>([NSEvent modifierFlags]));
++    g_otModMode = OTModMode::Normal;
++
++    Point scaledPos = g_macOptions.fixMouseScaling ? (position / m_displayDensity) : position;
+     m_inputEvent.reset(Fw::MouseMoveInputEvent);
+-    m_inputEvent.mouseMoved = position - m_inputEvent.mousePos;
+-    m_inputEvent.mousePos = position;
++    m_inputEvent.mouseMoved = scaledPos - m_inputEvent.mousePos;
++    m_inputEvent.mousePos = scaledPos;
+ 
+     if (m_onInputEvent)
+         m_onInputEvent(m_inputEvent);
+@@ -749,6 +1673,10 @@ void CocoaWindow::handleMouseMove(const Point& position)
+ void CocoaWindow::handleMouseScroll(int deltaX, int deltaY)
+ {
+     (void)deltaX;
++    g_otModMode = OTModMode::MouseEvent;
++    updateModifiers(static_cast<unsigned int>([NSEvent modifierFlags]));
++    g_otModMode = OTModMode::Normal;
++
+     m_inputEvent.reset(Fw::MouseWheelInputEvent);
+ 
+     if (deltaY != 0) {
+@@ -782,10 +1710,40 @@ void CocoaWindow::handleClose()
+         m_onClose();
+ }
+ 
++void CocoaWindow::reloadMacOptions()
++{
++    otclientLoadMacOptions();
++    internalInitKeyMap();
++    g_otCtrlKeyDown.fill(false);
++    m_commandKeyDown.fill(false);
++    g_otModMode = OTModMode::Normal;
++    updateModifiers(static_cast<unsigned int>([NSEvent modifierFlags]));
++
++    if (g_otMcMenuItem) {
++        [g_otMcMenuItem setEnabled:(g_macOptions.customMcForceExit ? YES : NO)];
++    }
++    if (g_otForceExitMenuItem) {
++        [g_otForceExitMenuItem setEnabled:(g_macOptions.customMcForceExit ? YES : NO)];
++    }
++
++    otclientHotkeyGuardSyncWithOptions();
++    g_logger.info("OT_MAC_OPTS_V4_RELOADED (mouse={}, mc={}, swap={}, rotCtrl={}, sepHk={}, cmdText={}, ctrlText={}, blockArrows={})",
++                  g_macOptions.fixMouseScaling,
++                  g_macOptions.customMcForceExit,
++                  g_macOptions.swapCtrlCmd,
++                  g_macOptions.rotateCtrlOnly,
++                  g_macOptions.separateHotkeyMods,
++                  g_macOptions.keepCmdTextShortcuts,
++                  g_macOptions.allowCtrlTextShortcuts,
++                  g_macOptions.blockCtrlArrows);
++}
++
+ void CocoaWindow::handleFocusChange(bool focused)
+ {
+     m_focused = focused;
++    otclientHotkeyGuardOnFocusChange(focused);
+     if (!focused) {
++        g_otCtrlKeyDown.fill(false);
+         releaseAllKeys();
+     }
+ }

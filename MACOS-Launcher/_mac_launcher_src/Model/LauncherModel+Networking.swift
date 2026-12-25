@@ -15,6 +15,25 @@ extension LauncherModel {
         return url
     }
 
+    func validatedMacClientURL(_ urlStr: String) throws -> URL {
+        guard let url = URL(string: urlStr),
+              let scheme = url.scheme?.lowercased(),
+              url.host != nil else {
+            throw NSError(domain: "URL", code: -1, userInfo: [NSLocalizedDescriptionKey: "Bledny URL"])
+        }
+        if scheme == "https" {
+            return url
+        }
+        if Tuning.isUsingMacClientManifestOverride && Tuning.isLoopbackHTTPURL(url) {
+            return url
+        }
+        throw NSError(
+            domain: "URL",
+            code: -1,
+            userInfo: [NSLocalizedDescriptionKey: "Dozwolony jest wyłącznie HTTPS (lub loopback HTTP z XXXOTS_MAC_CLIENT_JSON_URL)"]
+        )
+    }
+
     func isTransientError(_ error: Error) -> Bool {
         if let urlErr = error as? URLError {
             switch urlErr.code {
@@ -283,10 +302,9 @@ extension LauncherModel {
     func refreshAll(includeLauncherUpdate: Bool = true) {
         refreshOnlinePlayers()
         invalidateBarbelModsManifestCache()
-        if !Tuning.macClientManifestURL.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            DispatchQueue.global(qos: .utility).async {
-                _ = self.fetchRemoteClientManifest(forceRefresh: true, allowWhenCancelled: true)
-            }
+        refreshLocalGameAppVersionDisplay()
+        if currentOptions().autoUpdateGameApp {
+            checkAndApplyGameAppUpdateIfNeeded(forceRefresh: true, isManual: false)
         }
         if includeLauncherUpdate {
             checkForLauncherUpdate()

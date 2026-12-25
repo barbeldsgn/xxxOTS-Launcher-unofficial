@@ -1,0 +1,428 @@
+name: Build macOS Game Engine (game-release)
+
+on:
+  push:
+    branches:
+      - main
+    paths:
+      - 'MACOS-Launcher/xxxots-app/**'
+      - '.github/workflows/build-macos-game-engine.yml'
+  workflow_dispatch:
+    inputs:
+      publish_release:
+        description: 'Publikuj pod stały Pre-release game-release (false = dry-run tylko jako artifact)'
+        type: boolean
+        required: false
+        default: true
+      force_clean_cache:
+        description: 'Wymuś czysty cache (pomiń zapisany cache vcpkg i ccache)'
+        type: boolean
+        required: false
+        default: false
+      verify_swift_launcher:
+        description: 'Uruchom szybki test Fail-Fast kompilacji Swift macOS Launchera (Faza 3)'
+        type: boolean
+        required: false
+        default: true
+
+permissions:
+  contents: write
+
+concurrency:
+  group: build-macos-game-engine
+  cancel-in-progress: true
+
+jobs:
+  build-macos-game-engine:
+    name: macOS arm64 Game Engine (C++23 / vcpkg)
+    runs-on: macos-latest
+    timeout-minutes: 90
+
+    env:
+      HOMEBREW_NO_AUTO_UPDATE: '1'
+      HOMEBREW_NO_INSTALL_CLEANUP: '1'
+      WORK_DIR: ${{ runner.temp }}/xxxots-work
+      OUT_DIR: ${{ runner.temp }}/xxxots-dist
+      VCPKG_BINCACHE_DIR: ${{ runner.temp }}/vcpkg-bincache
+      CCACHE_DIR: ${{ runner.temp }}/ccache
+      CCACHE_MAXSIZE: 2G
+      CCACHE_COMPRESS: '1'
+      CCACHE_COMPRESSLEVEL: '6'
+      CCACHE_BASEDIR: ${{ runner.temp }}/xxxots-work
+      CCACHE_NOHASHDIR: 'true'
+      CCACHE_SLOPPINESS: pch_defines,time_macros,include_file_ctime,include_file_mtime
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v5
+
+      - name: Fail-Fast — verify macOS Swift Launcher compilation (Phase 3)
+        id: swift_check
+        if: ${{ github.event_name != 'workflow_dispatch' || inputs.verify_swift_launcher }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          SWIFT_SOURCES=()
+          while IFS= read -r -d '' file; do
+            SWIFT_SOURCES+=("$file")
+          done < <(find "MACOS-Launcher/_mac_launcher_src" -type f -name '*.swift' -print0 | LC_ALL=C sort -z)
+
+          if [ "${#SWIFT_SOURCES[@]}" -eq 0 ]; then
+            echo "ERROR: Brak plików .swift w MACOS-Launcher/_mac_launcher_src" >&2
+            exit 1
+          fi
+
+          echo "Weryfikacja kompilacji ${#SWIFT_SOURCES[@]} plików Swift (arm64-apple-macos14.0)..."
+          xcrun swiftc -O -parse-as-library \
+            -target arm64-apple-macos14.0 \
+            "${SWIFT_SOURCES[@]}" \
+            -framework Cocoa \
+            -framework SwiftUI \
+            -framework ApplicationServices \
+            -o /tmp/XXXOTS-Mac-Launcher-check
+
+          ls -lh /tmp/XXXOTS-Mac-Launcher-check
+          rm -f /tmp/XXXOTS-Mac-Launcher-check
+          echo "OK: Kompilacja macOS Swift Launchera zakończona sukcesem."
+
+      - name: Load MACOS-Launcher/xxxots-app/upstream.env
+        id: upstream
+        shell: bash
+        run: |
+          set -euo pipefail
+          UPSTREAM_FILE="MACOS-Launcher/xxxots-app/upstream.env"
+          if [ ! -f "$UPSTREAM_FILE" ]; then
+            echo "ERROR: Brak pliku $UPSTREAM_FILE" >&2
+            exit 1
+          fi
+
+          # shellcheck source=/dev/null
+          source "$UPSTREAM_FILE"
+
+          if [[ "$GAME_RELEASE_TAG" == *"/"* ]]; then
+            echo "ERROR: GAME_RELEASE_TAG nie może zawierać znaku '/': $GAME_RELEASE_TAG" >&2
+            exit 1
+          fi
+
+          {
+            echo "otclient_repo=${OTCLIENT_REPO}"
+            echo "otclient_commit=${OTCLIENT_COMMIT}"
+            echo "vcpkg_baseline=${VCPKG_BASELINE}"
+            echo "mac_client_version=${MAC_CLIENT_VERSION}"
+            echo "macos_arch=${MACOS_ARCH}"
+            echo "macos_deployment_target=${MACOS_DEPLOYMENT_TARGET}"
+            echo "vcpkg_triplet=${VCPKG_TRIPLET}"
+            echo "game_release_tag=${GAME_RELEASE_TAG}"
+            echo "template_archive_name=${TEMPLATE_ARCHIVE_NAME}"
+            echo "manifest_file_name=${MANIFEST_FILE_NAME}"
+          } >> "$GITHUB_OUTPUT"
+
+          {
+            echo "OTCLIENT_REPO=${OTCLIENT_REPO}"
+            echo "OTCLIENT_COMMIT=${OTCLIENT_COMMIT}"
+            echo "VCPKG_BASELINE=${VCPKG_BASELINE}"
+            echo "MAC_CLIENT_VERSION=${MAC_CLIENT_VERSION}"
+            echo "MACOS_ARCH=${MACOS_ARCH}"
+            echo "MACOS_DEPLOYMENT_TARGET=${MACOS_DEPLOYMENT_TARGET}"
+            echo "VCPKG_TRIPLET=${VCPKG_TRIPLET}"
+            echo "GAME_RELEASE_TAG=${GAME_RELEASE_TAG}"
+            echo "TEMPLATE_ARCHIVE_NAME=${TEMPLATE_ARCHIVE_NAME}"
+            echo "MANIFEST_FILE_NAME=${MANIFEST_FILE_NAME}"
+          } >> "$GITHUB_ENV"
+
+          echo "Załadowano upstream.env: OTC=${OTCLIENT_COMMIT:0:12}, vcpkg=${VCPKG_BASELINE:0:12}, triplet=${VCPKG_TRIPLET}, macOS=${MACOS_DEPLOYMENT_TARGET}+, tag=${GAME_RELEASE_TAG}"
+
+      - name: Ensure build tools (cmake, ninja, ccache, pkg-config)
+        shell: bash
+        run: |
+          set -euo pipefail
+          MISSING=()
+          command -v cmake >/dev/null 2>&1 || MISSING+=(cmake)
+          command -v ninja >/dev/null 2>&1 || MISSING+=(ninja)
+          command -v ccache >/dev/null 2>&1 || MISSING+=(ccache)
+          command -v pkg-config >/dev/null 2>&1 || MISSING+=(pkg-config)
+
+          if [ "${#MISSING[@]}" -gt 0 ]; then
+            echo "Instalacja brakujących narzędzi build-time przez Homebrew: ${MISSING[*]}"
+            brew install "${MISSING[@]}"
+          else
+            echo "Wszystkie narzędzia build-time (cmake, ninja, ccache, pkg-config) są już obecne."
+          fi
+
+          cmake --version | head -n 1
+          ninja --version
+          ccache --version | head -n 1
+          pkg-config --version
+          clang++ --version | head -n 1
+          uname -m
+
+      - name: Fetch clean OTClient dependency definitions (cache fingerprint)
+        id: deps
+        shell: bash
+        run: |
+          set -euo pipefail
+          SRC_DIR="${WORK_DIR}/otclient"
+          mkdir -p "$WORK_DIR" "$VCPKG_BINCACHE_DIR" "$CCACHE_DIR"
+
+          rm -rf "$SRC_DIR"
+          git init "$SRC_DIR" >/dev/null
+          git -C "$SRC_DIR" remote add origin "$OTCLIENT_REPO"
+          git -C "$SRC_DIR" fetch --depth 1 origin "$OTCLIENT_COMMIT"
+          git -C "$SRC_DIR" checkout --detach --force "$OTCLIENT_COMMIT"
+
+          # Hash WYŁĄCZNIE definicji zależności z czystego OTC (NIGDY patches/*.patch)
+          DEP_FILES=()
+          for rel in vcpkg.json vcpkg-configuration.json CMakeLists.txt src/CMakeLists.txt; do
+            if [ -f "${SRC_DIR}/${rel}" ]; then
+              DEP_FILES+=("${SRC_DIR}/${rel}")
+            fi
+          done
+
+          if [ "${#DEP_FILES[@]}" -eq 0 ]; then
+            echo "ERROR: Nie znaleziono plików definicji zależności w ${SRC_DIR}" >&2
+            exit 1
+          fi
+
+          DEPS_HASH="$(cat "${DEP_FILES[@]}" | shasum -a 256 | awk '{print substr(tolower($1), 1, 16)}')"
+          echo "deps_hash=${DEPS_HASH}" >> "$GITHUB_OUTPUT"
+          echo "Fingerprint zależności OTC (przed łatkami): ${DEPS_HASH}"
+
+      - name: Cache vcpkg binary archives (without buildtrees/downloads)
+        if: ${{ inputs.force_clean_cache != true }}
+        uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/vcpkg-bincache
+          key: vcpkg-bin-${{ runner.os }}-${{ runner.arch }}-${{ steps.upstream.outputs.vcpkg_triplet }}-mac${{ steps.upstream.outputs.macos_deployment_target }}-${{ steps.upstream.outputs.vcpkg_baseline }}-${{ steps.upstream.outputs.otclient_commit }}-${{ steps.deps.outputs.deps_hash }}-v1
+          restore-keys: |
+            vcpkg-bin-${{ runner.os }}-${{ runner.arch }}-${{ steps.upstream.outputs.vcpkg_triplet }}-mac${{ steps.upstream.outputs.macos_deployment_target }}-${{ steps.upstream.outputs.vcpkg_baseline }}-${{ steps.upstream.outputs.otclient_commit }}-${{ steps.deps.outputs.deps_hash }}-
+            vcpkg-bin-${{ runner.os }}-${{ runner.arch }}-${{ steps.upstream.outputs.vcpkg_triplet }}-mac${{ steps.upstream.outputs.macos_deployment_target }}-${{ steps.upstream.outputs.vcpkg_baseline }}-
+
+      - name: Cache ccache (max 2 GB)
+        if: ${{ inputs.force_clean_cache != true }}
+        uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/ccache
+          key: ccache-${{ runner.os }}-${{ runner.arch }}-${{ steps.upstream.outputs.vcpkg_triplet }}-mac${{ steps.upstream.outputs.macos_deployment_target }}-${{ steps.upstream.outputs.vcpkg_baseline }}-${{ steps.upstream.outputs.otclient_commit }}-${{ steps.deps.outputs.deps_hash }}-v1
+          restore-keys: |
+            ccache-${{ runner.os }}-${{ runner.arch }}-${{ steps.upstream.outputs.vcpkg_triplet }}-mac${{ steps.upstream.outputs.macos_deployment_target }}-${{ steps.upstream.outputs.vcpkg_baseline }}-${{ steps.upstream.outputs.otclient_commit }}-${{ steps.deps.outputs.deps_hash }}-
+            ccache-${{ runner.os }}-${{ runner.arch }}-${{ steps.upstream.outputs.vcpkg_triplet }}-mac${{ steps.upstream.outputs.macos_deployment_target }}-${{ steps.upstream.outputs.vcpkg_baseline }}-
+
+      - name: Configure ccache hard limit (2G) and build OTClientTemplate.app.zip
+        shell: bash
+        env:
+          FORCE_CLEAN_CACHE: ${{ inputs.force_clean_cache == true && '1' || '0' }}
+        run: |
+          set -euo pipefail
+          mkdir -p "$VCPKG_BINCACHE_DIR" "$CCACHE_DIR" "$OUT_DIR"
+
+          ccache -M 2G
+          ccache -z
+
+          export VCPKG_DEFAULT_BINARY_CACHE="$VCPKG_BINCACHE_DIR"
+          export VCPKG_BINARY_SOURCES="clear;files,${VCPKG_BINCACHE_DIR},readwrite"
+
+          TEMPLATE_URL="https://github.com/${GITHUB_REPOSITORY}/releases/download/${GAME_RELEASE_TAG}/${TEMPLATE_ARCHIVE_NAME}"
+
+          EXTRA_ARGS=()
+          if [ "$FORCE_CLEAN_CACHE" = "1" ]; then
+            EXTRA_ARGS+=(--clean-build)
+          fi
+
+          bash MACOS-Launcher/xxxots-app/build_macos_template.sh \
+            --work-dir "$WORK_DIR" \
+            --out-dir "$OUT_DIR" \
+            --vcpkg-root "${WORK_DIR}/vcpkg" \
+            --template-url "$TEMPLATE_URL" \
+            "${EXTRA_ARGS[@]}"
+
+          echo ""
+          echo "=== ccache stats ==="
+          ccache -s
+          echo ""
+          echo "=== Cache disk footprint (limit GitHub Actions: 10 GB) ==="
+          du -sh "$VCPKG_BINCACHE_DIR" "$CCACHE_DIR" || true
+
+      - name: Save fresh vcpkg binary cache (force_clean_cache)
+        if: ${{ inputs.force_clean_cache == true }}
+        uses: actions/cache/save@v4
+        with:
+          path: ${{ runner.temp }}/vcpkg-bincache
+          key: vcpkg-bin-${{ runner.os }}-${{ runner.arch }}-${{ steps.upstream.outputs.vcpkg_triplet }}-mac${{ steps.upstream.outputs.macos_deployment_target }}-${{ steps.upstream.outputs.vcpkg_baseline }}-${{ steps.upstream.outputs.otclient_commit }}-${{ steps.deps.outputs.deps_hash }}-clean-${{ github.run_id }}
+
+      - name: Save fresh ccache (force_clean_cache)
+        if: ${{ inputs.force_clean_cache == true }}
+        uses: actions/cache/save@v4
+        with:
+          path: ${{ runner.temp }}/ccache
+          key: ccache-${{ runner.os }}-${{ runner.arch }}-${{ steps.upstream.outputs.vcpkg_triplet }}-mac${{ steps.upstream.outputs.macos_deployment_target }}-${{ steps.upstream.outputs.vcpkg_baseline }}-${{ steps.upstream.outputs.otclient_commit }}-${{ steps.deps.outputs.deps_hash }}-clean-${{ github.run_id }}
+
+      - name: Inspect manifest & export metadata
+        id: manifest
+        shell: bash
+        run: |
+          set -euo pipefail
+          OUT_ZIP="${OUT_DIR}/${TEMPLATE_ARCHIVE_NAME}"
+          OUT_MANIFEST="${OUT_DIR}/${MANIFEST_FILE_NAME}"
+
+          if [ ! -f "$OUT_ZIP" ] || [ ! -f "$OUT_MANIFEST" ]; then
+            echo "ERROR: Brak wyjściowych artefaktów: $OUT_ZIP lub $OUT_MANIFEST" >&2
+            exit 1
+          fi
+
+          echo "=== ${MANIFEST_FILE_NAME} ==="
+          cat "$OUT_MANIFEST"
+
+          python3 - "$OUT_MANIFEST" "$GITHUB_OUTPUT" <<'PYEOF'
+          import json
+          import sys
+
+          manifest_path, out_path = sys.argv[1], sys.argv[2]
+          with open(manifest_path, "r", encoding="utf-8") as f:
+              data = json.load(f)
+
+          required = [
+              "version",
+              "buildDate",
+              "arch",
+              "minMacOS",
+              "otclientCommit",
+              "patchesSha256",
+              "templateUrl",
+              "templateSha256",
+              "templateSize",
+          ]
+          missing = [k for k in required if k not in data or data[k] in (None, "")]
+          if missing:
+              raise SystemExit(f"Brak wymaganych pól w mac_client.json: {missing}")
+
+          size_bytes = int(data["templateSize"])
+          size_mb = f"{size_bytes / (1024 * 1024):.2f} MB"
+
+          with open(out_path, "a", encoding="utf-8") as out:
+              out.write(f"version={data['version']}\n")
+              out.write(f"build_date={data['buildDate']}\n")
+              out.write(f"arch={data['arch']}\n")
+              out.write(f"min_macos={data['minMacOS']}\n")
+              out.write(f"otclient_commit={data['otclientCommit']}\n")
+              out.write(f"patches_sha256={data['patchesSha256']}\n")
+              out.write(f"template_url={data['templateUrl']}\n")
+              out.write(f"template_sha256={data['templateSha256']}\n")
+              out.write(f"template_size={size_bytes}\n")
+              out.write(f"template_size_mb={size_mb}\n")
+          PYEOF
+
+      - name: Upload build artifacts (OTClientTemplate.app.zip + mac_client.json)
+        uses: actions/upload-artifact@v4
+        with:
+          name: macos-game-engine-${{ steps.manifest.outputs.version }}-${{ steps.manifest.outputs.arch }}
+          path: |
+            ${{ runner.temp }}/xxxots-dist/${{ steps.upstream.outputs.template_archive_name }}
+            ${{ runner.temp }}/xxxots-dist/${{ steps.upstream.outputs.manifest_file_name }}
+          retention-days: 14
+          if-no-files-found: error
+
+      - name: Publish atomically to Pre-release game-release
+        id: publish
+        if: ${{ github.event_name != 'workflow_dispatch' || inputs.publish_release != false }}
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BUILD_VERSION: ${{ steps.manifest.outputs.version }}
+          BUILD_DATE: ${{ steps.manifest.outputs.build_date }}
+          BUILD_ARCH: ${{ steps.manifest.outputs.arch }}
+          MIN_MACOS: ${{ steps.manifest.outputs.min_macos }}
+          OTC_COMMIT: ${{ steps.manifest.outputs.otclient_commit }}
+          PATCHES_SHA256: ${{ steps.manifest.outputs.patches_sha256 }}
+          TEMPLATE_SHA256: ${{ steps.manifest.outputs.template_sha256 }}
+          TEMPLATE_SIZE: ${{ steps.manifest.outputs.template_size }}
+          TEMPLATE_SIZE_MB: ${{ steps.manifest.outputs.template_size_mb }}
+        run: |
+          set -euo pipefail
+
+          OUT_ZIP="${OUT_DIR}/${TEMPLATE_ARCHIVE_NAME}"
+          OUT_MANIFEST="${OUT_DIR}/${MANIFEST_FILE_NAME}"
+          NOTES_FILE="${RUNNER_TEMP}/game_release_notes.md"
+
+          cat > "$NOTES_FILE" <<EOF
+          ## XXXOTS macOS Game Engine (\`${GAME_RELEASE_TAG}\`)
+
+          Automatyczny build szablonu silnika **OTClient 4.2** (C++23, \`${BUILD_ARCH}\`, macOS ${MIN_MACOS}+) dla macOS Launchera.
+          Ten Pre-release jest całkowicie niezależny od głównego kanału \`releases/latest\` Launcherów.
+
+          | Parametr | Wartość |
+          | --- | --- |
+          | **Wersja silnika** | \`v${BUILD_VERSION}\` |
+          | **Data buildu (UTC)** | \`${BUILD_DATE}\` |
+          | **Architektura / macOS** | \`${BUILD_ARCH}\` / macOS \`${MIN_MACOS}+\` |
+          | **Commit opentibiabr/otclient** | \`${OTC_COMMIT}\` |
+          | **\`patchesSha256\`** | \`${PATCHES_SHA256}\` |
+          | **\`templateSha256\`** | \`${TEMPLATE_SHA256}\` |
+          | **Rozmiar \`${TEMPLATE_ARCHIVE_NAME}\`** | \`${TEMPLATE_SIZE_MB}\` (\`${TEMPLATE_SIZE}\` B) |
+          | **Workflow Run** | [#${GITHUB_RUN_NUMBER}](https://github.com/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}) |
+          EOF
+
+          if ! gh release view "$GAME_RELEASE_TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            echo "Tworzenie nowego płaskiego Pre-release '${GAME_RELEASE_TAG}' (bez --latest)..."
+            gh release create "$GAME_RELEASE_TAG" \
+              --repo "$GITHUB_REPOSITORY" \
+              --target "$GITHUB_SHA" \
+              --prerelease \
+              --latest=false \
+              --title "XXXOTS macOS Game Engine (${GAME_RELEASE_TAG})" \
+              --notes-file "$NOTES_FILE"
+          else
+            echo "Aktualizacja istniejącego Pre-release '${GAME_RELEASE_TAG}'..."
+          fi
+
+          # ATOMOWA KOLEJNOŚĆ: najpierw archiwum ZIP, dopiero po sukcesie manifest mac_client.json
+          echo "1/2: Upload ${TEMPLATE_ARCHIVE_NAME}..."
+          gh release upload "$GAME_RELEASE_TAG" "$OUT_ZIP" --clobber --repo "$GITHUB_REPOSITORY"
+
+          echo "2/2: Upload ${MANIFEST_FILE_NAME}..."
+          gh release upload "$GAME_RELEASE_TAG" "$OUT_MANIFEST" --clobber --repo "$GITHUB_REPOSITORY"
+
+          # Aktualizacja opisu Pre-release (utrzymując --prerelease i --latest=false)
+          gh release edit "$GAME_RELEASE_TAG" \
+            --repo "$GITHUB_REPOSITORY" \
+            --prerelease \
+            --latest=false \
+            --title "XXXOTS macOS Game Engine (${GAME_RELEASE_TAG})" \
+            --notes-file "$NOTES_FILE"
+
+          echo "OK: Opublikowano ${TEMPLATE_ARCHIVE_NAME} i ${MANIFEST_FILE_NAME} pod Pre-release '${GAME_RELEASE_TAG}'."
+
+      - name: Write GitHub Step Summary
+        if: always()
+        shell: bash
+        env:
+          SWIFT_OUTCOME: ${{ steps.swift_check.outcome }}
+          PUBLISH_OUTCOME: ${{ steps.publish.outcome }}
+          BUILD_VERSION: ${{ steps.manifest.outputs.version }}
+          BUILD_DATE: ${{ steps.manifest.outputs.build_date }}
+          BUILD_ARCH: ${{ steps.manifest.outputs.arch }}
+          MIN_MACOS: ${{ steps.manifest.outputs.min_macos }}
+          OTC_COMMIT: ${{ steps.manifest.outputs.otclient_commit }}
+          PATCHES_SHA256: ${{ steps.manifest.outputs.patches_sha256 }}
+          TEMPLATE_SHA256: ${{ steps.manifest.outputs.template_sha256 }}
+          TEMPLATE_SIZE: ${{ steps.manifest.outputs.template_size }}
+          TEMPLATE_SIZE_MB: ${{ steps.manifest.outputs.template_size_mb }}
+        run: |
+          set -euo pipefail
+          {
+            echo "## macOS Game Engine Build Summary"
+            echo ""
+            echo "- **Swift Launcher Fail-Fast (Phase 3):** \`${SWIFT_OUTCOME:-skipped}\`"
+            echo "- **Publikacja \`${GAME_RELEASE_TAG:-game-release}\`:** \`${PUBLISH_OUTCOME:-skipped (dry-run)}\`"
+            if [ -n "${BUILD_VERSION:-}" ]; then
+              echo ""
+              echo "| Parametr | Wartość |"
+              echo "| --- | --- |"
+              echo "| **Wersja** | \`v${BUILD_VERSION}\` |"
+              echo "| **Data buildu (UTC)** | \`${BUILD_DATE}\` |"
+              echo "| **Architektura / macOS** | \`${BUILD_ARCH}\` / \`${MIN_MACOS}+\` |"
+              echo "| **Commit OTC** | \`${OTC_COMMIT}\` |"
+              echo "| **\`patchesSha256\`** | \`${PATCHES_SHA256}\` |"
+              echo "| **\`templateSha256\`** | \`${TEMPLATE_SHA256}\` |"
+              echo "| **Rozmiar archiwum** | \`${TEMPLATE_SIZE_MB}\` (\`${TEMPLATE_SIZE}\` B) |"
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"

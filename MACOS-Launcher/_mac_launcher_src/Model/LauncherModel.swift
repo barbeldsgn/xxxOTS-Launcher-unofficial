@@ -122,6 +122,16 @@ final class LauncherModel: ObservableObject {
     @Published var startupPhase: LauncherStartupPhase = .checking
     @Published var celebrationVersion: String = ""
     @Published var pendingLayoutTransition: String? = nil
+    @Published var gameAppUpdateStage: GameAppUpdateStage = .idle
+    @Published var gameAppUpdateProgress: Double = 0
+    @Published var gameAppUpdateStatusText: String = ""
+    @Published var gameAppUpdateBytesDone: Int64 = 0
+    @Published var gameAppUpdateBytesTotal: Int64 = 0
+    @Published var remoteGameAppManifest: MacClientManifestJSON? = nil
+    @Published var localGameAppVersion: String? = nil
+    @Published var localGameAppBuildDate: String? = nil
+    @Published var showAccessibilityReminder: Bool = false
+    @Published var accessibilityReminderApps: [String] = []
 
     let httpClient = RangeHTTPClient()
     let launchedFromGameExit: Bool = CommandLine.arguments.contains("--from-game-exit")
@@ -146,6 +156,10 @@ final class LauncherModel: ObservableObject {
     private let metaLock = NSLock()
     let templateManifestLock = NSLock()
     var cachedRemoteTemplateManifest: MacClientManifestJSON? = nil
+    let gameAppUpdateLock = NSLock()
+    var isUpdatingGameApp = false
+    var hasLoggedGameRelease404 = false
+    var deferredGameAppManifest: MacClientManifestJSON? = nil
     let barbelModsManifestLock = NSLock()
     var cachedBarbelModsManifest: BarbelModsManifestJSON? = nil
     var cachedBarbelModsManifestAt: Date? = nil
@@ -200,6 +214,7 @@ final class LauncherModel: ObservableObject {
         loadAppOptions()
         loadProtectionRules()
         selectedId = (appOptions.defaultServerId == "ultra") ? "ultra" : "long"
+        refreshLocalGameAppVersionDisplay()
         updateRunningCounts(notifyOnAllClosed: false)
         setupRunningObservers()
 
@@ -258,7 +273,7 @@ final class LauncherModel: ObservableObject {
         return optionsMirror
     }
 
-    private func isBusyNow() -> Bool {
+    func isBusyNow() -> Bool {
         busyLock.lock()
         defer { busyLock.unlock() }
         return isBusyMirror
@@ -464,9 +479,52 @@ final class LauncherModel: ObservableObject {
         updateMeta { $0.pendingLayoutTransition = nil }
     }
 
+    func postMacOptionsChangedDarwinNotification() {
+        let name = CFNotificationName(rawValue: Tuning.macOptionsChangedNotification as CFString)
+        CFNotificationCenterPostNotification(
+            CFNotificationCenterGetDarwinNotifyCenter(),
+            name,
+            nil,
+            nil,
+            true
+        )
+        log("Live-Reload 8/8: wysłano Darwin Notification (\(Tuning.macOptionsChangedNotification)).")
+    }
+
+    func openAccessibilitySettings() {
+        if let url = URL(string: Tuning.accessibilitySettingsURL) {
+            NSWorkspace.shared.open(url)
+        }
+    }
+
+    func dismissAccessibilityReminder() {
+        DispatchQueue.main.async {
+            self.showAccessibilityReminder = false
+            self.accessibilityReminderApps = []
+        }
+    }
+
+    func markAccessibilityReminderNeeded(for appNames: [String]) {
+        var uniqueNames: [String] = []
+        for raw in appNames where !raw.isEmpty && !uniqueNames.contains(raw) {
+            uniqueNames.append(raw)
+        }
+        let label = uniqueNames.isEmpty ? "klienta gry (.app)" : uniqueNames.joined(separator: ", ")
+        log("WAŻNE (Dostępność): Podmieniono \(label) — zmienił się podpis ad-hoc (CDHash). Jeśli używasz blokady Ctrl+Strzałki w trybie CGEventTap, odznacz i zaznacz ponownie grę w: Ustawienia systemowe → Prywatność i ochrona → Dostępność.")
+        DispatchQueue.main.async {
+            var merged = self.accessibilityReminderApps
+            for name in uniqueNames where !merged.contains(name) {
+                merged.append(name)
+            }
+            self.accessibilityReminderApps = merged
+            self.showAccessibilityReminder = true
+        }
+    }
+
     func applyAndSaveAppOptions(_ nextOptions: AppPatchOptions) {
         let prevSingle = appOptions.singleServerMode
         let prevDefault = appOptions.defaultServerId
+        let prevAutoGameApp = appOptions.autoUpdateGameApp
         appOptions = nextOptions
         if nextOptions.singleServerMode {
             selectedId = (nextOptions.defaultServerId == "ultra") ? "ultra" : "long"
@@ -481,6 +539,9 @@ final class LauncherModel: ObservableObject {
             updateMeta { $0.pendingLayoutTransition = dir }
         }
         saveAndApplyAppOptions()
+        if !prevAutoGameApp && nextOptions.autoUpdateGameApp {
+            checkAndApplyGameAppUpdateIfNeeded(forceRefresh: true, isManual: false)
+        }
     }
 
     func saveAndApplyAppOptions() {
@@ -490,7 +551,7 @@ final class LauncherModel: ObservableObject {
         do {
             let data = try enc.encode(optsSnapshot)
             try data.write(to: optionsMetaURL, options: .atomic)
-            log("Zapisano ustawienia (mysz=\(optsSnapshot.fixMouseScaling ? "ON" : "OFF"), MC/XLog=\(optsSnapshot.customMcForceExit ? "ON" : "OFF"), Ctrl↔Cmd=\(optsSnapshot.swapCtrlCmd ? "ON" : "OFF"), rotCtrl=\(optsSnapshot.rotateCtrlOnly ? "ON" : "OFF"), sepHK=\(optsSnapshot.separateHotkeyMods ? "ON" : "OFF"), ⌘Text=\(optsSnapshot.keepCmdTextShortcuts ? "ON" : "OFF"), ⌃Text=\(optsSnapshot.allowCtrlTextShortcuts ? "ON" : "OFF"), Ctrl+Strzałki=\(optsSnapshot.blockCtrlArrows ? "ON" : "OFF"), autoClose=\(optsSnapshot.autoCloseOnPlay ? "ON" : "OFF"), relaunch=\(optsSnapshot.relaunchOnClientsClosed ? "ON" : "OFF"), reactivate=\(optsSnapshot.reactivateOnClientsClosed ? "ON" : "OFF"), autoUpd=\(optsSnapshot.autoCheckLauncherUpdates ? "ON" : "OFF"), barbelLong=\(optsSnapshot.enableBarbelModsLong ? "ON" : "OFF"), barbelUltra=\(optsSnapshot.enableBarbelModsUltra ? "ON" : "OFF"), def=\(optsSnapshot.defaultServerId), single=\(optsSnapshot.singleServerMode ? "ON" : "OFF"))")
+            log("Zapisano ustawienia (mysz=\(optsSnapshot.fixMouseScaling ? "ON" : "OFF"), MC/XLog=\(optsSnapshot.customMcForceExit ? "ON" : "OFF"), Ctrl↔Cmd=\(optsSnapshot.swapCtrlCmd ? "ON" : "OFF"), rotCtrl=\(optsSnapshot.rotateCtrlOnly ? "ON" : "OFF"), sepHK=\(optsSnapshot.separateHotkeyMods ? "ON" : "OFF"), ⌘Text=\(optsSnapshot.keepCmdTextShortcuts ? "ON" : "OFF"), ⌃Text=\(optsSnapshot.allowCtrlTextShortcuts ? "ON" : "OFF"), Ctrl+Strzałki=\(optsSnapshot.blockCtrlArrows ? "ON" : "OFF"), autoClose=\(optsSnapshot.autoCloseOnPlay ? "ON" : "OFF"), relaunch=\(optsSnapshot.relaunchOnClientsClosed ? "ON" : "OFF"), reactivate=\(optsSnapshot.reactivateOnClientsClosed ? "ON" : "OFF"), autoUpd=\(optsSnapshot.autoCheckLauncherUpdates ? "ON" : "OFF"), autoGameApp=\(optsSnapshot.autoUpdateGameApp ? "ON" : "OFF"), barbelLong=\(optsSnapshot.enableBarbelModsLong ? "ON" : "OFF"), barbelUltra=\(optsSnapshot.enableBarbelModsUltra ? "ON" : "OFF"), def=\(optsSnapshot.defaultServerId), single=\(optsSnapshot.singleServerMode ? "ON" : "OFF"))")
         } catch {
             log("BŁĄD zapisu launcher_mac_options.json: \(error.localizedDescription)")
         }
@@ -500,10 +561,30 @@ final class LauncherModel: ObservableObject {
             launcherUpdateError = nil
         }
 
+        if !optsSnapshot.autoUpdateGameApp {
+            gameAppUpdateLock.lock()
+            deferredGameAppManifest = nil
+            gameAppUpdateLock.unlock()
+            templateManifestLock.lock()
+            cachedRemoteTemplateManifest = nil
+            templateManifestLock.unlock()
+            remoteGameAppManifest = nil
+            if !gameAppUpdateStage.isActive {
+                gameAppUpdateStage = .idle
+                gameAppUpdateStatusText = ""
+            }
+        }
+
         for p in profiles {
             writeRuntimeOptionsConfig(for: p)
         }
+        postMacOptionsChangedDarwinNotification()
 
+        guard optsSnapshot.autoUpdateGameApp else {
+            return
+        }
+
+        let runningSnapshot = runningCounts
         DispatchQueue.global(qos: .userInitiated).async {
             if self.isBusyNow() {
                 self.log("Inna operacja w toku — pomijam weryfikację/przebudowę .app po zmianie opcji.")
@@ -514,6 +595,12 @@ final class LauncherModel: ObservableObject {
                 if self.isBusyNow() {
                     self.log("Inna operacja w toku — pomijam weryfikację/przebudowę \(p.appName).")
                     return
+                }
+                let isRunning = (runningSnapshot[p.id] ?? 0) > 0
+                    || !NSRunningApplication.runningApplications(withBundleIdentifier: p.bundleId).isEmpty
+                if isRunning {
+                    self.log("Pominięto weryfikację/przebudowę \(p.appName) — okno gry jest uruchomione (opcje przeładowane na żywo).")
+                    continue
                 }
                 let dir = self.folderURL(for: p)
                 if fm.fileExists(atPath: dir.appendingPathComponent("init.lua").path) {
