@@ -36,6 +36,12 @@ struct ProtectionRuleSet: Codable, Equatable {
     ]
 
 
+    static func isLegacyBarbelPattern(_ pattern: String) -> Bool {
+        let key = normalizeProtectionPattern(pattern).lowercased()
+        return key == "mods/game_barbel"
+            || key.hasPrefix("mods/game_barbel/")
+    }
+
     static func isBarbelModsPattern(_ pattern: String) -> Bool {
         let key = normalizeProtectionPattern(pattern).lowercased()
         return key == "mods/xxxotsrc.lua"
@@ -134,7 +140,7 @@ struct ProtectionRuleSet: Codable, Equatable {
         for raw in self.doNotModify + ProtectionRuleSet.builtInDefaults.doNotModify {
             let norm = normalizeProtectionPattern(raw)
             let key = norm.lowercased()
-            if !norm.isEmpty && seenMod.insert(key).inserted {
+            if !norm.isEmpty && !ProtectionRuleSet.isLegacyBarbelPattern(norm) && seenMod.insert(key).inserted {
                 result.doNotModify.append(norm)
             }
         }
@@ -142,7 +148,7 @@ struct ProtectionRuleSet: Codable, Equatable {
             let norm = normalizeProtectionPattern(raw)
             let key = norm.lowercased()
             // Nie duplikuj w doNotDelete ścieżki, która już jest w doNotModify
-            if !norm.isEmpty && !seenMod.contains(key) && seenDel.insert(key).inserted {
+            if !norm.isEmpty && !ProtectionRuleSet.isLegacyBarbelPattern(norm) && !seenMod.contains(key) && seenDel.insert(key).inserted {
                 result.doNotDelete.append(norm)
             }
         }

@@ -5,11 +5,11 @@ import path from 'path';
 import { defineConfig } from 'vite';
 
 const pkg = JSON.parse(
-  fs.readFileSync(path.resolve(__dirname, 'package.json'), 'utf-8')
+  fs.readFileSync(path.resolve(import.meta.dirname, 'package.json'), 'utf-8')
 ) as { version: string };
 const appVersion = String(pkg.version || '0.0.0-dev').replace(/^v/i, '').trim() || '0.0.0-dev';
 
-const sharedAssetsDir = path.resolve(__dirname, '../assets');
+const sharedAssetsDir = path.resolve(import.meta.dirname, '../assets');
 const assetMimeTypes: Record<string, string> = {
   '.png': 'image/png',
   '.jpg': 'image/jpeg',
@@ -138,7 +138,7 @@ export default defineConfig({
       apply: 'build',
       closeBundle(error?: Error): void {
         if (error) return;
-        const distDir = path.resolve(__dirname, 'dist');
+        const distDir = path.resolve(import.meta.dirname, 'dist');
         const distAssets = path.resolve(distDir, 'assets');
         if (fs.existsSync(distDir) && fs.existsSync(sharedAssetsDir)) {
           fs.cpSync(sharedAssetsDir, distAssets, { recursive: true, force: true });
@@ -150,7 +150,7 @@ export default defineConfig({
   resolve: {
     dedupe: ['react', 'react-dom'],
     alias: {
-      '@': path.resolve(__dirname, '.'),
+      '@': path.resolve(import.meta.dirname, '.'),
     },
   },
   server: {

@@ -129,3 +129,11 @@ Ekran ustawień (`InlineSettingsView.tsx`) odpowiada układowi z macOS (**cztery
   `npm install && npx tauri dev`
 * **Automatyczny build w chmurze (bez Windowsa lokalnie):**
   Wypchnięcie zmian na gałąź `main` (lub tag `v*`) uruchamia `.github/workflows/release.yml` i udostępnia gotowy `XXXOTS-Launcher.exe` (oraz paczkę macOS `.app`) w zakładce **Actions / Releases**.
+
+## 9. Standardy CI i Zero-Warnings (na przyszłość)
+
+Aby buildy w GitHub Actions przechodziły czysto (0 błędów i 0 ostrzeżeń):
+* **GitHub Actions na Node.js 24:** w workflowach (`.github/workflows/*.yml`) używać wyłącznie akcji działających natywnie na Node 24 (`actions/checkout@v5`, `actions/setup-node@v5`, `actions/cache@v5`, `actions/upload-artifact@v6`, `actions/download-artifact@v7`) — nigdy starszych wersji na przestarzałym Node 20.
+* **Vite 8+ (`configLoader: 'native'`):** w `vite.config.ts` używać wyłącznie `import.meta.dirname` zamiast CommonJS-owego `__dirname`.
+* **Rust (`cargo test` / `cargo build`):** nie zostawiać nieużywanych stałych, funkcji ani importów (`dead_code` / `unused_*`) — build musi przechodzić z zerem ostrzeżeń kompilatora `rustc`.
+* **Konteksty YAML w GitHub Actions:** nigdy nie używać `${{ runner.* }}` na poziomie `jobs.<id>.env` — ścieżki zależne od `RUNNER_TEMP` eksportować w pierwszym kroku przez `$GITHUB_ENV`.

@@ -196,7 +196,7 @@ jobs:
 
       - name: Cache vcpkg binary archives (without buildtrees/downloads)
         if: ${{ inputs.force_clean_cache != true }}
-        uses: actions/cache@v4
+        uses: actions/cache@v5
         with:
           path: ${{ runner.temp }}/vcpkg-bincache
           key: vcpkg-bin-${{ runner.os }}-${{ runner.arch }}-${{ steps.upstream.outputs.vcpkg_triplet }}-mac${{ steps.upstream.outputs.macos_deployment_target }}-${{ steps.upstream.outputs.vcpkg_baseline }}-${{ steps.upstream.outputs.otclient_commit }}-${{ steps.deps.outputs.deps_hash }}-v1
@@ -206,7 +206,7 @@ jobs:
 
       - name: Cache ccache (max 2 GB)
         if: ${{ inputs.force_clean_cache != true }}
-        uses: actions/cache@v4
+        uses: actions/cache@v5
         with:
           path: ${{ runner.temp }}/ccache
           key: ccache-${{ runner.os }}-${{ runner.arch }}-${{ steps.upstream.outputs.vcpkg_triplet }}-mac${{ steps.upstream.outputs.macos_deployment_target }}-${{ steps.upstream.outputs.vcpkg_baseline }}-${{ steps.upstream.outputs.otclient_commit }}-${{ steps.deps.outputs.deps_hash }}-v1
@@ -251,14 +251,14 @@ jobs:
 
       - name: Save fresh vcpkg binary cache (force_clean_cache)
         if: ${{ inputs.force_clean_cache == true }}
-        uses: actions/cache/save@v4
+        uses: actions/cache/save@v5
         with:
           path: ${{ runner.temp }}/vcpkg-bincache
           key: vcpkg-bin-${{ runner.os }}-${{ runner.arch }}-${{ steps.upstream.outputs.vcpkg_triplet }}-mac${{ steps.upstream.outputs.macos_deployment_target }}-${{ steps.upstream.outputs.vcpkg_baseline }}-${{ steps.upstream.outputs.otclient_commit }}-${{ steps.deps.outputs.deps_hash }}-clean-${{ github.run_id }}
 
       - name: Save fresh ccache (force_clean_cache)
         if: ${{ inputs.force_clean_cache == true }}
-        uses: actions/cache/save@v4
+        uses: actions/cache/save@v5
         with:
           path: ${{ runner.temp }}/ccache
           key: ccache-${{ runner.os }}-${{ runner.arch }}-${{ steps.upstream.outputs.vcpkg_triplet }}-mac${{ steps.upstream.outputs.macos_deployment_target }}-${{ steps.upstream.outputs.vcpkg_baseline }}-${{ steps.upstream.outputs.otclient_commit }}-${{ steps.deps.outputs.deps_hash }}-clean-${{ github.run_id }}
@@ -319,7 +319,7 @@ jobs:
           PYEOF
 
       - name: Upload build artifacts (OTClientTemplate.app.zip + mac_client.json)
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v6
         with:
           name: macos-game-engine-${{ steps.manifest.outputs.version }}-${{ steps.manifest.outputs.arch }}
           path: |

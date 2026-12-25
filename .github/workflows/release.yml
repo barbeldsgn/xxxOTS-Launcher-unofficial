@@ -6,6 +6,7 @@ on:
       - main
     paths:
       - 'CHANGELOG.md'
+  workflow_dispatch:
 
 permissions:
   contents: write
@@ -140,7 +141,7 @@ jobs:
           Get-ChildItem release-artifacts | Select-Object Name, Length
 
       - name: Upload Windows artifacts
-        uses: actions/upload-artifact@v5
+        uses: actions/upload-artifact@v6
         with:
           name: XXXOTS-Launcher-Windows
           path: WINDOWS-Launcher/release-artifacts/*
@@ -328,7 +329,7 @@ jobs:
           ls -lh "${ZIP_OUT}" "${INDEX_OUT}"
 
       - name: Upload macOS artifacts
-        uses: actions/upload-artifact@v5
+        uses: actions/upload-artifact@v6
         with:
           name: XXXOTS-Launcher-macOS
           path: |
@@ -358,14 +359,14 @@ jobs:
 
       - name: Download macOS artifact
         if: needs.resolve-versions.outputs.build_macos == 'true'
-        uses: actions/download-artifact@v5
+        uses: actions/download-artifact@v7
         with:
           name: XXXOTS-Launcher-macOS
           path: release-macos
 
       - name: Download Windows artifact
         if: needs.resolve-versions.outputs.build_windows == 'true'
-        uses: actions/download-artifact@v5
+        uses: actions/download-artifact@v7
         with:
           name: XXXOTS-Launcher-Windows
           path: release-windows

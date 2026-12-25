@@ -21,8 +21,6 @@ use uuid::Uuid;
 
 pub const LAUNCHER_MANIFEST_URL: &str =
     "https://github.com/barbeldsgn/xxxOTS-Launcher-unofficial/releases/latest/download/launcher-manifest.json";
-pub const LAUNCHER_RELEASES_URL: &str =
-    "https://github.com/barbeldsgn/xxxOTS-Launcher-unofficial/releases";
 
 const MAX_MANIFEST_BYTES: usize = 2 * 1024 * 1024;
 const MAX_LAUNCHER_BINARY_BYTES: u64 = 128 * 1024 * 1024;

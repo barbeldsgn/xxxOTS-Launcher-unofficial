@@ -32,7 +32,7 @@
   * Klient `RangeHTTPClient` korzysta z efemerycznej konfiguracji `URLSession`, weryfikuje zakres odpowiedzi `Content-Range` (`ExpectedRange`), egzekwuje twarde limity rozmiaru (`maxBytes`: m.in. `maxLauncherManifestBytes = 1 MB`, `maxLauncherZipBytes = 512 MB`, `maxBarbelModsManifestBytes = 2 MB`, `maxBarbelModsFileBytes = 64 MB`, `maxGunzipSize = 256 MB`, `maxTemplateZipSize = 512 MB`) oraz czysto zwalnia sesje (`finishTasksAndInvalidate()`).
   * Zapisy plików i podmiany paczek odbywają się atomowo (`options: .atomic`, `FileManager.replaceItemAt`) z kopią zapasową i automatycznym rollbackiem przy wymianie `.app`, a sumy SHA-256 liczone są strumieniowo w blokach 1 MB z `autoreleasepool` (`sha256File`). Formatowanie dat (`DateFormatters`) jest chronione przez `NSLock` z lokalizacją `en_US_POSIX`.
 * **Deterministyczne rozwiązywanie szablonu `OTClientTemplate.app.zip` (kanał Pre-release `game-release`):**
-  * Stała konfiguracyjna `Tuning.macClientManifestURL` w `_mac_launcher_src/Core/Tuning.swift` wskazuje domyślnie na stały, płaski tag Pre-release `game-release` (`https://github.com/barbeldsgn/xxxots-launcher/releases/download/game-release/mac_client.json`), z możliwością lokalnego nadpisania zmienną środowiskową `XXXOTS_MAC_CLIENT_JSON_URL`:
+  * Stała konfiguracyjna `Tuning.macClientManifestURL` w `_mac_launcher_src/Core/Tuning.swift` wskazuje domyślnie na stały, płaski tag Pre-release `game-release` (`https://github.com/barbeldsgn/xxxOTS-Launcher-unofficial/releases/download/game-release/mac_client.json`), z możliwością lokalnego nadpisania zmienną środowiskową `XXXOTS_MAC_CLIENT_JSON_URL`:
     ```json
     {
       "version": "1.0.0",
@@ -41,7 +41,7 @@
       "minMacOS": "14.0",
       "otclientCommit": "bce8cd213cf2e309137f3be5d4431a562626971c",
       "patchesSha256": "...",
-      "templateUrl": "https://github.com/barbeldsgn/xxxots-launcher/releases/download/game-release/OTClientTemplate.app.zip",
+      "templateUrl": "https://github.com/barbeldsgn/xxxOTS-Launcher-unofficial/releases/download/game-release/OTClientTemplate.app.zip",
       "templateSha256": "...",
       "templateSize": 42000000
     }
@@ -128,3 +128,9 @@ Ekran ustawień (`InlineOptionsView`) posiada **cztery zakładki w jednym rzędz
 
 * **Modele i sieć:** `launcherAppVersion`, `LauncherConfigJSON`, `OTClientConfigJSON`, `FileManifestJSON`, `RemoteFileEntry`, `BarbelModsManifestJSON`, `BarbelModsFileEntry`, `BarbelModsLocalState`, `isAllowedBarbelModsURL`, `normalizeBarbelModsRelPath`, `sanitizeRelativePath`, `validatedMacClientURL`, `barbelModsUpdateScopeSummary`, `MacClientManifestJSON` (`version`, `buildDate`, `arch`, `minMacOS`, `otclientCommit`, `patchesSha256`, `templateUrl`, `templateSha256`, `templateSize`, `supportedExeSha256`), `GameAppUpdateStage`, `SupportedExeSha256Value`, `LauncherManifestJSON`, `LauncherMacOSAssetJSON` (`version`, `zipSize`), `LauncherUpdateInfo` (`downloadBytes`), `PendingUpdateCelebration`, `LauncherStartupPhase`, `MacMetaJSON` (z wstecznie kompatybilnym `decodeIfPresent`, w tym pola wersji/daty szablonu `.app` i `pendingLayoutTransition`), `AppPatchOptions` (`singleServerMode`, `autoUpdateGameApp`, `enableBarbelModsLong`, `enableBarbelModsUltra`), `ServerRuntimeState` (`onlinePlayers`, `barbelModsError`, pola delta BarbelMods), `ProtectionRuleSet` (v4), `RunningClientBreakdown`, `matchesProtectionGlob`, `RangeBatch` (grupowanie do 8 MB, max przerwa 64 KB), `DateFormatters`, `gunzipInMemory`, `inflateRawDeflate`, `sha256File`.
 * **Kontroler i UI:** `LauncherModel` (`runStartupCheck`, `checkForLauncherUpdate`, `applyLauncherUpdate`, `skipLauncherUpdate`, `cancelLauncherUpdate`, `reopenLauncherUpdateScreen`, `refreshAll`, `invalidateRefreshGeneration`, `refreshOnlinePlayers`, `applyAndSaveAppOptions`, `postMacOptionsChangedDarwinNotification`, `clearPendingLayoutTransition`, `updateFiles`, `hasBarbelModsLeftovers`, `disableBarbelModsAndCleanup`, `resolveActiveTemplate`, `fetchRemoteClientManifest`, `ensureRemoteTemplateDownloaded`, `checkAndApplyGameAppUpdateIfNeeded`, `performAnimatedGameAppUpdate`, `applyDeferredGameAppUpdateIfReady`, `syncBuild`, `launchClient(for:cleanMode:)`, `uninstallClient`, `fullUninstall`, `saveLocalProtectionRules`, `openLocalProtectionFile`, `openAccessibilitySettings`, `dismissAccessibilityReminder`, `verifyAppBundleHealth`, `ensureHealthyApp`), `ContentView`, `LauncherSelfUpdateOverlayView`, `ServerTileView`, `SingleServerMainView`, `SingleServerTelemetryDockView`, `OnlinePlayersBadgeView`, `LayoutDissolveParticlesView`, `SingleSwitchParticlesView`, `MainActionButtonView`, `NonDraggableClickNSView` / `NativeClickOverlay` (obsługa LPM + PPM), `ExeProgressBarView`, `InlineOptionsView`, `SaveHeroButtonView`, `WindowConfigurator`.
+
+## 8. Standardy CI i Zero-Warnings (na przyszłość)
+
+* **GitHub Actions na Node.js 24:** w `.github/workflows/*.yml` używać wyłącznie wersji akcji na Node 24 (`actions/checkout@v5`, `actions/setup-node@v5`, `actions/cache@v5`, `actions/upload-artifact@v6`, `actions/download-artifact@v7`).
+* **Konteksty YAML w GitHub Actions:** nigdy nie używać `${{ runner.* }}` ani `${{ steps.* }}` w job-level `env:` — ścieżki z `${RUNNER_TEMP}` eksportować do `$GITHUB_ENV` w pierwszym kroku.
+* **Spójność metod Swift (`ProtectionRuleSet` / modele):** po usunięciu lub zmianie dowolnej metody w `Core/` zawsze przeskanować całe `MACOS-Launcher/_mac_launcher_src/` przed commitem (a workflow `build-macos-game-engine.yml` automatycznie weryfikuje pełną kompilację wszystkich plików `.swift` w ~15 s w kroku Fail-Fast).
