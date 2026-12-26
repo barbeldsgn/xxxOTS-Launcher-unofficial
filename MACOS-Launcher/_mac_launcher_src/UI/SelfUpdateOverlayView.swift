@@ -237,20 +237,10 @@ struct LauncherSelfUpdateOverlayView: View {
     @State private var celebScale: CGFloat = 0.84
     @State private var celebRingExpand: CGFloat = 0
     @State private var celebRingOpacity: Double = 0
-    @State private var celebRing2Expand: CGFloat = 0
-    @State private var celebRing2Opacity: Double = 0
-    @State private var heroLogoScale: CGFloat = 1.0
-    @State private var heroRing1Expand: CGFloat = 0
-    @State private var heroRing1Opacity: Double = 0
-    @State private var heroRing2Expand: CGFloat = 0
-    @State private var heroRing2Opacity: Double = 0
-    @State private var heroRingIsSuccess = false
     private static let shineTimer = Timer.publish(every: 4.8, on: .main, in: .common).autoconnect()
 
     private let actionWidth: CGFloat = 312
     private let actionHeight: CGFloat = 60
-    private let heroLogoSize: CGFloat = 216
-    private let celebrationLogoSize: CGFloat = 210
 
     private var accentColor: Color {
         isUltraTheme ? Color(red: 0.545, green: 0.890, blue: 0.227) : Color(red: 0.94, green: 0.72, blue: 0.28)
@@ -291,7 +281,6 @@ struct LauncherSelfUpdateOverlayView: View {
         instant.disablesAnimations = true
         withTransaction(instant) { shineOffset = -220 }
         withAnimation(.easeInOut(duration: 0.95)) { shineOffset = 250 }
-        triggerHeroLogoBurst(successStyle: false, withPop: false)
     }
 
     private func triggerHoverSweep() {
@@ -302,48 +291,9 @@ struct LauncherSelfUpdateOverlayView: View {
         withAnimation(.easeOut(duration: 0.48)) { hoverSweepOffset = 250 }
     }
 
-    private func triggerHeroLogoBurst(successStyle: Bool, withPop: Bool) {
-        guard animOn else { return }
-        var instant = Transaction()
-        instant.disablesAnimations = true
-        withTransaction(instant) {
-            heroRingIsSuccess = successStyle
-            heroRing1Expand = 0
-            heroRing1Opacity = successStyle ? 0.96 : 0.95
-            heroRing2Expand = 0
-            heroRing2Opacity = 0.0
-            if withPop {
-                heroLogoScale = 0.82
-            }
-        }
-        if withPop {
-            withAnimation(.spring(response: 0.52, dampingFraction: 0.64)) {
-                heroLogoScale = 1.0
-            }
-        }
-        withAnimation(.timingCurve(0.16, 1.0, 0.3, 1.0, duration: 1.05)) {
-            heroRing1Expand = successStyle ? 64 : 58
-            heroRing1Opacity = 0.0
-        }
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.14) {
-            guard self.animOn else { return }
-            var instant2 = Transaction()
-            instant2.disablesAnimations = true
-            withTransaction(instant2) {
-                heroRing2Expand = 0
-                heroRing2Opacity = successStyle ? 0.72 : 0.64
-            }
-            withAnimation(.timingCurve(0.16, 1.0, 0.3, 1.0, duration: 0.92)) {
-                heroRing2Expand = successStyle ? 46 : 42
-                heroRing2Opacity = 0.0
-            }
-        }
-    }
-
     private func triggerCompletedCelebration() {
         guard animOn else { return }
         fireShockwave(successStyle: true)
-        triggerHeroLogoBurst(successStyle: true, withPop: true)
         completedCheckPop = true
         var instant = Transaction()
         instant.disablesAnimations = true
@@ -435,15 +385,9 @@ struct LauncherSelfUpdateOverlayView: View {
                 checkPulse = true
             }
             if phase == .celebration {
-                var instant = Transaction()
-                instant.disablesAnimations = true
-                withTransaction(instant) {
-                    celebScale = 0.82
-                    celebRingExpand = 0
-                    celebRingOpacity = 0.95
-                    celebRing2Expand = 0
-                    celebRing2Opacity = 0.0
-                }
+                celebScale = 0.82
+                celebRingExpand = 0
+                celebRingOpacity = 0.95
                 withAnimation(.spring(response: 0.52, dampingFraction: 0.64)) {
                     celebScale = 1.0
                 }
@@ -451,37 +395,12 @@ struct LauncherSelfUpdateOverlayView: View {
                     celebRingExpand = 64
                     celebRingOpacity = 0.0
                 }
-                DispatchQueue.main.asyncAfter(deadline: .now() + 0.14) {
-                    guard self.animOn, self.phase == .celebration else { return }
-                    var instant2 = Transaction()
-                    instant2.disablesAnimations = true
-                    withTransaction(instant2) {
-                        celebRing2Expand = 0
-                        celebRing2Opacity = 0.64
-                    }
-                    withAnimation(.timingCurve(0.16, 1.0, 0.3, 1.0, duration: 0.92)) {
-                        celebRing2Expand = 44
-                        celebRing2Opacity = 0.0
-                    }
-                }
-            } else if phase == .updateAvailable {
-                triggerHeroLogoBurst(successStyle: false, withPop: true)
-            } else {
-                heroLogoScale = 1.0
-                if !isCompletedStage {
-                    heroRing1Opacity = 0.0
-                    heroRing2Opacity = 0.0
-                }
             }
         } else {
             idleGlow = false
             checkPulse = false
             celebScale = 1.0
             celebRingOpacity = 0.0
-            celebRing2Opacity = 0.0
-            heroLogoScale = 1.0
-            heroRing1Opacity = 0.0
-            heroRing2Opacity = 0.0
         }
     }
 
@@ -532,711 +451,8 @@ struct LauncherSelfUpdateOverlayView: View {
 
     var body: some View {
         ZStack {
-            // Tlo domyslnego serwera + przyciemnienie / rozmycie
-            if let bg = FastAssetCache.shared.image(isUltraTheme ? "background_ultra.jpg" : "background.jpg", maxPixel: 1760) {
-                Image(nsImage: bg)
-                    .resizable()
-                    .scaledToFill()
-                    .frame(width: 880, height: 520)
-                    .clipped()
-                    .blur(radius: animOn ? (phase == .checking || phase == .offline ? 7 : 3.5) : 0)
-                    .scaleEffect(1.04)
-            } else {
-                Color.black
-            }
-
-            RadialGradient(
-                colors: [
-                    Color.black.opacity(phase == .offline ? 0.58 : 0.42),
-                    Color.black.opacity(0.84)
-                ],
-                center: .center,
-                startRadius: 80,
-                endRadius: 520
-            )
-
-            // Tresc poszczegolnych faz
-            Group {
-                switch phase {
-                case .celebration:
-                    VStack(spacing: 14) {
-                        ZStack {
-                            if animOn && celebRingOpacity > 0.005 {
-                                Circle()
-                                    .stroke(accentWarmGlow.opacity(celebRingOpacity), lineWidth: 2.6)
-                                    .frame(width: celebrationLogoSize + celebRingExpand * 2, height: celebrationLogoSize + celebRingExpand * 2)
-                                    .blur(radius: 0.6)
-                                    .allowsHitTesting(false)
-                            }
-                            if animOn && celebRing2Opacity > 0.005 {
-                                Circle()
-                                    .stroke(accentColor.opacity(celebRing2Opacity), lineWidth: 1.8)
-                                    .frame(width: celebrationLogoSize + celebRing2Expand * 2, height: celebrationLogoSize + celebRing2Expand * 2)
-                                    .blur(radius: 0.4)
-                                    .allowsHitTesting(false)
-                            }
-                            launcherIconView(size: celebrationLogoSize, dimmed: false, glowing: true)
-                                .scaleEffect(celebScale)
-                        }
-                        .frame(width: celebrationLogoSize, height: celebrationLogoSize)
-
-                        Text("AKTUALIZACJA ZAKOŃCZONA")
-                            .font(.system(size: 10.5, weight: .black))
-                            .tracking(1.6)
-                            .foregroundColor(accentColor)
-                            .padding(.horizontal, 10)
-                            .padding(.vertical, 3.5)
-                            .background(accentColor.opacity(0.14))
-                            .overlay(
-                                RoundedRectangle(cornerRadius: 4)
-                                    .stroke(accentColor.opacity(0.45), lineWidth: 1)
-                            )
-                            .cornerRadius(4)
-
-                        Text("Zaktualizowano do v\(celebrationVersion)!")
-                            .font(.system(size: 24, weight: .black))
-                            .foregroundColor(.white)
-                            .shadow(color: .black.opacity(0.75), radius: 6, y: 2)
-
-                        Text("Uruchamianie launchera...")
-                            .font(.system(size: 12, weight: .medium))
-                            .foregroundColor(.white.opacity(0.68))
-                    }
-
-                case .checking:
-                    VStack(spacing: 16) {
-                        ZStack {
-                            Circle()
-                                .stroke(accentColor.opacity(0.22), lineWidth: 2)
-                                .frame(width: 144, height: 144)
-                            if animOn {
-                                Circle()
-                                    .trim(from: 0.0, to: 0.34)
-                                    .stroke(accentWarmGlow, style: StrokeStyle(lineWidth: 2.6, lineCap: .round))
-                                    .frame(width: 144, height: 144)
-                                    .rotationEffect(.degrees(checkPulse ? 360 : 0))
-                                    .animation(.linear(duration: 1.25).repeatForever(autoreverses: false), value: checkPulse)
-                            }
-                            launcherIconView(size: 116, dimmed: false, glowing: true)
-                                .scaleEffect(animOn && checkPulse ? 1.03 : 0.99)
-                        }
-
-                        VStack(spacing: 5) {
-                            Text("Sprawdzanie połączenia i aktualizacji...")
-                                .font(.system(size: 15, weight: .bold))
-                                .foregroundColor(.white.opacity(0.94))
-                            Text("XXXOTS Launcher • v\(Tuning.currentLauncherVersion)")
-                                .font(.system(size: 11, weight: .medium, design: .monospaced))
-                                .foregroundColor(.white.opacity(0.50))
-                        }
-                    }
-
-                case .offline:
-                    VStack(spacing: 15) {
-                        ZStack(alignment: .bottomTrailing) {
-                            launcherIconView(size: 112, dimmed: true, glowing: false)
-                            Image(systemName: "wifi.slash")
-                                .font(.system(size: 16, weight: .bold))
-                                .foregroundColor(Color(red: 1.0, green: 0.45, blue: 0.42))
-                                .padding(7)
-                                .background(Color(red: 0.14, green: 0.08, blue: 0.08).opacity(0.95))
-                                .overlay(Circle().stroke(Color(red: 1.0, green: 0.42, blue: 0.40).opacity(0.75), lineWidth: 1.2))
-                                .clipShape(Circle())
-                                .offset(x: 6, y: 6)
-                        }
-
-                        VStack(spacing: 5) {
-                            Text("Brak połączenia z internetem")
-                                .font(.system(size: 19, weight: .black))
-                                .foregroundColor(.white)
-                            Text("Oczekiwanie na powrót połączenia...")
-                                .font(.system(size: 12.5, weight: .medium))
-                                .foregroundColor(.white.opacity(0.68))
-                        }
-
-                        Button {
-                            onRetryOnline()
-                        } label: {
-                            HStack(spacing: 6) {
-                                Image(systemName: "arrow.clockwise")
-                                    .font(.system(size: 12, weight: .bold))
-                                Text("Sprawdź teraz")
-                                    .font(.system(size: 12.5, weight: .bold))
-                            }
-                            .padding(.horizontal, 14)
-                            .padding(.vertical, 4)
-                        }
-                        .buttonStyle(.borderedProminent)
-                        .tint(isUltraTheme ? .green : .orange)
-                        .controlSize(.regular)
-                        .launcherHover(accentColor)
-                    }
-
-                case .updateAvailable, .updating:
-                    let info = updateInfo
-                    let isUpdating = (phase == .updating)
-                    let isCompleted = isCompletedStage
-                    let isInteractive = (!isUpdating && canWriteBaseDir && !isStartingTransition)
-                    let showError = (!isUpdating && (errorMessage != nil || !canWriteBaseDir))
-                    let effectiveError: String? = errorMessage ?? (!canWriteBaseDir
-                        ? "Brak praw zapisu w katalogu launchera. Przenieś aplikację (np. do Applications) lub pobierz nową wersję ręcznie."
-                        : nil)
-
-                    let plateScale: CGFloat = {
-                        guard animOn else { return 1.0 }
-                        if isPressed && isInteractive { return 0.93 }
-                        if bounceKick { return 1.065 }
-                        if isHovered && isInteractive { return 1.035 }
-                        return 1.0
-                    }()
-
-                    let plateYOffset: CGFloat = {
-                        guard animOn else { return 0 }
-                        if isPressed && isInteractive { return 2.5 }
-                        if isHovered && isInteractive { return -1.5 }
-                        return 0
-                    }()
-
-                    VStack(spacing: 0) {
-                        // Duze logo launchera 216x216 ze stala ramka (fale nigdy nie przesuwaja ukladu)
-                        let heroRingPrimary = heroRingIsSuccess ? completedBorderColor : accentWarmGlow
-                        let heroRingSecondary = heroRingIsSuccess ? completedColor : accentColor
-                        ZStack {
-                            if animOn && heroRing1Opacity > 0.005 {
-                                Circle()
-                                    .stroke(heroRingPrimary.opacity(heroRing1Opacity), lineWidth: heroRingIsSuccess ? 2.8 : 2.6)
-                                    .frame(width: heroLogoSize + heroRing1Expand * 2, height: heroLogoSize + heroRing1Expand * 2)
-                                    .blur(radius: 0.6)
-                                    .allowsHitTesting(false)
-                            }
-                            if animOn && heroRing2Opacity > 0.005 {
-                                Circle()
-                                    .stroke(heroRingSecondary.opacity(heroRing2Opacity), lineWidth: 1.8)
-                                    .frame(width: heroLogoSize + heroRing2Expand * 2, height: heroLogoSize + heroRing2Expand * 2)
-                                    .blur(radius: 0.4)
-                                    .allowsHitTesting(false)
-                            }
-                            launcherIconView(size: heroLogoSize, dimmed: false, glowing: true)
-                                .scaleEffect(heroLogoScale)
-                        }
-                        .frame(width: heroLogoSize, height: heroLogoSize)
-                        .padding(.bottom, 14)
-
-                        // Wspolny slot 312x60 (stala pozycja Y: przycisk <-> pasek postepu <-> ZAKTUALIZOWANO)
-                        ZStack {
-                            // 1) Przycisk "Aktualizuj launcher"
-                            let normalAsset = isUltraTheme ? "button_update_ultra.png" : "button_update.png"
-                            let hoverAsset = isUltraTheme ? "button_hover_update_ultra.png" : "button_hover_update.png"
-
-                            ZStack {
-                                if let img = FastAssetCache.shared.image(isHovered && isInteractive ? hoverAsset : normalAsset) {
-                                    Image(nsImage: img)
-                                        .resizable()
-                                } else {
-                                    RoundedRectangle(cornerRadius: 6)
-                                        .fill(Color(red: 0.14, green: 0.14, blue: 0.15))
-                                }
-
-                                if animOn && !isUpdating && canWriteBaseDir {
-                                    Rectangle()
-                                        .fill(
-                                            LinearGradient(
-                                                colors: [.clear, Color.white.opacity(0.06), Color.white.opacity(0.26), Color.white.opacity(0.06), .clear],
-                                                startPoint: .leading,
-                                                endPoint: .trailing
-                                            )
-                                        )
-                                        .frame(width: 72, height: 128)
-                                        .rotationEffect(.degrees(22))
-                                        .offset(x: shineOffset)
-                                        .allowsHitTesting(false)
-
-                                    Rectangle()
-                                        .fill(
-                                            LinearGradient(
-                                                colors: [.clear, Color.white.opacity(0.08), Color.white.opacity(0.34), Color.white.opacity(0.08), .clear],
-                                                startPoint: .leading,
-                                                endPoint: .trailing
-                                            )
-                                        )
-                                        .frame(width: 56, height: 128)
-                                        .rotationEffect(.degrees(22))
-                                        .offset(x: hoverSweepOffset)
-                                        .allowsHitTesting(false)
-                                }
-
-                                Color.white
-                                    .opacity(impactFlashOpacity)
-                                    .allowsHitTesting(false)
-
-                                HStack(spacing: 9) {
-                                    Image(systemName: "arrow.down.circle.fill")
-                                        .font(.system(size: 18, weight: .bold))
-                                        .foregroundColor(accentColor)
-                                        .scaleEffect(isHovered && isInteractive && animOn ? 1.12 : 1.0)
-                                        .shadow(
-                                            color: isHovered && isInteractive && animOn ? accentWarmGlow.opacity(0.85) : .black.opacity(0.65),
-                                            radius: isHovered && isInteractive && animOn ? 6 : 2
-                                        )
-                                        .animation(animOn ? .spring(response: 0.22, dampingFraction: 0.64) : nil, value: isHovered)
-
-                                    Text("Aktualizuj launcher")
-                                        .font(.system(size: 16.5, weight: .black))
-                                        .foregroundColor(.white)
-                                        .shadow(color: .black.opacity(0.88), radius: 3, y: 1)
-                                }
-                                .allowsHitTesting(false)
-                            }
-                            .frame(width: actionWidth, height: actionHeight)
-                            .clipShape(RoundedRectangle(cornerRadius: 6))
-                            .overlay(
-                                RoundedRectangle(cornerRadius: 6)
-                                    .stroke(
-                                        accentColor.opacity(isHovered && isInteractive ? 0.96 : (idleGlow ? 0.72 : 0.44)),
-                                        lineWidth: isHovered && isInteractive ? 1.9 : 1.3
-                                    )
-                            )
-                            .brightness(isPressed && isInteractive ? -0.06 : (isHovered && isInteractive ? 0.06 : 0.0))
-                            .shadow(
-                                color: accentWarmGlow.opacity(animOn ? (isHovered && isInteractive ? 0.62 : (idleGlow ? 0.46 : 0.24)) : 0.28),
-                                radius: isHovered && isInteractive ? 20 : 12,
-                                y: isHovered && isInteractive ? 3 : 2
-                            )
-                            .scaleEffect(isUpdating ? 0.96 : plateScale)
-                            .offset(y: isUpdating ? 0 : plateYOffset)
-                            .opacity(isUpdating ? 0 : (canWriteBaseDir ? 1 : 0.56))
-                            .animation(
-                                animOn
-                                    ? (isPressed
-                                        ? .easeOut(duration: 0.065)
-                                        : (bounceKick
-                                            ? .spring(response: 0.18, dampingFraction: 0.44)
-                                            : .spring(response: 0.26, dampingFraction: 0.62)))
-                                    : nil,
-                                value: isPressed
-                            )
-                            .animation(animOn ? .spring(response: 0.24, dampingFraction: 0.50) : nil, value: bounceKick)
-                            .animation(animOn ? .spring(response: 0.22, dampingFraction: 0.64) : nil, value: isHovered)
-                            .animation(animOn ? .easeInOut(duration: 0.26) : nil, value: isUpdating)
-                            .allowsHitTesting(false)
-
-                            // 2) Szeroki pasek postepu (bez tla / kafelka)
-                            SelfUpdateWideProgressBarView(
-                                progress: progress,
-                                totalBytes: bytesTotal,
-                                speedMBps: speedMBps,
-                                isDownloadingStage: isDownloadingStage,
-                                isUltra: isUltraTheme,
-                                width: actionWidth,
-                                height: actionHeight
-                            )
-                            .opacity(isUpdating && !isCompleted ? 1 : 0)
-                            .scaleEffect(isUpdating && !isCompleted ? 1.0 : 0.96)
-                            .animation(animOn ? .spring(response: 0.30, dampingFraction: 0.78) : nil, value: isUpdating)
-                            .animation(animOn ? .easeInOut(duration: 0.30) : nil, value: isCompleted)
-                            .allowsHitTesting(false)
-
-                            // 3) Zielony przycisk "ZAKTUALIZOWANO" z ptaszkiem po ukonczeniu
-                            ZStack {
-                                LinearGradient(
-                                    colors: [
-                                        completedColor,
-                                        Color(red: 0.08, green: 0.50, blue: 0.24)
-                                    ],
-                                    startPoint: .top,
-                                    endPoint: .bottom
-                                )
-
-                                VStack(spacing: 0) {
-                                    Rectangle()
-                                        .fill(Color.white.opacity(0.22))
-                                        .frame(height: actionHeight * 0.42)
-                                    Spacer(minLength: 0)
-                                }
-
-                                if animOn {
-                                    Rectangle()
-                                        .fill(
-                                            LinearGradient(
-                                                colors: [.clear, Color.white.opacity(0.18), Color.white.opacity(0.60), Color.white.opacity(0.18), .clear],
-                                                startPoint: .leading,
-                                                endPoint: .trailing
-                                            )
-                                        )
-                                        .frame(width: 72, height: 128)
-                                        .rotationEffect(.degrees(22))
-                                        .offset(x: completedShineOffset)
-                                        .allowsHitTesting(false)
-                                }
-
-                                HStack(spacing: 9) {
-                                    Image(systemName: "checkmark.circle.fill")
-                                        .font(.system(size: 22, weight: .bold))
-                                        .scaleEffect(completedCheckPop ? 1.28 : 1.0)
-                                    Text("ZAKTUALIZOWANO")
-                                        .font(.system(size: 16.5, weight: .black))
-                                        .tracking(0.8)
-                                }
-                                .foregroundColor(.white)
-                                .shadow(color: .black.opacity(0.50), radius: 3, y: 1)
-                                .scaleEffect(isCompleted ? 1.0 : 0.80)
-                            }
-                            .frame(width: actionWidth, height: actionHeight)
-                            .clipShape(RoundedRectangle(cornerRadius: 6))
-                            .overlay(
-                                RoundedRectangle(cornerRadius: 6)
-                                    .stroke(completedBorderColor.opacity(0.96), lineWidth: 1.9)
-                            )
-                            .shadow(color: completedColor.opacity(0.72), radius: 20, y: 2)
-                            .opacity(isCompleted ? 1 : 0)
-                            .scaleEffect(isCompleted ? 1.0 : 0.94)
-                            .animation(animOn ? .spring(response: 0.34, dampingFraction: 0.72) : nil, value: isCompleted)
-                            .allowsHitTesting(false)
-
-                            // Podwojna fala uderzeniowa (klikniecie / sukces)
-                            let waveColor = waveIsSuccess ? completedBorderColor : accentWarmGlow
-                            let waveSecondary = waveIsSuccess ? completedColor : accentColor
-                            if animOn && wave1Opacity > 0.005 {
-                                RoundedRectangle(cornerRadius: 8)
-                                    .stroke(waveColor.opacity(wave1Opacity), lineWidth: waveIsSuccess ? 2.6 : 2.2)
-                                    .frame(width: actionWidth + wave1Expand * 2, height: actionHeight + wave1Expand * 1.35)
-                                    .blur(radius: 0.8)
-                                    .allowsHitTesting(false)
-                            }
-                            if animOn && wave2Opacity > 0.005 {
-                                RoundedRectangle(cornerRadius: 8)
-                                    .stroke(waveSecondary.opacity(wave2Opacity), lineWidth: 1.6)
-                                    .frame(width: actionWidth + wave2Expand * 2, height: actionHeight + wave2Expand * 1.35)
-                                    .blur(radius: 0.5)
-                                    .allowsHitTesting(false)
-                            }
-
-                            // Natywna warstwa klikniecia (taktilny press/release bez opoznien SwiftUI)
-                            if !isUpdating {
-                                NativeClickOverlay(
-                                    isEnabled: isInteractive,
-                                    onClick: {
-                                        handleStartUpdateTap()
-                                    },
-                                    onRightClick: nil,
-                                    onHoverChange: { hovering in
-                                        isHovered = hovering
-                                        if hovering {
-                                            triggerHoverSweep()
-                                        }
-                                    },
-                                    onPressChange: { pressed in
-                                        isPressed = pressed
-                                    }
-                                )
-                                .frame(width: actionWidth, height: actionHeight)
-                            }
-                        }
-                        .frame(width: actionWidth, height: actionHeight)
-
-                        // Stala strefa podpisow 72pt pod przyciskiem / paskiem (0px skoku miedzy stanami)
-                        VStack(spacing: 5) {
-                            if isCompleted {
-                                HStack(spacing: 5) {
-                                    Text("Restart launchera za")
-                                        .font(.system(size: 13.5, weight: .bold))
-                                        .foregroundColor(completedBorderColor)
-                                    Text("\(restartCountdown)...")
-                                        .font(.system(size: 16, weight: .black, design: .rounded))
-                                        .monospacedDigit()
-                                        .foregroundColor(.white)
-                                        .scaleEffect(countdownPop && animOn ? 1.28 : 1.0)
-                                        .animation(animOn ? .spring(response: 0.22, dampingFraction: 0.55) : nil, value: countdownPop)
-                                }
-                                .shadow(color: .black.opacity(0.92), radius: 3, y: 1)
-                                .shadow(color: completedColor.opacity(0.45), radius: 8)
-
-                                Rectangle()
-                                    .fill(
-                                        LinearGradient(
-                                            colors: [.clear, activeDividerColor.opacity(0.55), .clear],
-                                            startPoint: .leading,
-                                            endPoint: .trailing
-                                        )
-                                    )
-                                    .frame(width: 248, height: 1)
-
-                                Text("Za chwilę uruchomi się nowa wersja launchera")
-                                    .font(.system(size: 11.5, weight: .semibold))
-                                    .foregroundColor(.white.opacity(0.76))
-                                    .shadow(color: .black.opacity(0.92), radius: 2, y: 1)
-                                    .lineLimit(1)
-                            } else if isUpdating {
-                                Group {
-                                    if isDownloadingStage {
-                                        if animOn {
-                                            TimelineView(.periodic(from: .now, by: 0.36)) { ctx in
-                                                let step = (Int(floor(ctx.date.timeIntervalSinceReferenceDate / 0.36)) % 3) + 1
-                                                HStack(spacing: 0) {
-                                                    Text("Pobieranie zmian")
-                                                    HStack(spacing: 0) {
-                                                        Text(".").opacity(step >= 1 ? 1 : 0)
-                                                        Text(".").opacity(step >= 2 ? 1 : 0)
-                                                        Text(".").opacity(step >= 3 ? 1 : 0)
-                                                    }
-                                                    .animation(.easeInOut(duration: 0.12), value: step)
-                                                }
-                                                .padding(.leading, 4)
-                                            }
-                                        } else {
-                                            Text("Pobieranie zmian...")
-                                        }
-                                    } else {
-                                        Text(statusText.isEmpty ? "Przygotowanie..." : statusText)
-                                    }
-                                }
-                                .font(.system(size: 13.5, weight: .bold))
-                                .foregroundColor(Color(white: 0.90))
-                                .shadow(color: .black.opacity(0.95), radius: 3, y: 1)
-                                .lineLimit(1)
-
-                                Rectangle()
-                                    .fill(
-                                        LinearGradient(
-                                            colors: [.clear, activeDividerColor.opacity(0.50), .clear],
-                                            startPoint: .leading,
-                                            endPoint: .trailing
-                                        )
-                                    )
-                                    .frame(width: 248, height: 1)
-
-                                HStack(spacing: 6) {
-                                    Circle()
-                                        .fill(accentColor)
-                                        .frame(width: 6.5, height: 6.5)
-                                        .shadow(color: accentColor, radius: 4)
-
-                                    if bytesTotal > 0 {
-                                        HStack(spacing: 3.5) {
-                                            Text(formatBytes(bytesDone))
-                                                .foregroundColor(.white.opacity(0.98))
-                                            Text("/")
-                                                .foregroundColor(.white.opacity(0.45))
-                                            Text(formatBytes(bytesTotal))
-                                                .foregroundColor(.white.opacity(0.76))
-                                        }
-                                        .font(.system(size: 12, weight: .bold))
-                                        .monospacedDigit()
-                                        .shadow(color: .black.opacity(0.95), radius: 2, y: 1)
-                                    } else {
-                                        Text("Proszę nie zamykać okna...")
-                                            .font(.system(size: 11.5, weight: .semibold))
-                                            .foregroundColor(.white.opacity(0.80))
-                                            .shadow(color: .black.opacity(0.95), radius: 2, y: 1)
-                                    }
-                                }
-                            } else if let info = info {
-                                Text("WYKRYTO AKTUALIZACJĘ")
-                                    .font(.system(size: 9.5, weight: .black))
-                                    .tracking(1.3)
-                                    .foregroundColor(accentColor)
-                                    .padding(.horizontal, 9)
-                                    .padding(.vertical, 2.5)
-                                    .background(accentColor.opacity(0.14))
-                                    .overlay(
-                                        RoundedRectangle(cornerRadius: 4)
-                                            .stroke(accentColor.opacity(0.45), lineWidth: 1)
-                                    )
-                                    .cornerRadius(4)
-
-                                Text("v\(info.currentVersion)  →  v\(info.version)")
-                                    .font(.system(size: 14, weight: .bold, design: .monospaced))
-                                    .foregroundColor(.white)
-                                    .shadow(color: .black.opacity(0.92), radius: 3, y: 1)
-                                    .lineLimit(1)
-
-                                if info.downloadBytes > 0 {
-                                    Text("Do pobrania: \(formatBytes(info.downloadBytes))")
-                                        .font(.system(size: 11.5, weight: .semibold))
-                                        .foregroundColor(.white.opacity(0.76))
-                                        .shadow(color: .black.opacity(0.92), radius: 2, y: 1)
-                                        .lineLimit(1)
-                                }
-                            }
-                        }
-                        .frame(width: 340, height: 72, alignment: .top)
-                        .padding(.top, 12)
-                        .animation(animOn ? .easeInOut(duration: 0.26) : nil, value: isUpdating)
-                        .animation(animOn ? .easeInOut(duration: 0.28) : nil, value: isCompleted)
-
-                        // Staly slot akcji: blad LUB [Co nowego? | Pomiń / Anuluj] na identycznej wysokosci
-                        if showError, let errMsg = effectiveError {
-                            VStack(spacing: 8) {
-                                Text(errMsg)
-                                    .font(.system(size: 11, weight: .semibold))
-                                    .foregroundColor(Color(red: 1.0, green: 0.64, blue: 0.56))
-                                    .multilineTextAlignment(.center)
-                                    .frame(maxWidth: 460)
-
-                                HStack(spacing: 8) {
-                                    if canWriteBaseDir {
-                                        Button("Spróbuj ponownie") {
-                                            handleStartUpdateTap()
-                                        }
-                                        .buttonStyle(.borderedProminent)
-                                        .tint(isUltraTheme ? .green : .orange)
-                                        .controlSize(.small)
-                                    }
-                                    Button("Co nowego?") {
-                                        onOpenChangelog()
-                                    }
-                                    .buttonStyle(.bordered)
-                                    .controlSize(.small)
-
-                                    Button("Pobierz ręcznie (GitHub)") {
-                                        onOpenReleases()
-                                    }
-                                    .buttonStyle(.bordered)
-                                    .controlSize(.small)
-
-                                    Button("Pomiń") {
-                                        onSkipUpdate()
-                                    }
-                                    .buttonStyle(.bordered)
-                                    .controlSize(.small)
-                                }
-                            }
-                            .padding(.horizontal, 14)
-                            .padding(.vertical, 9)
-                            .background(Color(red: 0.16, green: 0.05, blue: 0.05).opacity(0.88))
-                            .overlay(
-                                RoundedRectangle(cornerRadius: 7)
-                                    .stroke(Color(red: 1.0, green: 0.38, blue: 0.34).opacity(0.55), lineWidth: 1)
-                            )
-                            .cornerRadius(7)
-                            .padding(.top, 12)
-                        } else {
-                            VStack(spacing: 10) {
-                                HStack(spacing: 8) {
-                                    Button {
-                                        onOpenChangelog()
-                                    } label: {
-                                        HStack(spacing: 5) {
-                                            Image(systemName: "doc.text.fill")
-                                                .font(.system(size: 10.5, weight: .bold))
-                                                .foregroundColor(accentColor)
-                                            Text("Co nowego?")
-                                                .font(.system(size: 11.2, weight: .bold))
-                                                .foregroundColor(.white.opacity(0.95))
-                                        }
-                                        .padding(.horizontal, 14)
-                                        .frame(height: 28)
-                                        .background(Color.white.opacity(0.11))
-                                        .overlay(
-                                            RoundedRectangle(cornerRadius: 6)
-                                                .stroke(accentColor.opacity(0.48), lineWidth: 1)
-                                        )
-                                        .cornerRadius(6)
-                                    }
-                                    .buttonStyle(.plain)
-                                    .launcherHover(accentColor)
-
-                                    if isUpdating {
-                                        Button(action: onCancelUpdate) {
-                                            HStack(spacing: 5) {
-                                                Image(systemName: "xmark")
-                                                    .font(.system(size: 9.2, weight: .heavy))
-                                                Text("Anuluj")
-                                                    .font(.system(size: 11.2, weight: .bold))
-                                            }
-                                            .foregroundColor(.white)
-                                            .padding(.horizontal, 16)
-                                            .frame(minWidth: 84, minHeight: 28, maxHeight: 28)
-                                            .background(
-                                                RoundedRectangle(cornerRadius: 6)
-                                                    .fill(
-                                                        LinearGradient(
-                                                            colors: isCancelHovered && !isVerifyingOrInstalling
-                                                                ? [Color(red: 0.96, green: 0.24, blue: 0.24), Color(red: 0.76, green: 0.12, blue: 0.14)]
-                                                                : [Color(red: 0.82, green: 0.18, blue: 0.18), Color(red: 0.62, green: 0.10, blue: 0.12)],
-                                                            startPoint: .top,
-                                                            endPoint: .bottom
-                                                        )
-                                                    )
-                                            )
-                                            .overlay(
-                                                RoundedRectangle(cornerRadius: 6)
-                                                    .stroke(
-                                                        Color(red: 1.0, green: 0.48, blue: 0.48)
-                                                            .opacity(isCancelHovered && !isVerifyingOrInstalling ? 0.88 : 0.44),
-                                                        lineWidth: 0.9
-                                                    )
-                                            )
-                                            .opacity(isVerifyingOrInstalling ? 0.45 : 1.0)
-                                            .scaleEffect(isCancelPressed && !isVerifyingOrInstalling && animOn ? 0.94 : (isCancelHovered && !isVerifyingOrInstalling && animOn ? 1.045 : 1.0))
-                                            .shadow(
-                                                color: Color.red.opacity(isCancelHovered && !isVerifyingOrInstalling ? (animOn ? 0.58 : 0.28) : 0.20),
-                                                radius: isCancelHovered && !isVerifyingOrInstalling ? 7 : 3
-                                            )
-                                            .animation(animOn ? .spring(response: 0.22, dampingFraction: 0.68) : nil, value: isCancelHovered)
-                                            .animation(animOn ? .easeOut(duration: 0.08) : nil, value: isCancelPressed)
-                                        }
-                                        .buttonStyle(.plain)
-                                        .disabled(isVerifyingOrInstalling || isCompleted)
-                                        .onHover { hovering in
-                                            isCancelHovered = hovering
-                                            if hovering && !isVerifyingOrInstalling && !isCompleted {
-                                                NSCursor.pointingHand.set()
-                                            } else {
-                                                NSCursor.arrow.set()
-                                            }
-                                        }
-                                        .simultaneousGesture(
-                                            DragGesture(minimumDistance: 0)
-                                                .onChanged { _ in if !isVerifyingOrInstalling && !isCompleted { isCancelPressed = true } }
-                                                .onEnded { _ in isCancelPressed = false }
-                                        )
-                                    } else {
-                                        Button {
-                                            onSkipUpdate()
-                                        } label: {
-                                            Text("Pomiń")
-                                                .font(.system(size: 11.5, weight: .semibold))
-                                                .foregroundColor(.white.opacity(0.88))
-                                                .padding(.horizontal, 18)
-                                                .frame(minWidth: 84, minHeight: 28, maxHeight: 28)
-                                                .background(Color.white.opacity(0.10))
-                                                .overlay(
-                                                    RoundedRectangle(cornerRadius: 6)
-                                                        .stroke(Color.white.opacity(0.15), lineWidth: 1)
-                                                )
-                                                .cornerRadius(6)
-                                        }
-                                        .buttonStyle(.plain)
-                                        .launcherHover(.white)
-                                    }
-                                }
-                                .frame(height: 28)
-                                .opacity(isCompleted ? 0 : 1)
-                                .allowsHitTesting(!isCompleted)
-                                .animation(animOn ? .easeInOut(duration: 0.22) : nil, value: isCompleted)
-
-                                Text("Powiadomienie pojawi się ponownie przy kolejnym uruchomieniu launchera. Na stałe możesz je wyłączyć w Ustawieniach.")
-                                    .font(.system(size: 10, weight: .medium))
-                                    .foregroundColor(.white.opacity(0.50))
-                                    .multilineTextAlignment(.center)
-                                    .frame(maxWidth: 420, height: 32, alignment: .top)
-                                    .opacity(phase == .updateAvailable ? 1 : 0)
-                                    .animation(animOn ? .easeInOut(duration: 0.22) : nil, value: phase)
-                            }
-                            .padding(.top, 12)
-                        }
-
-                        Spacer(minLength: 0)
-                    }
-                    .padding(.top, 26)
-                    .padding(.horizontal, 24)
-                    .frame(width: 880, height: 520, alignment: .top)
-
-                case .ready:
-                    EmptyView()
-                }
-            }
+            backgroundLayer
+            phaseContentLayer
         }
         .frame(width: 880, height: 520)
         .clipped()
@@ -1260,5 +476,801 @@ struct LauncherSelfUpdateOverlayView: View {
             }
         }
         .onReceive(Self.shineTimer) { _ in triggerShine() }
+    }
+
+    // MARK: - Warstwy glowne
+
+    @ViewBuilder
+    private var backgroundLayer: some View {
+        // Tlo domyslnego serwera + przyciemnienie / rozmycie
+        if let bg = FastAssetCache.shared.image(isUltraTheme ? "background_ultra.jpg" : "background.jpg", maxPixel: 1760) {
+            let blurRadius: CGFloat = animOn ? (phase == .checking || phase == .offline ? 7 : 3.5) : 0
+            Image(nsImage: bg)
+                .resizable()
+                .scaledToFill()
+                .frame(width: 880, height: 520)
+                .clipped()
+                .blur(radius: blurRadius)
+                .scaleEffect(1.04)
+        } else {
+            Color.black
+        }
+
+        RadialGradient(
+            colors: [
+                Color.black.opacity(phase == .offline ? 0.58 : 0.42),
+                Color.black.opacity(0.84)
+            ],
+            center: .center,
+            startRadius: 80,
+            endRadius: 520
+        )
+    }
+
+    @ViewBuilder
+    private var phaseContentLayer: some View {
+        // Tresc poszczegolnych faz
+        Group {
+            switch phase {
+            case .celebration:
+                celebrationPhaseView
+            case .checking:
+                checkingPhaseView
+            case .offline:
+                offlinePhaseView
+            case .updateAvailable, .updating:
+                updatePhaseView
+            case .ready:
+                EmptyView()
+            }
+        }
+    }
+
+    // MARK: - Widoki faz startowych
+
+    private var celebrationPhaseView: some View {
+        VStack(spacing: 14) {
+            ZStack {
+                if animOn && celebRingOpacity > 0.005 {
+                    let ringDiameter: CGFloat = 132 + celebRingExpand * 2
+                    Circle()
+                        .stroke(accentWarmGlow.opacity(celebRingOpacity), lineWidth: 2.5)
+                        .frame(width: ringDiameter, height: ringDiameter)
+                        .blur(radius: 0.6)
+                }
+                launcherIconView(size: 132, dimmed: false, glowing: true)
+                    .scaleEffect(celebScale)
+            }
+
+            Text("AKTUALIZACJA ZAKOŃCZONA")
+                .font(.system(size: 10.5, weight: .black))
+                .tracking(1.6)
+                .foregroundColor(accentColor)
+                .padding(.horizontal, 10)
+                .padding(.vertical, 3.5)
+                .background(accentColor.opacity(0.14))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 4)
+                        .stroke(accentColor.opacity(0.45), lineWidth: 1)
+                )
+                .cornerRadius(4)
+
+            Text("Zaktualizowano do v\(celebrationVersion)!")
+                .font(.system(size: 24, weight: .black))
+                .foregroundColor(.white)
+                .shadow(color: .black.opacity(0.75), radius: 6, y: 2)
+
+            Text("Uruchamianie launchera...")
+                .font(.system(size: 12, weight: .medium))
+                .foregroundColor(.white.opacity(0.68))
+        }
+    }
+
+    private var checkingPhaseView: some View {
+        VStack(spacing: 16) {
+            ZStack {
+                Circle()
+                    .stroke(accentColor.opacity(0.22), lineWidth: 2)
+                    .frame(width: 144, height: 144)
+                if animOn {
+                    Circle()
+                        .trim(from: 0.0, to: 0.34)
+                        .stroke(accentWarmGlow, style: StrokeStyle(lineWidth: 2.6, lineCap: .round))
+                        .frame(width: 144, height: 144)
+                        .rotationEffect(.degrees(checkPulse ? 360 : 0))
+                        .animation(.linear(duration: 1.25).repeatForever(autoreverses: false), value: checkPulse)
+                }
+                launcherIconView(size: 116, dimmed: false, glowing: true)
+                    .scaleEffect(animOn && checkPulse ? 1.03 : 0.99)
+            }
+
+            VStack(spacing: 5) {
+                Text("Sprawdzanie połączenia i aktualizacji...")
+                    .font(.system(size: 15, weight: .bold))
+                    .foregroundColor(.white.opacity(0.94))
+                Text("XXXOTS Launcher • v\(Tuning.currentLauncherVersion)")
+                    .font(.system(size: 11, weight: .medium, design: .monospaced))
+                    .foregroundColor(.white.opacity(0.50))
+            }
+        }
+    }
+
+    private var offlinePhaseView: some View {
+        let retryTint: Color = isUltraTheme ? .green : .orange
+
+        return VStack(spacing: 15) {
+            ZStack(alignment: .bottomTrailing) {
+                launcherIconView(size: 112, dimmed: true, glowing: false)
+                Image(systemName: "wifi.slash")
+                    .font(.system(size: 16, weight: .bold))
+                    .foregroundColor(Color(red: 1.0, green: 0.45, blue: 0.42))
+                    .padding(7)
+                    .background(Color(red: 0.14, green: 0.08, blue: 0.08).opacity(0.95))
+                    .overlay(Circle().stroke(Color(red: 1.0, green: 0.42, blue: 0.40).opacity(0.75), lineWidth: 1.2))
+                    .clipShape(Circle())
+                    .offset(x: 6, y: 6)
+            }
+
+            VStack(spacing: 5) {
+                Text("Brak połączenia z internetem")
+                    .font(.system(size: 19, weight: .black))
+                    .foregroundColor(.white)
+                Text("Oczekiwanie na powrót połączenia...")
+                    .font(.system(size: 12.5, weight: .medium))
+                    .foregroundColor(.white.opacity(0.68))
+            }
+
+            Button {
+                onRetryOnline()
+            } label: {
+                HStack(spacing: 6) {
+                    Image(systemName: "arrow.clockwise")
+                        .font(.system(size: 12, weight: .bold))
+                    Text("Sprawdź teraz")
+                        .font(.system(size: 12.5, weight: .bold))
+                }
+                .padding(.horizontal, 14)
+                .padding(.vertical, 4)
+            }
+            .buttonStyle(.borderedProminent)
+            .tint(retryTint)
+            .controlSize(.regular)
+            .launcherHover(accentColor)
+        }
+    }
+
+    // MARK: - Widok aktualizacji (updateAvailable / updating)
+
+    private var updatePhaseView: some View {
+        let isUpdating = (phase == .updating)
+        let isCompleted = isCompletedStage
+        let isInteractive = (!isUpdating && canWriteBaseDir && !isStartingTransition)
+        let showError = (!isUpdating && (errorMessage != nil || !canWriteBaseDir))
+        let effectiveError: String? = errorMessage ?? (!canWriteBaseDir
+            ? "Brak praw zapisu w katalogu launchera. Przenieś aplikację (np. do Applications) lub pobierz nową wersję ręcznie."
+            : nil)
+
+        return VStack(spacing: 0) {
+            // Duze logo launchera 180x180 (rosnie w gore; dolna krawedz stala 16pt nad slotem 312x60)
+            launcherIconView(size: 180, dimmed: false, glowing: true)
+                .padding(.bottom, 16)
+
+            // Wspolny slot 312x60 (stala pozycja Y: przycisk <-> pasek postepu <-> ZAKTUALIZOWANO)
+            updateActionSlotView(
+                isUpdating: isUpdating,
+                isCompleted: isCompleted,
+                isInteractive: isInteractive
+            )
+
+            // Stala strefa podpisow 72pt pod przyciskiem / paskiem (0px skoku miedzy stanami)
+            updateCaptionZoneView(isUpdating: isUpdating, isCompleted: isCompleted)
+
+            // Staly slot akcji: blad LUB [Co nowego? | Pomiń / Anuluj] na identycznej wysokosci
+            if showError, let errMsg = effectiveError {
+                updateErrorBoxView(errMsg: errMsg)
+            } else {
+                updateSecondaryActionsView(isUpdating: isUpdating, isCompleted: isCompleted)
+            }
+
+            Spacer(minLength: 0)
+        }
+        .padding(.top, 46)
+        .padding(.horizontal, 24)
+        .frame(width: 880, height: 520, alignment: .top)
+    }
+
+    private func updateActionSlotView(isUpdating: Bool, isCompleted: Bool, isInteractive: Bool) -> some View {
+        ZStack {
+            // 1) Przycisk "Aktualizuj launcher"
+            updateButtonPlateView(isUpdating: isUpdating, isInteractive: isInteractive)
+
+            // 2) Szeroki pasek postepu (bez tla / kafelka)
+            updateProgressBarLayer(isUpdating: isUpdating, isCompleted: isCompleted)
+
+            // 3) Zielony przycisk "ZAKTUALIZOWANO" z ptaszkiem po ukonczeniu
+            completedPlateView(isCompleted: isCompleted)
+
+            // Podwojna fala uderzeniowa (klikniecie / sukces)
+            shockwaveLayers
+
+            // Natywna warstwa klikniecia (taktilny press/release bez opoznien SwiftUI)
+            if !isUpdating {
+                nativeClickLayer(isInteractive: isInteractive)
+            }
+        }
+        .frame(width: actionWidth, height: actionHeight)
+    }
+
+    private func updateButtonPlateView(isUpdating: Bool, isInteractive: Bool) -> some View {
+        let activeHover = isHovered && isInteractive
+        let activeHoverAnim = activeHover && animOn
+        let activePress = isPressed && isInteractive
+
+        let plateScale: CGFloat
+        if !animOn {
+            plateScale = 1.0
+        } else if activePress {
+            plateScale = 0.93
+        } else if bounceKick {
+            plateScale = 1.065
+        } else if activeHover {
+            plateScale = 1.035
+        } else {
+            plateScale = 1.0
+        }
+
+        let plateYOffset: CGFloat
+        if !animOn {
+            plateYOffset = 0
+        } else if activePress {
+            plateYOffset = 2.5
+        } else if activeHover {
+            plateYOffset = -1.5
+        } else {
+            plateYOffset = 0
+        }
+
+        let normalAsset = isUltraTheme ? "button_update_ultra.png" : "button_update.png"
+        let hoverAsset = isUltraTheme ? "button_hover_update_ultra.png" : "button_hover_update.png"
+        let borderOpacity: Double = activeHover ? 0.96 : (idleGlow ? 0.72 : 0.44)
+        let borderWidth: CGFloat = activeHover ? 1.9 : 1.3
+        let plateBrightness: Double = activePress ? -0.06 : (activeHover ? 0.06 : 0.0)
+        let glowOpacity: Double = animOn ? (activeHover ? 0.62 : (idleGlow ? 0.46 : 0.24)) : 0.28
+        let glowRadius: CGFloat = activeHover ? 20 : 12
+        let glowY: CGFloat = activeHover ? 3 : 2
+        let iconShadowColor: Color = activeHoverAnim ? accentWarmGlow.opacity(0.85) : Color.black.opacity(0.65)
+        let iconShadowRadius: CGFloat = activeHoverAnim ? 6 : 2
+
+        let pressAnimation: Animation?
+        if !animOn {
+            pressAnimation = nil
+        } else if isPressed {
+            pressAnimation = .easeOut(duration: 0.065)
+        } else if bounceKick {
+            pressAnimation = .spring(response: 0.18, dampingFraction: 0.44)
+        } else {
+            pressAnimation = .spring(response: 0.26, dampingFraction: 0.62)
+        }
+
+        return ZStack {
+            if let img = FastAssetCache.shared.image(activeHover ? hoverAsset : normalAsset) {
+                Image(nsImage: img)
+                    .resizable()
+            } else {
+                RoundedRectangle(cornerRadius: 6)
+                    .fill(Color(red: 0.14, green: 0.14, blue: 0.15))
+            }
+
+            if animOn && !isUpdating && canWriteBaseDir {
+                Rectangle()
+                    .fill(
+                        LinearGradient(
+                            colors: [.clear, Color.white.opacity(0.06), Color.white.opacity(0.26), Color.white.opacity(0.06), .clear],
+                            startPoint: .leading,
+                            endPoint: .trailing
+                        )
+                    )
+                    .frame(width: 72, height: 128)
+                    .rotationEffect(.degrees(22))
+                    .offset(x: shineOffset)
+                    .allowsHitTesting(false)
+
+                Rectangle()
+                    .fill(
+                        LinearGradient(
+                            colors: [.clear, Color.white.opacity(0.08), Color.white.opacity(0.34), Color.white.opacity(0.08), .clear],
+                            startPoint: .leading,
+                            endPoint: .trailing
+                        )
+                    )
+                    .frame(width: 56, height: 128)
+                    .rotationEffect(.degrees(22))
+                    .offset(x: hoverSweepOffset)
+                    .allowsHitTesting(false)
+            }
+
+            Color.white
+                .opacity(impactFlashOpacity)
+                .allowsHitTesting(false)
+
+            HStack(spacing: 9) {
+                Image(systemName: "arrow.down.circle.fill")
+                    .font(.system(size: 18, weight: .bold))
+                    .foregroundColor(accentColor)
+                    .scaleEffect(activeHoverAnim ? 1.12 : 1.0)
+                    .shadow(color: iconShadowColor, radius: iconShadowRadius)
+                    .animation(animOn ? .spring(response: 0.22, dampingFraction: 0.64) : nil, value: isHovered)
+
+                Text("Aktualizuj launcher")
+                    .font(.system(size: 16.5, weight: .black))
+                    .foregroundColor(.white)
+                    .shadow(color: .black.opacity(0.88), radius: 3, y: 1)
+            }
+            .allowsHitTesting(false)
+        }
+        .frame(width: actionWidth, height: actionHeight)
+        .clipShape(RoundedRectangle(cornerRadius: 6))
+        .overlay(
+            RoundedRectangle(cornerRadius: 6)
+                .stroke(accentColor.opacity(borderOpacity), lineWidth: borderWidth)
+        )
+        .brightness(plateBrightness)
+        .shadow(color: accentWarmGlow.opacity(glowOpacity), radius: glowRadius, y: glowY)
+        .scaleEffect(isUpdating ? 0.96 : plateScale)
+        .offset(y: isUpdating ? 0 : plateYOffset)
+        .opacity(isUpdating ? 0 : (canWriteBaseDir ? 1 : 0.56))
+        .animation(pressAnimation, value: isPressed)
+        .animation(animOn ? .spring(response: 0.24, dampingFraction: 0.50) : nil, value: bounceKick)
+        .animation(animOn ? .spring(response: 0.22, dampingFraction: 0.64) : nil, value: isHovered)
+        .animation(animOn ? .easeInOut(duration: 0.26) : nil, value: isUpdating)
+        .allowsHitTesting(false)
+    }
+
+    private func updateProgressBarLayer(isUpdating: Bool, isCompleted: Bool) -> some View {
+        let visible = isUpdating && !isCompleted
+
+        return SelfUpdateWideProgressBarView(
+            progress: progress,
+            totalBytes: bytesTotal,
+            speedMBps: speedMBps,
+            isDownloadingStage: isDownloadingStage,
+            isUltra: isUltraTheme,
+            width: actionWidth,
+            height: actionHeight
+        )
+        .opacity(visible ? 1 : 0)
+        .scaleEffect(visible ? 1.0 : 0.96)
+        .animation(animOn ? .spring(response: 0.30, dampingFraction: 0.78) : nil, value: isUpdating)
+        .animation(animOn ? .easeInOut(duration: 0.30) : nil, value: isCompleted)
+        .allowsHitTesting(false)
+    }
+
+    private func completedPlateView(isCompleted: Bool) -> some View {
+        ZStack {
+            LinearGradient(
+                colors: [
+                    completedColor,
+                    Color(red: 0.08, green: 0.50, blue: 0.24)
+                ],
+                startPoint: .top,
+                endPoint: .bottom
+            )
+
+            VStack(spacing: 0) {
+                Rectangle()
+                    .fill(Color.white.opacity(0.22))
+                    .frame(height: actionHeight * 0.42)
+                Spacer(minLength: 0)
+            }
+
+            if animOn {
+                Rectangle()
+                    .fill(
+                        LinearGradient(
+                            colors: [.clear, Color.white.opacity(0.18), Color.white.opacity(0.60), Color.white.opacity(0.18), .clear],
+                            startPoint: .leading,
+                            endPoint: .trailing
+                        )
+                    )
+                    .frame(width: 72, height: 128)
+                    .rotationEffect(.degrees(22))
+                    .offset(x: completedShineOffset)
+                    .allowsHitTesting(false)
+            }
+
+            HStack(spacing: 9) {
+                Image(systemName: "checkmark.circle.fill")
+                    .font(.system(size: 22, weight: .bold))
+                    .scaleEffect(completedCheckPop ? 1.28 : 1.0)
+                Text("ZAKTUALIZOWANO")
+                    .font(.system(size: 16.5, weight: .black))
+                    .tracking(0.8)
+            }
+            .foregroundColor(.white)
+            .shadow(color: .black.opacity(0.50), radius: 3, y: 1)
+            .scaleEffect(isCompleted ? 1.0 : 0.80)
+        }
+        .frame(width: actionWidth, height: actionHeight)
+        .clipShape(RoundedRectangle(cornerRadius: 6))
+        .overlay(
+            RoundedRectangle(cornerRadius: 6)
+                .stroke(completedBorderColor.opacity(0.96), lineWidth: 1.9)
+        )
+        .shadow(color: completedColor.opacity(0.72), radius: 20, y: 2)
+        .opacity(isCompleted ? 1 : 0)
+        .scaleEffect(isCompleted ? 1.0 : 0.94)
+        .animation(animOn ? .spring(response: 0.34, dampingFraction: 0.72) : nil, value: isCompleted)
+        .allowsHitTesting(false)
+    }
+
+    @ViewBuilder
+    private var shockwaveLayers: some View {
+        let waveColor: Color = waveIsSuccess ? completedBorderColor : accentWarmGlow
+        let waveSecondary: Color = waveIsSuccess ? completedColor : accentColor
+
+        if animOn && wave1Opacity > 0.005 {
+            RoundedRectangle(cornerRadius: 8)
+                .stroke(waveColor.opacity(wave1Opacity), lineWidth: waveIsSuccess ? 2.6 : 2.2)
+                .frame(width: actionWidth + wave1Expand * 2, height: actionHeight + wave1Expand * 1.35)
+                .blur(radius: 0.8)
+                .allowsHitTesting(false)
+        }
+        if animOn && wave2Opacity > 0.005 {
+            RoundedRectangle(cornerRadius: 8)
+                .stroke(waveSecondary.opacity(wave2Opacity), lineWidth: 1.6)
+                .frame(width: actionWidth + wave2Expand * 2, height: actionHeight + wave2Expand * 1.35)
+                .blur(radius: 0.5)
+                .allowsHitTesting(false)
+        }
+    }
+
+    private func nativeClickLayer(isInteractive: Bool) -> some View {
+        NativeClickOverlay(
+            isEnabled: isInteractive,
+            onClick: {
+                handleStartUpdateTap()
+            },
+            onRightClick: nil,
+            onHoverChange: { hovering in
+                isHovered = hovering
+                if hovering {
+                    triggerHoverSweep()
+                }
+            },
+            onPressChange: { pressed in
+                isPressed = pressed
+            }
+        )
+        .frame(width: actionWidth, height: actionHeight)
+    }
+
+    // MARK: - Strefa podpisow i statusu
+
+    private func updateCaptionZoneView(isUpdating: Bool, isCompleted: Bool) -> some View {
+        VStack(spacing: 5) {
+            if isCompleted {
+                completedCaptionContent
+            } else if isUpdating {
+                updatingCaptionContent
+            } else if let info = updateInfo {
+                availableCaptionContent(info: info)
+            }
+        }
+        .frame(width: 340, height: 72, alignment: .center)
+        .padding(.top, 12)
+        .animation(animOn ? .easeInOut(duration: 0.26) : nil, value: isUpdating)
+        .animation(animOn ? .easeInOut(duration: 0.28) : nil, value: isCompleted)
+    }
+
+    @ViewBuilder
+    private var completedCaptionContent: some View {
+        HStack(spacing: 5) {
+            Text("Restart launchera za")
+                .font(.system(size: 13.5, weight: .bold))
+                .foregroundColor(completedBorderColor)
+            Text("\(restartCountdown)...")
+                .font(.system(size: 16, weight: .black, design: .rounded))
+                .monospacedDigit()
+                .foregroundColor(.white)
+                .scaleEffect(countdownPop && animOn ? 1.28 : 1.0)
+                .animation(animOn ? .spring(response: 0.22, dampingFraction: 0.55) : nil, value: countdownPop)
+        }
+        .shadow(color: .black.opacity(0.92), radius: 3, y: 1)
+        .shadow(color: completedColor.opacity(0.45), radius: 8)
+
+        Rectangle()
+            .fill(
+                LinearGradient(
+                    colors: [.clear, activeDividerColor.opacity(0.55), .clear],
+                    startPoint: .leading,
+                    endPoint: .trailing
+                )
+            )
+            .frame(width: 248, height: 1)
+
+        Text("Za chwilę uruchomi się nowa wersja launchera")
+            .font(.system(size: 11.5, weight: .semibold))
+            .foregroundColor(.white.opacity(0.76))
+            .shadow(color: .black.opacity(0.92), radius: 2, y: 1)
+    }
+
+    @ViewBuilder
+    private var updatingCaptionContent: some View {
+        updatingStatusLabel
+            .font(.system(size: 13.5, weight: .bold))
+            .foregroundColor(Color(white: 0.90))
+            .shadow(color: .black.opacity(0.95), radius: 3, y: 1)
+            .lineLimit(1)
+
+        Rectangle()
+            .fill(
+                LinearGradient(
+                    colors: [.clear, activeDividerColor.opacity(0.50), .clear],
+                    startPoint: .leading,
+                    endPoint: .trailing
+                )
+            )
+            .frame(width: 248, height: 1)
+
+        HStack(spacing: 6) {
+            Circle()
+                .fill(accentColor)
+                .frame(width: 6.5, height: 6.5)
+                .shadow(color: accentColor, radius: 4)
+
+            if bytesTotal > 0 {
+                HStack(spacing: 3.5) {
+                    Text(formatBytes(bytesDone))
+                        .foregroundColor(.white.opacity(0.98))
+                    Text("/")
+                        .foregroundColor(.white.opacity(0.45))
+                    Text(formatBytes(bytesTotal))
+                        .foregroundColor(.white.opacity(0.76))
+                }
+                .font(.system(size: 12, weight: .bold))
+                .monospacedDigit()
+                .shadow(color: .black.opacity(0.95), radius: 2, y: 1)
+            } else {
+                Text("Proszę nie zamykać okna...")
+                    .font(.system(size: 11.5, weight: .semibold))
+                    .foregroundColor(.white.opacity(0.80))
+                    .shadow(color: .black.opacity(0.95), radius: 2, y: 1)
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var updatingStatusLabel: some View {
+        if isDownloadingStage {
+            if animOn {
+                TimelineView(.periodic(from: .now, by: 0.36)) { ctx in
+                    let step = (Int(floor(ctx.date.timeIntervalSinceReferenceDate / 0.36)) % 3) + 1
+                    HStack(spacing: 0) {
+                        Text("Pobieranie zmian")
+                        HStack(spacing: 0) {
+                            Text(".").opacity(step >= 1 ? 1 : 0)
+                            Text(".").opacity(step >= 2 ? 1 : 0)
+                            Text(".").opacity(step >= 3 ? 1 : 0)
+                        }
+                        .animation(.easeInOut(duration: 0.12), value: step)
+                    }
+                    .padding(.leading, 4)
+                }
+            } else {
+                Text("Pobieranie zmian...")
+            }
+        } else {
+            Text(statusText.isEmpty ? "Przygotowanie..." : statusText)
+        }
+    }
+
+    @ViewBuilder
+    private func availableCaptionContent(info: LauncherUpdateInfo) -> some View {
+        Text("WYKRYTO AKTUALIZACJĘ")
+            .font(.system(size: 9.5, weight: .black))
+            .tracking(1.3)
+            .foregroundColor(accentColor)
+            .padding(.horizontal, 9)
+            .padding(.vertical, 2.5)
+            .background(accentColor.opacity(0.14))
+            .overlay(
+                RoundedRectangle(cornerRadius: 4)
+                    .stroke(accentColor.opacity(0.45), lineWidth: 1)
+            )
+            .cornerRadius(4)
+
+        Text("v\(info.currentVersion)  →  v\(info.version)")
+            .font(.system(size: 14, weight: .bold, design: .monospaced))
+            .foregroundColor(.white)
+            .shadow(color: .black.opacity(0.92), radius: 3, y: 1)
+
+        if info.downloadBytes > 0 {
+            Text("Do pobrania: \(formatBytes(info.downloadBytes))")
+                .font(.system(size: 11.5, weight: .semibold))
+                .foregroundColor(.white.opacity(0.76))
+                .shadow(color: .black.opacity(0.92), radius: 2, y: 1)
+        }
+    }
+
+    // MARK: - Dolny slot akcji (bledy i przyciski pomocnicze)
+
+    private func updateErrorBoxView(errMsg: String) -> some View {
+        let retryTint: Color = isUltraTheme ? .green : .orange
+
+        return VStack(spacing: 8) {
+            Text(errMsg)
+                .font(.system(size: 11, weight: .semibold))
+                .foregroundColor(Color(red: 1.0, green: 0.64, blue: 0.56))
+                .multilineTextAlignment(.center)
+                .frame(maxWidth: 460)
+
+            HStack(spacing: 8) {
+                if canWriteBaseDir {
+                    Button("Spróbuj ponownie") {
+                        handleStartUpdateTap()
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .tint(retryTint)
+                    .controlSize(.small)
+                }
+                Button("Co nowego?") {
+                    onOpenChangelog()
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+
+                Button("Pobierz ręcznie (GitHub)") {
+                    onOpenReleases()
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+
+                Button("Pomiń") {
+                    onSkipUpdate()
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+            }
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 9)
+        .background(Color(red: 0.16, green: 0.05, blue: 0.05).opacity(0.88))
+        .overlay(
+            RoundedRectangle(cornerRadius: 7)
+                .stroke(Color(red: 1.0, green: 0.38, blue: 0.34).opacity(0.55), lineWidth: 1)
+        )
+        .cornerRadius(7)
+        .padding(.top, 12)
+    }
+
+    private func updateSecondaryActionsView(isUpdating: Bool, isCompleted: Bool) -> some View {
+        VStack(spacing: 10) {
+            HStack(spacing: 8) {
+                changelogActionButton
+
+                if isUpdating {
+                    cancelUpdateButton(isCompleted: isCompleted)
+                } else {
+                    skipUpdateButton
+                }
+            }
+            .frame(height: 28)
+            .opacity(isCompleted ? 0 : 1)
+            .allowsHitTesting(!isCompleted)
+            .animation(animOn ? .easeInOut(duration: 0.22) : nil, value: isCompleted)
+
+            Text("Powiadomienie pojawi się ponownie przy kolejnym uruchomieniu launchera. Na stałe możesz je wyłączyć w Ustawieniach.")
+                .font(.system(size: 10, weight: .medium))
+                .foregroundColor(.white.opacity(0.50))
+                .multilineTextAlignment(.center)
+                .frame(maxWidth: 420, minHeight: 32, alignment: .top)
+                .opacity(phase == .updateAvailable ? 1 : 0)
+                .animation(animOn ? .easeInOut(duration: 0.22) : nil, value: phase)
+        }
+        .padding(.top, 12)
+    }
+
+    private var changelogActionButton: some View {
+        Button {
+            onOpenChangelog()
+        } label: {
+            HStack(spacing: 5) {
+                Image(systemName: "doc.text.fill")
+                    .font(.system(size: 10.5, weight: .bold))
+                    .foregroundColor(accentColor)
+                Text("Co nowego?")
+                    .font(.system(size: 11.2, weight: .bold))
+                    .foregroundColor(.white.opacity(0.95))
+            }
+            .padding(.horizontal, 14)
+            .frame(height: 28)
+            .background(Color.white.opacity(0.11))
+            .overlay(
+                RoundedRectangle(cornerRadius: 6)
+                    .stroke(accentColor.opacity(0.48), lineWidth: 1)
+            )
+            .cornerRadius(6)
+        }
+        .buttonStyle(.plain)
+        .launcherHover(accentColor)
+    }
+
+    private func cancelUpdateButton(isCompleted: Bool) -> some View {
+        let canCancel = !isVerifyingOrInstalling
+        let hoverActive = isCancelHovered && canCancel
+        let pressActive = isCancelPressed && canCancel
+        let fillColors: [Color] = hoverActive
+            ? [Color(red: 0.96, green: 0.24, blue: 0.24), Color(red: 0.76, green: 0.12, blue: 0.14)]
+            : [Color(red: 0.82, green: 0.18, blue: 0.18), Color(red: 0.62, green: 0.10, blue: 0.12)]
+        let strokeOpacity: Double = hoverActive ? 0.88 : 0.44
+        let scaleValue: CGFloat = (pressActive && animOn) ? 0.94 : ((hoverActive && animOn) ? 1.045 : 1.0)
+        let shadowOpacity: Double = hoverActive ? (animOn ? 0.58 : 0.28) : 0.20
+        let shadowRadius: CGFloat = hoverActive ? 7 : 3
+
+        return Button(action: onCancelUpdate) {
+            HStack(spacing: 5) {
+                Image(systemName: "xmark")
+                    .font(.system(size: 9.2, weight: .heavy))
+                Text("Anuluj")
+                    .font(.system(size: 11.2, weight: .bold))
+            }
+            .foregroundColor(.white)
+            .padding(.horizontal, 16)
+            .frame(minWidth: 84, minHeight: 28, maxHeight: 28)
+            .background(
+                RoundedRectangle(cornerRadius: 6)
+                    .fill(
+                        LinearGradient(
+                            colors: fillColors,
+                            startPoint: .top,
+                            endPoint: .bottom
+                        )
+                    )
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: 6)
+                    .stroke(Color(red: 1.0, green: 0.48, blue: 0.48).opacity(strokeOpacity), lineWidth: 0.9)
+            )
+            .opacity(isVerifyingOrInstalling ? 0.45 : 1.0)
+            .scaleEffect(scaleValue)
+            .shadow(color: Color.red.opacity(shadowOpacity), radius: shadowRadius)
+            .animation(animOn ? .spring(response: 0.22, dampingFraction: 0.68) : nil, value: isCancelHovered)
+            .animation(animOn ? .easeOut(duration: 0.08) : nil, value: isCancelPressed)
+        }
+        .buttonStyle(.plain)
+        .disabled(isVerifyingOrInstalling || isCompleted)
+        .onHover { hovering in
+            isCancelHovered = hovering
+            if hovering && !isVerifyingOrInstalling && !isCompleted {
+                NSCursor.pointingHand.set()
+            } else {
+                NSCursor.arrow.set()
+            }
+        }
+        .simultaneousGesture(
+            DragGesture(minimumDistance: 0)
+                .onChanged { _ in if !isVerifyingOrInstalling && !isCompleted { isCancelPressed = true } }
+                .onEnded { _ in isCancelPressed = false }
+        )
+    }
+
+    private var skipUpdateButton: some View {
+        Button {
+            onSkipUpdate()
+        } label: {
+            Text("Pomiń")
+                .font(.system(size: 11.5, weight: .semibold))
+                .foregroundColor(.white.opacity(0.88))
+                .padding(.horizontal, 18)
+                .frame(minWidth: 84, minHeight: 28, maxHeight: 28)
+                .background(Color.white.opacity(0.10))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 6)
+                        .stroke(Color.white.opacity(0.15), lineWidth: 1)
+                )
+                .cornerRadius(6)
+        }
+        .buttonStyle(.plain)
+        .launcherHover(.white)
     }
 }
