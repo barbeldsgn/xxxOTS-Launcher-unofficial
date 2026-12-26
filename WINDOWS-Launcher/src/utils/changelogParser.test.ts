@@ -215,7 +215,7 @@ test('parses real repository CHANGELOG.md without leaking raw ** markers into te
   const realChangelogPath = path.resolve(import.meta.dirname, '../../../CHANGELOG.md');
   const raw = fs.readFileSync(realChangelogPath, 'utf-8');
 
-  for (const ver of ['1.2.1', '1.2.0', '1.1.0']) {
+  for (const ver of ['1.2.4', '1.2.3', '1.2.2', '1.2.1', '1.2.0', '1.1.0']) {
     const section = parseChangelogSection(raw, 'launcher', ver);
     assert.ok(section, `expected section v${ver} to parse`);
     assert.equal(section.version, ver);

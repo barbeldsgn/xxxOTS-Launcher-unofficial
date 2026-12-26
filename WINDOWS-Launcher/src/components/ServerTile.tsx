@@ -7,17 +7,59 @@ import {
   formatBytes,
   formatWindowsCount,
 } from '../types/launcher';
+import { BarbelModsDisplayTone, resolveBarbelModsDisplay } from '../utils/barbelMods';
 import { RadarDot } from './RadarDot';
 import { OnlineBadge } from './OnlineBadge';
 
 interface ServerTileProps {
   profile: ServerProfile;
   state: ServerRuntimeState;
+  enableBarbelMods: boolean;
   running: RunningClientBreakdown;
   isSelected: boolean;
   animOn: boolean;
   onSelect: () => void;
 }
+
+const BARBEL_TONE_COLORS: Record<BarbelModsDisplayTone, string> = {
+  neutral: 'rgba(255, 255, 255, 0.72)',
+  info: '#61AFFF',
+  warning: '#F59E0B',
+  danger: '#F87171',
+  muted: 'rgba(251, 191, 36, 0.78)',
+};
+
+function splitDateTimeParts(raw: string): { date: string; time: string } | null {
+  const trimmed = raw.trim();
+  const match = trimmed.match(/^(\d{4}-\d{2}-\d{2})\s+(\d{2}:\d{2}(?::\d{2})?)$/);
+  if (!match) return null;
+  return { date: match[1], time: match[2] };
+}
+
+const DateTimeValue: React.FC<{ value: string; className?: string; color?: string }> = ({
+  value,
+  className = '',
+  color,
+}) => {
+  const parts = splitDateTimeParts(value);
+  if (!parts) {
+    return (
+      <span className={className} style={color ? { color } : undefined}>
+        {value}
+      </span>
+    );
+  }
+  return (
+    <span
+      className={`inline-flex items-center whitespace-nowrap ${className}`}
+      style={color ? { color } : undefined}
+    >
+      <span>{parts.date}</span>
+      <span className="mx-[4px] text-white/40 font-normal select-none">·</span>
+      <span>{parts.time}</span>
+    </span>
+  );
+};
 
 interface TileInfoRowProps {
   label: string;
@@ -25,38 +67,65 @@ interface TileInfoRowProps {
   valueColor?: string;
   dotColor?: string;
   pulseGlow?: boolean;
+  badgeText?: string;
+  badgeTitle?: string;
+  isDateTime?: boolean;
   animOn: boolean;
 }
 
 const TileInfoRow: React.FC<TileInfoRowProps> = ({
   label,
   value,
-  valueColor = 'rgba(255, 255, 255, 0.92)',
+  valueColor = '#FFFFFF',
   dotColor,
   pulseGlow = false,
+  badgeText,
+  badgeTitle,
+  isDateTime = false,
   animOn,
 }) => {
   const shouldPulse = pulseGlow && animOn;
 
   return (
     <div className="flex items-center justify-between gap-1.5 w-full">
-      <span className="text-[11px] text-white/55 whitespace-nowrap">{label}</span>
+      <span className="text-[12px] font-semibold text-white/62 whitespace-nowrap">{label}</span>
       <div className="flex items-center gap-1.5 shrink-0">
         {dotColor && <RadarDot color={dotColor} pulse={pulseGlow} animOn={animOn} size={10} />}
-        <span
-          className={`text-[11.5px] font-semibold text-right whitespace-nowrap tabular-nums ${
-            shouldPulse ? 'anim-radar-text' : ''
-          }`}
-          style={
-            {
-              color: valueColor,
-              '--radar-glow-soft': `${valueColor}33`,
-              '--radar-glow-strong': `${valueColor}cc`,
-            } as React.CSSProperties
-          }
-        >
-          {value}
-        </span>
+        {isDateTime ? (
+          <DateTimeValue
+            value={value}
+            className="text-[12.5px] font-bold text-right tabular-nums"
+            color={valueColor}
+          />
+        ) : (
+          <span
+            className={`text-[12.5px] font-bold text-right whitespace-nowrap tabular-nums ${
+              shouldPulse ? 'anim-radar-text' : ''
+            }`}
+            style={
+              {
+                color: valueColor,
+                '--radar-glow-soft': `${valueColor}33`,
+                '--radar-glow-strong': `${valueColor}cc`,
+              } as React.CSSProperties
+            }
+          >
+            {value}
+          </span>
+        )}
+        {badgeText && (
+          <span
+            title={badgeTitle}
+            className="font-mono-tabular text-[10px] font-bold px-[4.5px] py-[0.5px] rounded-[3px] whitespace-nowrap"
+            style={{
+              color: '#FACC15',
+              backgroundColor: 'rgba(250, 204, 21, 0.14)',
+              border: '1px solid rgba(250, 204, 21, 0.4)',
+            }}
+          >
+            {badgeText}
+          </span>
+        )}
       </div>
     </div>
   );
@@ -65,6 +134,7 @@ const TileInfoRow: React.FC<TileInfoRowProps> = ({
 export const ServerTile: React.FC<ServerTileProps> = ({
   profile,
   state,
+  enableBarbelMods,
   running,
   isSelected,
   animOn,
@@ -91,6 +161,8 @@ export const ServerTile: React.FC<ServerTileProps> = ({
   })();
 
   const clientSizeText = state.remoteSizeMb ? `~${state.remoteSizeMb} MB` : '—';
+  const showPatchBadge = state.deltaFilesCount > 0 && state.hasClientFiles;
+  const barbelDisplay = resolveBarbelModsDisplay(state, enableBarbelMods);
   const tileLogo = profile.isUltra ? '/assets/icon_ultra.png' : '/assets/logo_long.png';
 
   const scale = (() => {
@@ -110,7 +182,7 @@ export const ServerTile: React.FC<ServerTileProps> = ({
       }}
       onMouseDown={() => setIsPressed(true)}
       onMouseUp={() => setIsPressed(false)}
-      className="spring-tile relative flex flex-col items-center w-[256px] h-full shrink-0 rounded-[10px] p-[14px] text-left cursor-pointer focus:outline-none z-[2]"
+      className="spring-tile relative flex flex-col items-center w-[256px] h-full shrink-0 rounded-[10px] px-[13px] py-[11px] text-left cursor-pointer focus:outline-none z-[2]"
       style={{
         backgroundColor: isSelected
           ? 'rgba(0, 0, 0, 0.72)'
@@ -130,13 +202,13 @@ export const ServerTile: React.FC<ServerTileProps> = ({
       }}
     >
       {/* Top logo & title */}
-      <div className="flex flex-col items-center gap-[6px] pt-[6px] w-full pointer-events-none">
-        <div className="w-[96px] h-[96px] flex items-center justify-center">
+      <div className="flex flex-col items-center gap-[4px] pt-[2px] w-full pointer-events-none">
+        <div className="w-[70px] h-[70px] flex items-center justify-center">
           <img
             src={tileLogo}
             alt={profile.title}
             draggable={false}
-            className="w-[96px] h-[96px] object-contain"
+            className="w-[70px] h-[70px] object-contain"
             style={{
               transform: profile.isUltra ? 'scale(1.16)' : 'scale(1)',
               filter: 'drop-shadow(0 3px 5px rgba(0,0,0,0.65))',
@@ -145,14 +217,14 @@ export const ServerTile: React.FC<ServerTileProps> = ({
         </div>
 
         <span
-          className="text-[17px] font-extrabold leading-tight tracking-tight text-center"
+          className="text-[16.5px] font-extrabold leading-tight tracking-tight text-center"
           style={{ color: accentColor }}
         >
           {profile.title}
         </span>
 
         <div className="flex flex-col items-center gap-[2px] text-center">
-          <span className="text-[11.5px] font-medium text-white/85 leading-snug">
+          <span className="text-[11.5px] font-bold text-white/88 leading-snug">
             {profile.subtitleLine1}
           </span>
           <OnlineBadge count={state.onlinePlayers} animOn={animOn} variant="inline" />
@@ -160,10 +232,10 @@ export const ServerTile: React.FC<ServerTileProps> = ({
       </div>
 
       {/* Hairline divider */}
-      <div className="w-full h-[1px] bg-white/14 my-[10px]" />
+      <div className="w-full h-[1px] bg-white/14 my-[8px]" />
 
       {/* Info rows */}
-      <div className="flex flex-col gap-[8px] w-full">
+      <div className="flex flex-col gap-[7px] w-full">
         <TileInfoRow
           label="Status"
           value={statusInfo.text}
@@ -180,29 +252,27 @@ export const ServerTile: React.FC<ServerTileProps> = ({
         />
 
         <TileInfoRow
-          label="Rozmiar klienta"
+          label={showPatchBadge ? 'Rozmiar / Patch' : 'Rozmiar klienta'}
           value={clientSizeText}
+          badgeText={showPatchBadge ? formatBytes(state.deltaDownloadBytes) : undefined}
+          badgeTitle={
+            showPatchBadge
+              ? `Do pobrania ${state.deltaFilesCount} plików (${formatBytes(state.deltaDownloadBytes)})`
+              : undefined
+          }
           animOn={animOn}
         />
-
-        {state.deltaFilesCount > 0 && state.hasClientFiles && (
-          <TileInfoRow
-            label="Do pobrania"
-            value={formatBytes(state.deltaDownloadBytes)}
-            valueColor="#FACC15"
-            animOn={animOn}
-          />
-        )}
 
         <TileInfoRow
           label="Ostatni update"
           value={state.lastUpdatedText}
-          valueColor="rgba(255, 255, 255, 0.78)"
+          valueColor="#FFFFFF"
+          isDateTime
           animOn={animOn}
         />
 
         {totalRunning > 0 && (
-          <div className="flex flex-col gap-[4px] w-full">
+          <div className="flex flex-col gap-[3.5px] w-full">
             <TileInfoRow
               label="Otwarte MC"
               value={formatWindowsCount(totalRunning)}
@@ -214,7 +284,7 @@ export const ServerTile: React.FC<ServerTileProps> = ({
             <div className="flex items-center justify-end gap-[5px] w-full">
               {running.modded > 0 && (
                 <span
-                  className="inline-flex items-center gap-[4px] px-[6px] py-[1.5px] rounded-[4px] font-mono-tabular text-[9.5px] font-semibold leading-tight whitespace-nowrap"
+                  className="inline-flex items-center gap-[4px] px-[6px] py-[1px] rounded-[4px] font-mono-tabular text-[9.5px] font-semibold leading-tight whitespace-nowrap"
                   style={{
                     color: accentColor,
                     backgroundColor: `${accentColor}1c`,
@@ -230,7 +300,7 @@ export const ServerTile: React.FC<ServerTileProps> = ({
               )}
               {running.clean > 0 && (
                 <span
-                  className="inline-flex items-center gap-[4px] px-[6px] py-[1.5px] rounded-[4px] font-mono-tabular text-[9.5px] font-semibold leading-tight whitespace-nowrap"
+                  className="inline-flex items-center gap-[4px] px-[6px] py-[1px] rounded-[4px] font-mono-tabular text-[9.5px] font-semibold leading-tight whitespace-nowrap"
                   style={{
                     color: '#FFFFFF',
                     backgroundColor: 'rgba(255, 255, 255, 0.11)',
@@ -246,15 +316,59 @@ export const ServerTile: React.FC<ServerTileProps> = ({
         )}
       </div>
 
-      <div className="flex-1 min-h-[6px]" />
+      {/* Compact BarbelMods subsection (hidden when disabled and no files on disk) */}
+      {barbelDisplay.visible && (
+        <>
+          <div className="w-full h-[1px] bg-white/12 my-[8px]" />
+          <div
+            className="flex flex-col gap-[6px] w-full"
+            title={barbelDisplay.tooltip}
+          >
+            <div className="flex items-center justify-between gap-1.5 w-full">
+              <span className="text-[12px] font-semibold text-white/62 whitespace-nowrap">
+                BarbelMods
+              </span>
+              <span className="font-mono-tabular text-[12.5px] font-bold text-white whitespace-nowrap">
+                {barbelDisplay.versionText}
+              </span>
+            </div>
+
+            <div className="flex items-center justify-between gap-1.5 w-full">
+              <span className="text-[12px] font-semibold text-white/62 whitespace-nowrap">
+                Ostatni update
+              </span>
+              <DateTimeValue
+                value={barbelDisplay.lastUpdatedText}
+                className="font-mono-tabular text-[12.5px] font-bold text-white"
+              />
+            </div>
+
+            {barbelDisplay.statusText && (
+              <div className="flex items-center justify-between gap-1.5 w-full">
+                <span className="text-[11.5px] font-semibold text-white/56 whitespace-nowrap">
+                  Status
+                </span>
+                <span
+                  className="text-[11.5px] font-bold text-right whitespace-nowrap truncate"
+                  style={{ color: BARBEL_TONE_COLORS[barbelDisplay.tone] }}
+                >
+                  {barbelDisplay.statusText}
+                </span>
+              </div>
+            )}
+          </div>
+        </>
+      )}
+
+      <div className="flex-1 min-h-[4px]" />
 
       {/* Bottom Windows client executable indicator */}
-      <div className="flex items-center justify-center gap-[5px] w-full px-[8px] py-[5px] rounded-[6px] bg-black/38">
+      <div className="flex items-center justify-center gap-[5px] w-full px-[8px] py-[4.5px] rounded-[6px] bg-black/38">
         <ShieldCheck
-          className="w-[11px] h-[11px] shrink-0"
+          className="w-[11.5px] h-[11.5px] shrink-0"
           style={{ color: state.hasExecutable ? '#4ADE80' : '#FB923C' }}
         />
-        <span className="font-mono-tabular text-[10px] text-white/65 truncate">
+        <span className="font-mono-tabular text-[10.5px] font-medium text-white/68 truncate">
           {state.executableName}
         </span>
       </div>

@@ -48,7 +48,7 @@ extension InlineOptionsView {
                             LazyVStack(alignment: .leading, spacing: 2.5) {
                                 ForEach(logs) { line in
                                     Text(line.text)
-                                        .font(.system(size: 10.4, design: .monospaced))
+                                        .font(.system(size: 10.4))
                                         .foregroundColor(logLineColor(line.text))
                                         .textSelection(.enabled)
                                         .frame(maxWidth: .infinity, alignment: .leading)

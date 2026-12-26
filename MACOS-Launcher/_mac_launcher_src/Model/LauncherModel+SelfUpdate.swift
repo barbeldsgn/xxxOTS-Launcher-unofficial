@@ -17,6 +17,7 @@ extension LauncherModel {
     func skipLauncherUpdate() {
         if let ver = availableLauncherUpdate?.version {
             launcherUpdateDismissedVersion = ver
+            skippedLauncherVersion = ver
             updateMeta { $0.skippedLauncherVersion = ver }
         }
         launcherUpdateError = nil
@@ -301,9 +302,15 @@ extension LauncherModel {
                         }
                     }
                 } else {
+                    if self.currentOptions().autoCheckLauncherUpdates {
+                        self.updateMeta { $0.skippedLauncherVersion = nil }
+                    }
                     DispatchQueue.main.async {
                         self.stopOfflineRetryTimer()
                         self.availableLauncherUpdate = nil
+                        if self.currentOptions().autoCheckLauncherUpdates {
+                            self.skippedLauncherVersion = nil
+                        }
                         self.startupPhase = .ready
                         self.startInitialServerRefreshIfNeeded(includeLauncherUpdate: false)
                     }

@@ -121,6 +121,10 @@ pub struct ServerRuntimeState {
     pub official_delta_download_bytes: u64,
     #[serde(default)]
     pub barbel_mods_installed_version: Option<String>,
+    #[serde(default = "default_dash")]
+    pub barbel_mods_last_updated_text: String,
+    #[serde(default)]
+    pub barbel_mods_has_files: bool,
     #[serde(default)]
     pub barbel_mods_remote_version: Option<String>,
     #[serde(default)]
@@ -140,6 +144,10 @@ pub struct ServerRuntimeState {
     pub online_players: Option<u32>,
 }
 
+fn default_dash() -> String {
+    "—".to_string()
+}
+
 impl ServerRuntimeState {
     pub fn initial(prof: &ServerProfileDef) -> Self {
         Self {
@@ -156,6 +164,8 @@ impl ServerRuntimeState {
             official_delta_files_count: 0,
             official_delta_download_bytes: 0,
             barbel_mods_installed_version: None,
+            barbel_mods_last_updated_text: "—".to_string(),
+            barbel_mods_has_files: false,
             barbel_mods_remote_version: None,
             barbel_mods_wiki_date: None,
             barbel_mods_delta_files_count: 0,

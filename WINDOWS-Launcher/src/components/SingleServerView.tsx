@@ -1,5 +1,5 @@
 import React from 'react';
-import { FolderOpen, RefreshCw, ShieldCheck, Trash2 } from 'lucide-react';
+import { FolderOpen, Package, RefreshCw, ShieldCheck, Trash2 } from 'lucide-react';
 import {
   RunningClientBreakdown,
   ServerProfile,
@@ -7,9 +7,42 @@ import {
   formatBytes,
   formatWindowsCount,
 } from '../types/launcher';
+import { BarbelModsDisplayTone, resolveBarbelModsDisplay } from '../utils/barbelMods';
 import { MainActionButton } from './MainActionButton';
 import { OnlineBadge } from './OnlineBadge';
 import { RadarDot } from './RadarDot';
+
+const BARBEL_TONE_COLORS: Record<BarbelModsDisplayTone, string> = {
+  neutral: 'rgba(255, 255, 255, 0.75)',
+  info: '#61AFFF',
+  warning: '#F59E0B',
+  danger: '#F87171',
+  muted: 'rgba(251, 191, 36, 0.8)',
+};
+
+function splitDateTimeParts(raw: string): { date: string; time: string } | null {
+  const trimmed = raw.trim();
+  const match = trimmed.match(/^(\d{4}-\d{2}-\d{2})\s+(\d{2}:\d{2}(?::\d{2})?)$/);
+  if (!match) return null;
+  return { date: match[1], time: match[2] };
+}
+
+const DateTimeValue: React.FC<{ value: string; className?: string }> = ({
+  value,
+  className = '',
+}) => {
+  const parts = splitDateTimeParts(value);
+  if (!parts) {
+    return <span className={className}>{value}</span>;
+  }
+  return (
+    <span className={`inline-flex items-center whitespace-nowrap ${className}`}>
+      <span>{parts.date}</span>
+      <span className="mx-[4px] text-white/40 font-normal select-none">·</span>
+      <span>{parts.time}</span>
+    </span>
+  );
+};
 
 interface SingleServerViewProps {
   profile: ServerProfile;
@@ -95,6 +128,7 @@ export const SingleServerView: React.FC<SingleServerViewProps> = ({
 
   const clientSizeText = state.remoteSizeMb ? `~${state.remoteSizeMb} MB` : '—';
   const showPatchDelta = state.deltaFilesCount > 0 && state.hasClientFiles;
+  const barbelDisplay = resolveBarbelModsDisplay(state, enableBarbelMods);
 
   const mcBreakdownTitle =
     totalRunning > 0
@@ -102,7 +136,7 @@ export const SingleServerView: React.FC<SingleServerViewProps> = ({
       : undefined;
 
   return (
-    <div className="relative flex flex-col items-center w-full h-full px-[22px] pt-[6px] pb-[10px]">
+    <div className="relative flex flex-col items-center w-full h-full px-[22px] pt-[5px] pb-[9px]">
       {/* Subtle atmospheric center vignette so full artwork breathes on left & right */}
       <div
         className="absolute inset-0 pointer-events-none"
@@ -116,7 +150,7 @@ export const SingleServerView: React.FC<SingleServerViewProps> = ({
       <div
         className={`relative z-10 flex flex-col items-center text-center shrink-0 ${enterAnimClass}`}
       >
-        <div className="relative flex items-center justify-center w-[128px] h-[106px] pointer-events-none">
+        <div className="relative flex items-center justify-center w-[118px] h-[94px] pointer-events-none">
           {/* Soft ambient aura behind owl emblem */}
           <div
             className={`absolute inset-[4px] rounded-full blur-[18px] pointer-events-none ${
@@ -130,7 +164,7 @@ export const SingleServerView: React.FC<SingleServerViewProps> = ({
             src={logoSrc}
             alt={profile.title}
             draggable={false}
-            className="relative h-[106px] w-auto object-contain"
+            className="relative h-[94px] w-auto object-contain"
             style={{
               transform: isUltra ? 'scale(1.14)' : 'scale(1.03)',
               filter: `drop-shadow(0 5px 12px rgba(0, 0, 0, 0.72)) drop-shadow(0 0 12px ${accentColor}38)`,
@@ -139,7 +173,7 @@ export const SingleServerView: React.FC<SingleServerViewProps> = ({
         </div>
 
         <h1
-          className="mt-[1px] text-[21px] font-extrabold tracking-[0.4px] leading-tight select-none"
+          className="mt-[1px] text-[20px] font-extrabold tracking-[0.4px] leading-tight select-none"
           style={{
             color: accentColor,
             textShadow: `0 2px 10px rgba(0, 0, 0, 0.75), 0 0 14px ${accentColor}44`,
@@ -148,17 +182,17 @@ export const SingleServerView: React.FC<SingleServerViewProps> = ({
           {profile.title}
         </h1>
 
-        <span className="mt-[1px] text-[11.5px] font-medium text-white/84 tracking-[0.15px] leading-snug select-none">
+        <span className="mt-[1px] text-[12px] font-bold text-white/88 tracking-[0.15px] leading-snug select-none">
           {profile.subtitleLine1}
         </span>
 
-        <div className="mt-[5px]">
+        <div className="mt-[4px]">
           <OnlineBadge count={state.onlinePlayers} animOn={animOn} variant="capsule" />
         </div>
       </div>
 
       {/* Snug MainActionButton directly below Online badge (eliminates dead void above Graj) */}
-      <div className={`relative z-20 mt-[12px] shrink-0 ${centerAnimClass}`}>
+      <div className={`relative z-20 mt-[10px] shrink-0 ${centerAnimClass}`}>
         <MainActionButton
           profile={profile}
           state={state}
@@ -231,26 +265,32 @@ export const SingleServerView: React.FC<SingleServerViewProps> = ({
         </div>
       </div>
 
-      {/* Bottom Wide Glass Telemetry Dock (5 columns) */}
+      {/* Bottom Wide Glass Telemetry Dock (2-tier when BarbelMods visible) */}
       <div
-        className={`relative z-10 flex items-center w-[832px] max-w-full h-[56px] px-[8px] rounded-[10px] bg-black/62 backdrop-blur-[6px] shrink-0 ${dockAnimClass}`}
+        className={`relative z-10 flex flex-col w-[832px] max-w-full rounded-[10px] bg-black/62 backdrop-blur-[6px] shrink-0 overflow-hidden ${dockAnimClass}`}
         style={{
           border: `1.2px solid ${accentColor}9e`,
           boxShadow: `0 0 18px ${accentGlow}, inset 0 1px 0 rgba(255, 255, 255, 0.08)`,
         }}
       >
+        {/* Tier 1: Core Client Telemetry (5 columns) */}
+        <div
+          className={`flex items-center w-full px-[8px] ${
+            barbelDisplay.visible ? 'h-[50px]' : 'h-[56px]'
+          }`}
+        >
         {/* 1. Status */}
         <div
           className="flex flex-col items-center justify-center gap-[3px] flex-[0.95] min-w-0 px-[6px]"
           title={mcBreakdownTitle}
         >
-          <span className="text-[10px] font-medium text-white/54 leading-none whitespace-nowrap">
+          <span className="text-[11px] font-semibold text-white/60 leading-none whitespace-nowrap">
             Status
           </span>
           <div className="flex items-center justify-center gap-[6px] min-w-0">
             <RadarDot color={statusInfo.color} pulse animOn={animOn} size={9} />
             <span
-              className={`text-[12px] font-bold whitespace-nowrap tabular-nums truncate ${
+              className={`text-[12.5px] font-bold whitespace-nowrap tabular-nums truncate ${
                 animOn ? 'anim-radar-text' : ''
               }`}
               style={
@@ -270,10 +310,10 @@ export const SingleServerView: React.FC<SingleServerViewProps> = ({
 
         {/* 2. Wersja */}
         <div className="flex flex-col items-center justify-center gap-[3px] flex-[0.8] min-w-0 px-[6px]">
-          <span className="text-[10px] font-medium text-white/54 leading-none whitespace-nowrap">
+          <span className="text-[11px] font-semibold text-white/60 leading-none whitespace-nowrap">
             Wersja
           </span>
-          <span className="font-mono-tabular text-[12px] font-bold text-white/95 whitespace-nowrap truncate">
+          <span className="font-mono-tabular text-[12.5px] font-bold text-white whitespace-nowrap truncate">
             {state.remoteVersion ?? '—'}
           </span>
         </div>
@@ -282,16 +322,16 @@ export const SingleServerView: React.FC<SingleServerViewProps> = ({
 
         {/* 3. Rozmiar klienta (+ Patch size when update available) */}
         <div className="flex flex-col items-center justify-center gap-[2px] flex-[1.08] min-w-0 px-[6px]">
-          <span className="text-[10px] font-medium text-white/54 leading-none whitespace-nowrap">
+          <span className="text-[11px] font-semibold text-white/60 leading-none whitespace-nowrap">
             {showPatchDelta ? 'Rozmiar / Patch' : 'Rozmiar klienta'}
           </span>
           <div className="flex items-center justify-center gap-[5px] min-w-0">
-            <span className="font-mono-tabular text-[12px] font-bold text-white/95 whitespace-nowrap">
+            <span className="font-mono-tabular text-[12.5px] font-bold text-white whitespace-nowrap">
               {clientSizeText}
             </span>
             {showPatchDelta && (
               <span
-                className="font-mono-tabular text-[10px] font-bold px-[5px] py-[1px] rounded-[4px] whitespace-nowrap"
+                className="font-mono-tabular text-[10.5px] font-bold px-[5px] py-[1px] rounded-[4px] whitespace-nowrap"
                 style={{
                   color: '#FACC15',
                   backgroundColor: 'rgba(250, 204, 21, 0.14)',
@@ -308,23 +348,24 @@ export const SingleServerView: React.FC<SingleServerViewProps> = ({
         <div className="w-[1px] h-[30px] bg-white/12 shrink-0" />
 
         {/* 4. Ostatni update */}
-        <div className="flex flex-col items-center justify-center gap-[3px] flex-[1.08] min-w-0 px-[6px]">
-          <span className="text-[10px] font-medium text-white/54 leading-none whitespace-nowrap">
+        <div className="flex flex-col items-center justify-center gap-[3px] flex-[1.12] min-w-0 px-[6px]">
+          <span className="text-[11px] font-semibold text-white/60 leading-none whitespace-nowrap">
             Ostatni update
           </span>
-          <span className="font-mono-tabular text-[11.5px] font-semibold text-white/88 whitespace-nowrap truncate">
-            {state.lastUpdatedText}
-          </span>
+          <DateTimeValue
+            value={state.lastUpdatedText}
+            className="font-mono-tabular text-[12.5px] font-bold text-white truncate"
+          />
         </div>
 
         <div className="w-[1px] h-[30px] bg-white/12 shrink-0" />
 
         {/* 5. Klient */}
         <div
-          className="flex flex-col items-center justify-center gap-[3px] flex-[1.52] min-w-0 px-[6px]"
+          className="flex flex-col items-center justify-center gap-[3px] flex-[1.48] min-w-0 px-[6px]"
           title={mcBreakdownTitle ?? state.executableName}
         >
-          <span className="text-[10px] font-medium text-white/54 leading-none whitespace-nowrap">
+          <span className="text-[11px] font-semibold text-white/60 leading-none whitespace-nowrap">
             Klient
           </span>
           <div className="flex items-center justify-center gap-[5px] min-w-0 max-w-full">
@@ -332,11 +373,53 @@ export const SingleServerView: React.FC<SingleServerViewProps> = ({
               className="w-[12px] h-[12px] shrink-0"
               style={{ color: state.hasExecutable ? '#4ADE80' : '#FB923C' }}
             />
-            <span className="font-mono-tabular text-[11px] font-medium text-white/84 truncate">
+            <span className="font-mono-tabular text-[11.5px] font-semibold text-white truncate">
               {state.executableName}
             </span>
           </div>
         </div>
+        </div>
+
+        {/* Tier 2: Compact BarbelMods Strip (hidden when disabled and no files on disk) */}
+        {barbelDisplay.visible && (
+          <>
+            <div className="w-full h-[1px] bg-white/10 shrink-0" />
+            <div
+              className="flex items-center justify-center gap-[10px] w-full h-[31px] px-[14px] bg-black/22"
+              title={barbelDisplay.tooltip}
+            >
+              <div className="flex items-center gap-[5px] shrink-0 whitespace-nowrap">
+                <Package className="w-[12px] h-[12px] text-white/60 shrink-0" />
+                <span className="text-[11.5px] font-semibold text-white/62">BarbelMods:</span>
+                <span className="font-mono-tabular text-[12px] font-bold text-white">
+                  {barbelDisplay.versionText}
+                </span>
+              </div>
+
+              <div className="w-[1px] h-[13px] bg-white/20 shrink-0" />
+
+              <div className="flex items-center gap-[5px] whitespace-nowrap">
+                <span className="text-[11.5px] font-semibold text-white/62">Ostatni update:</span>
+                <DateTimeValue
+                  value={barbelDisplay.lastUpdatedText}
+                  className="font-mono-tabular text-[12px] font-bold text-white"
+                />
+              </div>
+
+              {barbelDisplay.statusText && (
+                <>
+                  <div className="w-[1px] h-[13px] bg-white/20 shrink-0" />
+                  <span
+                    className="text-[11.5px] font-bold whitespace-nowrap"
+                    style={{ color: BARBEL_TONE_COLORS[barbelDisplay.tone] }}
+                  >
+                    {barbelDisplay.statusText}
+                  </span>
+                </>
+              )}
+            </div>
+          </>
+        )}
       </div>
     </div>
   );

@@ -51,29 +51,57 @@ extension LauncherModel {
         return (ver?.isEmpty == false ? ver : nil, buildDate?.isEmpty == false ? buildDate : nil)
     }
 
+    func resolveLocalGameAppInfo(
+        for p: ServerProfile,
+        meta existingMeta: MacMetaJSON? = nil,
+        destRoot: URL? = nil
+    ) -> (hasBundle: Bool, version: String?, updatedAt: String) {
+        let fm = FileManager.default
+        let app = (destRoot ?? folderURL(for: p)).appendingPathComponent(p.appName)
+        guard fm.fileExists(atPath: app.path) else {
+            return (false, nil, "—")
+        }
+
+        let meta = existingMeta ?? readMacMeta()
+        let metaVer = meta.installedTemplateVersion[p.id]?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let plistInfo = readBundleVersionAndBuildDate(at: app)
+        let resolvedVersion: String? = (metaVer?.isEmpty == false) ? metaVer : plistInfo.version
+
+        var resolvedUpdatedAt = meta.installedTemplateUpdatedAt[p.id]?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        if resolvedUpdatedAt.isEmpty {
+            let plistURL = app.appendingPathComponent("Contents/Info.plist")
+            if let attrs = try? fm.attributesOfItem(atPath: plistURL.path),
+               let dt = attrs[.modificationDate] as? Date {
+                resolvedUpdatedAt = DateFormatters.stateTime(dt)
+            } else if let attrs = try? fm.attributesOfItem(atPath: app.path),
+                      let dt = attrs[.modificationDate] as? Date {
+                resolvedUpdatedAt = DateFormatters.stateTime(dt)
+            }
+        }
+        return (true, resolvedVersion, resolvedUpdatedAt.isEmpty ? "—" : resolvedUpdatedAt)
+    }
+
     func refreshLocalGameAppVersionDisplay() {
         let meta = readMacMeta()
-        let fm = FileManager.default
         let preferredId = currentOptions().defaultServerId
         let orderedProfiles = profiles.sorted { ($0.id == preferredId ? 0 : 1) < ($1.id == preferredId ? 0 : 1) }
 
         var resolvedVersion: String? = nil
         var resolvedBuildDate: String? = nil
+        var perServerAppInfo: [String: (hasBundle: Bool, version: String?, updatedAt: String)] = [:]
 
         for p in orderedProfiles {
+            let info = resolveLocalGameAppInfo(for: p, meta: meta)
+            perServerAppInfo[p.id] = info
             let app = appURL(for: p)
-            if fm.fileExists(atPath: app.path) {
-                let metaVer = meta.installedTemplateVersion[p.id]?.trimmingCharacters(in: .whitespacesAndNewlines)
+            if info.hasBundle {
                 let metaDate = meta.installedTemplateBuildDate[p.id]?.trimmingCharacters(in: .whitespacesAndNewlines)
                 let plistInfo = readBundleVersionAndBuildDate(at: app)
-                if let v = (metaVer?.isEmpty == false ? metaVer : plistInfo.version) {
+                if resolvedVersion == nil, let v = info.version {
                     resolvedVersion = v
                 }
-                if let d = (metaDate?.isEmpty == false ? metaDate : plistInfo.buildDate) {
+                if resolvedBuildDate == nil, let d = (metaDate?.isEmpty == false ? metaDate : plistInfo.buildDate) {
                     resolvedBuildDate = d
-                }
-                if resolvedVersion != nil {
-                    break
                 }
             }
         }
@@ -88,6 +116,13 @@ extension LauncherModel {
         DispatchQueue.main.async {
             self.localGameAppVersion = resolvedVersion
             self.localGameAppBuildDate = resolvedBuildDate
+            for (pid, info) in perServerAppInfo {
+                guard var st = self.states[pid] else { continue }
+                st.hasAppBundle = info.hasBundle
+                st.gameAppInstalledVersion = info.version
+                st.gameAppLastUpdatedText = info.updatedAt
+                self.states[pid] = st
+            }
         }
     }
 
@@ -1109,6 +1144,7 @@ extension LauncherModel {
             log("OSTRZEŻENIE lsregister: \(lsOut)")
         }
 
+        let updatedNow = DateFormatters.stateTime()
         updateMeta { meta in
             if let sha = templateSource.sha256, !sha.isEmpty {
                 meta.installedTemplateSha256[p.id] = sha.lowercased()
@@ -1119,6 +1155,7 @@ extension LauncherModel {
             if let buildDate = resolvedInstalledBuildDate, !buildDate.isEmpty {
                 meta.installedTemplateBuildDate[p.id] = buildDate
             }
+            meta.installedTemplateUpdatedAt[p.id] = updatedNow
         }
 
         writeRuntimeOptionsConfig(for: p)

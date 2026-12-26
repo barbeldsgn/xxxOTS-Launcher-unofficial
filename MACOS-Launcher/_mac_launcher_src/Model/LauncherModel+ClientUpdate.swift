@@ -451,7 +451,11 @@ extension LauncherModel {
                 }
 
                 // Faza BarbelMods (niezależny aktualizator nakładki SHA-256)
-                var installedBarbelVersion = self.loadBarbelModsLocalState(for: p)?.version
+                let initialBarbelState = self.loadBarbelModsLocalState(for: p)
+                var installedBarbelVersion = initialBarbelState?.version
+                var installedBarbelUpdatedAt: String = (initialBarbelState?.updatedAt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false)
+                    ? initialBarbelState!.updatedAt
+                    : "—"
                 var remoteBarbelVersion = initialBarbelRemoteVersion
                 var remoteBarbelWiki = initialBarbelWikiDate
 
@@ -563,6 +567,7 @@ extension LauncherModel {
                         )
                         self.saveBarbelModsLocalState(newState, for: p)
                         installedBarbelVersion = bmManifest.version
+                        installedBarbelUpdatedAt = newState.updatedAt
                         self.appendUpdateLog("MAC BARBELMODS \(p.id) v\(bmManifest.version): pobrane \(bmDiff.needed.count) (\(formatBytes(totalBmBytes))), usuniete \(bmDiff.stalePaths.count)")
                         self.log("SUKCES BarbelMods (\(p.title) v\(bmManifest.version)): zaktualizowano \(bmDiff.needed.count) plików (\(formatBytes(totalBmBytes))).")
                     } else if localBarbel?.version != bmManifest.version {
@@ -576,14 +581,17 @@ extension LauncherModel {
                         )
                         self.saveBarbelModsLocalState(newState, for: p)
                         installedBarbelVersion = bmManifest.version
+                        installedBarbelUpdatedAt = newState.updatedAt
                     }
                 }
 
                 let updated = self.loadLocalState(for: p)
+                let localAppInfo = self.resolveLocalGameAppInfo(for: p, destRoot: destRoot)
+                let hasBarbelFilesAfter = self.hasBarbelModsInstalledFiles(for: p, destRoot: destRoot)
                 self.invalidateRefreshGeneration(for: p.id)
 
                 completedSuccess = true
-                let hasAppNow = fm.fileExists(atPath: self.appURL(for: p).path)
+                let hasAppNow = localAppInfo.hasBundle
                 DispatchQueue.main.async {
                     var st = self.states[p.id] ?? ServerRuntimeState()
                     st.localVersion = updated.version
@@ -598,11 +606,18 @@ extension LauncherModel {
                     st.barbelModsDeltaDownloadBytes = 0
                     st.barbelModsStaleCount = 0
                     st.barbelModsInstalledVersion = installedBarbelVersion
+                    st.barbelModsLastUpdatedText = installedBarbelUpdatedAt
+                    st.barbelModsHasFiles = hasBarbelFilesAfter
                     st.barbelModsRemoteVersion = remoteBarbelVersion
                     st.barbelModsWikiDate = remoteBarbelWiki
                     st.barbelModsError = nil
                     st.gameAppNeedsUpdate = false
+                    if self.currentOptions().autoUpdateGameApp {
+                        st.gameAppHasRemoteUpdate = false
+                    }
                     st.gameAppDeltaDownloadBytes = 0
+                    st.gameAppInstalledVersion = localAppInfo.version
+                    st.gameAppLastUpdatedText = localAppInfo.updatedAt
                     st.cppExeChangedWarning = exeChanged
                     self.states[p.id] = st
                 }

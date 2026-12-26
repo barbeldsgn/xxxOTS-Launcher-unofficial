@@ -98,7 +98,7 @@ struct ChangelogModalView: View {
                     HStack(spacing: 6) {
                         if case .loaded(let section) = loadState {
                             Text("v\(section.version)")
-                                .font(.system(size: 9.8, weight: .bold, design: .monospaced))
+                                .font(.system(size: 9.8, weight: .bold))
                                 .foregroundColor(accentColor)
                                 .padding(.horizontal, 6)
                                 .padding(.vertical, 1.5)
@@ -111,7 +111,7 @@ struct ChangelogModalView: View {
 
                             if let date = section.date, !date.isEmpty {
                                 Text(date)
-                                    .font(.system(size: 9.5, weight: .medium, design: .monospaced))
+                                    .font(.system(size: 9.5, weight: .medium))
                                     .foregroundColor(.white.opacity(0.56))
                             }
 
@@ -122,7 +122,7 @@ struct ChangelogModalView: View {
                             }
                         } else if let target = ChangelogMarkdownParser.normalizeVersion(activeTab.targetVersion) {
                             Text("v\(target)")
-                                .font(.system(size: 9.8, weight: .bold, design: .monospaced))
+                                .font(.system(size: 9.8, weight: .bold))
                                 .foregroundColor(accentColor)
                         } else {
                             Text("Najnowsza wersja")
@@ -332,7 +332,7 @@ struct ChangelogModalView: View {
                     .foregroundColor(.white.opacity(0.96))
             case .code(let s):
                 return acc + Text(s)
-                    .font(.system(size: baseSize - 0.5, weight: .semibold, design: .monospaced))
+                    .font(.system(size: baseSize - 0.5, weight: .semibold))
                     .foregroundColor(accentColor.opacity(0.95))
             }
         }

@@ -668,6 +668,17 @@ pub fn has_barbel_mods_artifacts(
         || portable_root.join(state_file_name(server_id)).exists()
 }
 
+/// Returns true only when actual BarbelMods overlay files (`mods/barbel_mods/`) or local
+/// BarbelMods state metadata exist on disk (ignores bare official `mods/xxxotsrc.lua`).
+pub fn has_barbel_mods_installed_files(
+    dest_root: &Path,
+    portable_root: &Path,
+    server_id: &str,
+) -> bool {
+    dest_root.join("mods").join("barbel_mods").exists()
+        || portable_root.join(state_file_name(server_id)).exists()
+}
+
 /// Removes `mods/barbel_mods/`, `mods/xxxotsrc.lua`, and local BarbelMods state metadata for a
 /// single server folder without touching any player configs or unrelated mods.
 pub fn cleanup_barbel_mods_for_server(

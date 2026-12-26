@@ -45,6 +45,7 @@ import {
   ensureBarbelModsProtectionRules,
   formatBarbelModsServerList,
   getBarbelModsToggleChanges,
+  resolveLauncherStatusDisplay,
   shouldRemoveSharedBarbelModsProtection,
 } from './utils/barbelMods';
 import {
@@ -82,6 +83,8 @@ const EMPTY_SERVER_STATE = (id: ServerId): ServerRuntimeState => {
     barbelModsDeltaDownloadBytes: 0,
     barbelModsStaleCount: 0,
     barbelModsInstalledVersion: null,
+    barbelModsLastUpdatedText: '—',
+    barbelModsHasFiles: false,
     barbelModsRemoteVersion: null,
     barbelModsWikiDate: null,
     barbelModsError: null,
@@ -137,6 +140,7 @@ export default function App() {
   const [celebrationVersion, setCelebrationVersion] = useState<string>('');
   const [isRetryingOffline, setIsRetryingOffline] = useState<boolean>(false);
   const [launcherUpdate, setLauncherUpdate] = useState<LauncherUpdateInfo | null>(null);
+  const [skippedLauncherVersion, setSkippedLauncherVersion] = useState<string | null>(null);
   const [selfUpdateProgress, setSelfUpdateProgress] = useState<LauncherSelfUpdateProgressPayload>({
     isApplying: false,
     progressValue: 0,
@@ -411,6 +415,9 @@ export default function App() {
           }
         } else {
           setLauncherUpdate(null);
+          if (settingsRef.current.autoCheckLauncherUpdates) {
+            setSkippedLauncherVersion(null);
+          }
           setStartupPhase('ready');
           triggerInitialServerRefresh();
         }
@@ -446,10 +453,15 @@ export default function App() {
           if (cancelled || !mountedRef.current) return;
           setSelfUpdateProgress(payload);
           if (payload.stage === 'cancelled') {
+            setLauncherUpdate((cur) => {
+              if (cur) setSkippedLauncherVersion(cur.version);
+              return cur;
+            });
             setStartupPhase('ready');
             triggerInitialServerRefresh();
           } else if (payload.stage === 'done') {
             setLauncherUpdate(null);
+            setSkippedLauncherVersion(null);
             setStartupPhase('ready');
             triggerInitialServerRefresh();
           } else if (payload.stage === 'error') {
@@ -497,6 +509,7 @@ export default function App() {
       setRunningCounts(initial.runningCounts);
       setProtectionMeta(initial.protection);
       setProtectionDraft(initial.protection.local);
+      setSkippedLauncherVersion(initial.skippedLauncherVersion ?? null);
       setLogs(initial.logs);
 
       const pendingDir = initial.pendingLayoutTransition;
@@ -960,6 +973,7 @@ export default function App() {
 
   const handleSkipLauncherUpdate = async () => {
     if (launcherUpdate) {
+      setSkippedLauncherVersion(launcherUpdate.version);
       try {
         await launcherApi.skipLauncherUpdate(launcherUpdate.version);
       } catch (err) {
@@ -1036,7 +1050,13 @@ export default function App() {
   const refreshBg = isUltra ? '#22A83B' : '#EA7C14';
   const canSelfUpdateWrite = isWritable && (launcherUpdate?.canWrite ?? true);
   const isReady = startupPhase === 'ready';
-  const showBottomUpdatePill = isReady && launcherUpdate !== null;
+  const launcherStatus = resolveLauncherStatusDisplay({
+    autoCheckLauncherUpdates: settings.autoCheckLauncherUpdates,
+    currentVersion: launcherVersion,
+    availableUpdateVersion: launcherUpdate?.version ?? null,
+    skippedLauncherVersion,
+  });
+  const showBottomUpdatePill = isReady && launcherUpdate !== null && launcherStatus.showUpdateButton;
 
   const launcherShell = (
     <div
@@ -1334,6 +1354,7 @@ export default function App() {
                     <ServerTile
                       profile={SERVER_PROFILES[0]}
                       state={states.long}
+                      enableBarbelMods={isBarbelModsEnabledForServer(settings, 'long')}
                       running={getRunningBreakdown(runningCounts, 'long')}
                       isSelected={selectedId === 'long'}
                       animOn={animOn && !showSettings}
@@ -1565,6 +1586,7 @@ export default function App() {
                     <ServerTile
                       profile={SERVER_PROFILES[1]}
                       state={states.ultra}
+                      enableBarbelMods={isBarbelModsEnabledForServer(settings, 'ultra')}
                       running={getRunningBreakdown(runningCounts, 'ultra')}
                       isSelected={selectedId === 'ultra'}
                       animOn={animOn && !showSettings}
@@ -1694,10 +1716,16 @@ export default function App() {
           {/* Bottom Bar (Windows-clean: pulsing Aktualizacja pill on left, only Ustawienia / Wróć on right) */}
           <div className="relative flex items-center justify-between px-[22px] py-[10px] bg-black/62 shrink-0">
             <div className="flex items-center gap-[9px] min-w-0">
-              <div className="flex flex-col leading-tight">
-                <span className="text-[10.5px] font-semibold text-white/76 whitespace-nowrap">
-                  Windows Native Launcher • v{launcherVersion}
-                </span>
+              <div className="flex flex-col leading-tight min-w-0">
+                <div className="flex items-center gap-[5px] text-[10.5px] font-semibold whitespace-nowrap">
+                  <span className="text-white/76">
+                    Windows Native Launcher • v{launcherVersion}
+                  </span>
+                  <span className="text-white/30">•</span>
+                  <span className={launcherStatus.colorClass} title={launcherStatus.tooltip}>
+                    {launcherStatus.label}
+                  </span>
+                </div>
                 <span className="text-[9.5px] font-medium text-white/45 whitespace-nowrap">
                   made by @barbeldesign
                 </span>

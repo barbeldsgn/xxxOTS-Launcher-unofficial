@@ -1,7 +1,7 @@
 {
   "name": "xxxots-launcher-windows",
   "private": true,
-  "version": "1.2.0",
+  "version": "1.2.4",
   "description": "XXXOTS Launcher for Windows — Portable OTClient Companion Launcher (Tauri v2)",
   "type": "module",
   "scripts": {

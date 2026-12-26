@@ -120,6 +120,7 @@ final class LauncherModel: ObservableObject {
     @Published var launcherUpdateRestartCountdown: Int = 0
     @Published var launcherUpdateError: String? = nil
     @Published var launcherUpdateDismissedVersion: String? = nil
+    @Published var skippedLauncherVersion: String? = nil
     @Published var startupPhase: LauncherStartupPhase = .checking
     @Published var celebrationVersion: String = ""
     @Published var pendingLayoutTransition: String? = nil
@@ -250,8 +251,14 @@ final class LauncherModel: ObservableObject {
             }
         }
 
-        if !launchedFromGameExit && initialMeta.skippedLauncherVersion != nil {
-            updateMeta { $0.skippedLauncherVersion = nil }
+        if let skipped = initialMeta.skippedLauncherVersion?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !skipped.isEmpty {
+            if compareSemver(skipped, Tuning.currentLauncherVersion) <= 0 {
+                updateMeta { $0.skippedLauncherVersion = nil }
+                skippedLauncherVersion = nil
+            } else {
+                skippedLauncherVersion = skipped
+            }
         }
 
         if shouldShowCelebration {
@@ -649,9 +656,9 @@ final class LauncherModel: ObservableObject {
                 if var st = states[p.id], st.gameAppNeedsUpdate {
                     st.deltaDownloadBytes = max(0, st.deltaDownloadBytes - st.gameAppDeltaDownloadBytes)
                     st.deltaFilesCount = max(0, st.deltaFilesCount - 1)
+                    st.gameAppHasRemoteUpdate = true
                     st.gameAppNeedsUpdate = false
                     st.gameAppDeltaDownloadBytes = 0
-                    st.gameAppRemoteVersion = nil
                     states[p.id] = st
                 }
             }

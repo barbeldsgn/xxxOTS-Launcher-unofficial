@@ -54,6 +54,8 @@ export interface ServerRuntimeState {
   officialDeltaFilesCount: number;
   officialDeltaDownloadBytes: number;
   barbelModsInstalledVersion: string | null;
+  barbelModsLastUpdatedText: string;
+  barbelModsHasFiles: boolean;
   barbelModsRemoteVersion: string | null;
   barbelModsWikiDate: string | null;
   barbelModsDeltaFilesCount: number;

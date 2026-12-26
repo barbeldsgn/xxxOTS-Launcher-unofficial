@@ -151,6 +151,308 @@ func updateChangelogTabs(state: ServerRuntimeState, enableBarbelMods: Bool) -> [
     return tabs
 }
 
+// MARK: - Statusy ekranu glownego (BarbelMods, Launcher, silnik .app)
+
+enum BarbelModsDisplayTone: Equatable {
+    case neutral
+    case info
+    case warning
+    case danger
+    case muted
+}
+
+struct BarbelModsDisplayState: Equatable {
+    let visible: Bool
+    let versionText: String
+    let lastUpdatedText: String
+    let statusText: String?
+    let tone: BarbelModsDisplayTone
+    let tooltip: String
+}
+
+func resolveBarbelModsDisplay(state: ServerRuntimeState, enableBarbelMods: Bool) -> BarbelModsDisplayState {
+    let installedVer = state.barbelModsInstalledVersion?.trimmingCharacters(in: .whitespacesAndNewlines)
+    let cleanInstalled = (installedVer?.isEmpty == false) ? installedVer : nil
+    let hasInstalled = (cleanInstalled != nil) || state.barbelModsHasFiles
+
+    if !enableBarbelMods && !hasInstalled {
+        return BarbelModsDisplayState(
+            visible: false,
+            versionText: "brak",
+            lastUpdatedText: "—",
+            statusText: nil,
+            tone: .neutral,
+            tooltip: ""
+        )
+    }
+
+    let versionText: String = {
+        if let v = cleanInstalled {
+            return v.lowercased().hasPrefix("v") ? v : "v\(v)"
+        }
+        return hasInstalled ? "lokalne" : "brak"
+    }()
+    let rawUpdated = state.barbelModsLastUpdatedText.trimmingCharacters(in: .whitespacesAndNewlines)
+    let lastUpdatedText = rawUpdated.isEmpty ? "—" : rawUpdated
+    let remoteVerRaw = state.barbelModsRemoteVersion?.trimmingCharacters(in: .whitespacesAndNewlines)
+    let remoteVer = (remoteVerRaw?.isEmpty == false) ? remoteVerRaw : nil
+
+    if !enableBarbelMods {
+        let hasNewerRemote: Bool = {
+            guard let rv = remoteVer else { return false }
+            guard let iv = cleanInstalled else { return true }
+            return compareSemver(rv, iv) > 0
+        }()
+        let statusText = hasNewerRemote ? "Pominięty · wyłączony" : "Wyłączony · lokalne"
+        let tooltip: String = {
+            if let rv = remoteVer, hasNewerRemote {
+                return "BarbelMods wyłączony w ustawieniach — pozostawiono lokalną wersję \(versionText), pominięto aktualizację do v\(rv)."
+            }
+            return "BarbelMods wyłączony w ustawieniach — pliki nakładki (\(versionText)) pozostały na dysku bez automatycznych aktualizacji."
+        }()
+        return BarbelModsDisplayState(
+            visible: true,
+            versionText: versionText,
+            lastUpdatedText: lastUpdatedText,
+            statusText: statusText,
+            tone: hasNewerRemote ? .warning : .muted,
+            tooltip: tooltip
+        )
+    }
+
+    if let err = state.barbelModsError, !err.isEmpty {
+        return BarbelModsDisplayState(
+            visible: true,
+            versionText: versionText,
+            lastUpdatedText: lastUpdatedText,
+            statusText: "Pominięty (błąd)",
+            tone: .danger,
+            tooltip: "Nie udało się sprawdzić aktualizacji BarbelMods: \(err)"
+        )
+    }
+
+    let hasDelta = state.barbelModsDeltaFilesCount > 0 || state.barbelModsStaleCount > 0
+    if !hasInstalled {
+        return BarbelModsDisplayState(
+            visible: true,
+            versionText: "brak",
+            lastUpdatedText: "—",
+            statusText: state.isChecking && remoteVer == nil ? "Sprawdzanie..." : "Do pobrania",
+            tone: .info,
+            tooltip: remoteVer != nil
+                ? "BarbelMods v\(remoteVer!) zostanie pobrany razem z aktualizacją klienta."
+                : "BarbelMods włączony — zostanie pobrany przy instalacji lub aktualizacji klienta."
+        )
+    }
+
+    let newerAvailable = (remoteVer != nil && cleanInstalled != nil && compareSemver(remoteVer!, cleanInstalled!) > 0)
+    if hasDelta || newerAvailable {
+        return BarbelModsDisplayState(
+            visible: true,
+            versionText: versionText,
+            lastUpdatedText: lastUpdatedText,
+            statusText: "Aktualizacja",
+            tone: .info,
+            tooltip: remoteVer != nil
+                ? "Dostępna aktualizacja BarbelMods: \(versionText) → v\(remoteVer!)."
+                : "Wykryto zmiany w plikach BarbelMods do zsynchronizowania."
+        )
+    }
+
+    return BarbelModsDisplayState(
+        visible: true,
+        versionText: versionText,
+        lastUpdatedText: lastUpdatedText,
+        statusText: nil,
+        tone: .neutral,
+        tooltip: "BarbelMods \(versionText) (ostatnia aktualizacja: \(lastUpdatedText))."
+    )
+}
+
+enum LauncherStatusKind: Equatable {
+    case upToDate
+    case skipped
+    case stopped
+    case skippedAndStopped
+}
+
+struct LauncherStatusDisplay: Equatable {
+    let kind: LauncherStatusKind
+    let label: String
+    let tooltip: String
+    let showUpdateButton: Bool
+}
+
+func resolveLauncherStatusDisplay(
+    autoCheckLauncherUpdates: Bool,
+    currentVersion: String,
+    availableUpdateVersion: String?,
+    skippedLauncherVersion: String?
+) -> LauncherStatusDisplay {
+    let hasNewerSkipped: Bool = {
+        guard let sv = skippedLauncherVersion?.trimmingCharacters(in: .whitespacesAndNewlines), !sv.isEmpty else {
+            return false
+        }
+        return compareSemver(sv, currentVersion) > 0
+    }()
+    let hasNewerAvailable: Bool = {
+        guard let av = availableUpdateVersion?.trimmingCharacters(in: .whitespacesAndNewlines), !av.isEmpty else {
+            return false
+        }
+        return compareSemver(av, currentVersion) > 0
+    }()
+
+    if !autoCheckLauncherUpdates {
+        if hasNewerSkipped || hasNewerAvailable {
+            let targetVer = availableUpdateVersion ?? skippedLauncherVersion ?? ""
+            return LauncherStatusDisplay(
+                kind: .skippedAndStopped,
+                label: "Pominięto i zatrzymano",
+                tooltip: "Aktualizacja launchera do v\(targetVer) została pominięta, a automatyczne sprawdzanie aktualizacji launchera jest wyłączone w Ustawieniach.",
+                showUpdateButton: false
+            )
+        }
+        return LauncherStatusDisplay(
+            kind: .stopped,
+            label: "Zatrzymano",
+            tooltip: "Automatyczne sprawdzanie aktualizacji launchera jest wyłączone w Ustawieniach.",
+            showUpdateButton: false
+        )
+    }
+
+    if hasNewerAvailable, let av = availableUpdateVersion {
+        return LauncherStatusDisplay(
+            kind: .skipped,
+            label: "Pominięto",
+            tooltip: "Dostępna nowa wersja launchera v\(av) (obecnie v\(currentVersion)). Kliknij Aktualizacja, aby zainstalować.",
+            showUpdateButton: true
+        )
+    }
+
+    return LauncherStatusDisplay(
+        kind: .upToDate,
+        label: "Aktualny",
+        tooltip: "Launcher v\(currentVersion) jest aktualny.",
+        showUpdateButton: false
+    )
+}
+
+enum MacGameAppStatusKind: Equatable {
+    case upToDate
+    case updateAvailable
+    case updating
+    case deferred
+    case stopped
+    case skippedAndStopped
+}
+
+struct MacGameAppDisplayState: Equatable {
+    let visible: Bool
+    let versionText: String
+    let lastUpdatedText: String
+    let statusText: String
+    let kind: MacGameAppStatusKind
+    let tooltip: String
+}
+
+func resolveMacGameAppDisplay(
+    appName: String,
+    state: ServerRuntimeState,
+    autoUpdateGameApp: Bool,
+    gameAppUpdateStage: GameAppUpdateStage
+) -> MacGameAppDisplayState {
+    guard state.hasAppBundle else {
+        return MacGameAppDisplayState(
+            visible: false,
+            versionText: "brak",
+            lastUpdatedText: "—",
+            statusText: "Brak",
+            kind: .stopped,
+            tooltip: "\(appName) nie jest jeszcze zainstalowany."
+        )
+    }
+
+    let rawVer = state.gameAppInstalledVersion?.trimmingCharacters(in: .whitespacesAndNewlines)
+    let versionText: String = {
+        if let v = rawVer, !v.isEmpty {
+            return v.lowercased().hasPrefix("v") ? v : "v\(v)"
+        }
+        return "lokalna"
+    }()
+    let rawDate = state.gameAppLastUpdatedText.trimmingCharacters(in: .whitespacesAndNewlines)
+    let lastUpdatedText = rawDate.isEmpty ? "—" : rawDate
+    let remoteRaw = state.gameAppRemoteVersion?.trimmingCharacters(in: .whitespacesAndNewlines)
+    let remoteSuffix: String = {
+        if let rv = remoteRaw, !rv.isEmpty {
+            return rv.lowercased().hasPrefix("v") ? " (\(rv))" : " (v\(rv))"
+        }
+        return ""
+    }()
+
+    if gameAppUpdateStage.isActive {
+        return MacGameAppDisplayState(
+            visible: true,
+            versionText: versionText,
+            lastUpdatedText: lastUpdatedText,
+            statusText: "Aktualizacja...",
+            kind: .updating,
+            tooltip: "Trwa aktualizacja paczki \(appName)\(remoteSuffix)."
+        )
+    }
+
+    if gameAppUpdateStage == .deferredRunning {
+        return MacGameAppDisplayState(
+            visible: true,
+            versionText: versionText,
+            lastUpdatedText: lastUpdatedText,
+            statusText: "Wstrzymana",
+            kind: .deferred,
+            tooltip: "Aktualizacja \(appName)\(remoteSuffix) czeka na zamknięcie uruchomionych okien gry."
+        )
+    }
+
+    if !autoUpdateGameApp {
+        if state.gameAppHasRemoteUpdate {
+            return MacGameAppDisplayState(
+                visible: true,
+                versionText: versionText,
+                lastUpdatedText: lastUpdatedText,
+                statusText: "Pominięto i zatrzymano",
+                kind: .skippedAndStopped,
+                tooltip: "Pominięto aktualizację \(appName)\(remoteSuffix) — automatyczne aktualizacje paczki .app są wyłączone w Ustawieniach."
+            )
+        }
+        return MacGameAppDisplayState(
+            visible: true,
+            versionText: versionText,
+            lastUpdatedText: lastUpdatedText,
+            statusText: "Zatrzymana",
+            kind: .stopped,
+            tooltip: "Automatyczne aktualizacje \(appName) są wyłączone w Ustawieniach (zainstalowano: \(versionText), zaktualizowano: \(lastUpdatedText))."
+        )
+    }
+
+    if state.gameAppNeedsUpdate {
+        return MacGameAppDisplayState(
+            visible: true,
+            versionText: versionText,
+            lastUpdatedText: lastUpdatedText,
+            statusText: "Aktualizacja",
+            kind: .updateAvailable,
+            tooltip: "Dostępna nowa wersja silnika \(appName)\(remoteSuffix) — zostanie podmieniona przy aktualizacji."
+        )
+    }
+
+    return MacGameAppDisplayState(
+        visible: true,
+        versionText: versionText,
+        lastUpdatedText: lastUpdatedText,
+        statusText: "Aktualny",
+        kind: .upToDate,
+        tooltip: "\(appName) \(versionText) jest aktualny (zaktualizowano: \(lastUpdatedText))."
+    )
+}
+
 // MARK: - Sciezki, formatowanie, procesy i zasoby
 
 func sanitizeRelativePath(_ raw: String) -> String? {

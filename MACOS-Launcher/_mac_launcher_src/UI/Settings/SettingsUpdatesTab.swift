@@ -41,7 +41,7 @@ extension InlineOptionsView {
                                     .font(.system(size: 9.2, weight: .bold))
                                     .foregroundColor(accentColor.opacity(0.90))
                                 Text(availableLauncherVersion.map { "Nowa: v\($0)" } ?? "Wersja: v\(launcherAppVersion)")
-                                    .font(.system(size: 9.0, weight: .bold, design: .monospaced))
+                                    .font(.system(size: 9.0, weight: .bold))
                                     .foregroundColor(availableLauncherVersion != nil ? accentColor : .white.opacity(0.74))
                                     .lineLimit(1)
                             }
@@ -145,7 +145,7 @@ extension InlineOptionsView {
                             animOn: animOn
                         ) {
                             Text(barbelModsLongInstalledVersion.map { "v\($0)" } ?? "brak")
-                                .font(.system(size: 8.8, weight: .bold, design: .monospaced))
+                                .font(.system(size: 8.8, weight: .bold))
                                 .foregroundColor(barbelModsLongInstalledVersion != nil ? Color(red: 0.98, green: 0.82, blue: 0.42) : .white.opacity(0.45))
                                 .padding(.horizontal, 5)
                                 .padding(.vertical, 1.5)
@@ -163,7 +163,7 @@ extension InlineOptionsView {
                             animOn: animOn
                         ) {
                             Text(barbelModsUltraInstalledVersion.map { "v\($0)" } ?? "brak")
-                                .font(.system(size: 8.8, weight: .bold, design: .monospaced))
+                                .font(.system(size: 8.8, weight: .bold))
                                 .foregroundColor(barbelModsUltraInstalledVersion != nil ? Color(red: 0.56, green: 0.96, blue: 0.42) : .white.opacity(0.45))
                                 .padding(.horizontal, 5)
                                 .padding(.vertical, 1.5)
@@ -210,11 +210,11 @@ extension InlineOptionsView {
                                     .font(.system(size: 9.4))
                                     .foregroundColor(.white.opacity(0.55))
                                 Text(barbelModsRemoteVersion.map { "v\($0)" } ?? (barbelModsError != nil ? "błąd sieci" : "—"))
-                                    .font(.system(size: 9.8, weight: .bold, design: .monospaced))
+                                    .font(.system(size: 9.8, weight: .bold))
                                     .foregroundColor(barbelModsRemoteVersion != nil ? accentColor : .white.opacity(0.55))
                                 if let wiki = barbelModsWikiDate, !wiki.isEmpty {
                                     Text("· Wiki \(wiki)")
-                                        .font(.system(size: 8.8, design: .monospaced))
+                                        .font(.system(size: 8.8))
                                         .foregroundColor(.white.opacity(0.46))
                                         .lineLimit(1)
                                 }
@@ -324,7 +324,7 @@ extension InlineOptionsView {
                     .foregroundColor(.white.opacity(0.90))
                 Spacer(minLength: 4)
                 Text(localVerLabel)
-                    .font(.system(size: 8.8, weight: .bold, design: .monospaced))
+                    .font(.system(size: 8.8, weight: .bold))
                     .foregroundColor(localGameAppVersion != nil ? accentColor : .white.opacity(0.58))
                     .padding(.horizontal, 5.5)
                     .padding(.vertical, 2)
@@ -399,12 +399,12 @@ extension InlineOptionsView {
                             Spacer(minLength: 4)
                             if gameAppUpdateStage == .downloading && gameAppUpdateBytesTotal > 0 {
                                 Text("\(formatBytes(gameAppUpdateBytesDone)) / \(formatBytes(gameAppUpdateBytesTotal))")
-                                    .font(.system(size: 8.5, weight: .medium, design: .monospaced))
+                                    .font(.system(size: 8.5, weight: .medium))
                                     .monospacedDigit()
                                     .foregroundColor(.white.opacity(0.66))
                             } else {
                                 Text("\(Int((clampedProgress * 100).rounded()))%")
-                                    .font(.system(size: 8.8, weight: .bold, design: .monospaced))
+                                    .font(.system(size: 8.8, weight: .bold))
                                     .monospacedDigit()
                                     .foregroundColor(isDone ? Color(red: 0.50, green: 0.96, blue: 0.60) : accentColor)
                             }
@@ -460,7 +460,7 @@ extension InlineOptionsView {
                         Text(hasGameAppUpdateAvailable
                              ? "Dostępna aktualizacja v\(remote.version)\(dateStr)"
                              : "Kanał \(Tuning.gameReleaseTag): v\(remote.version)\(dateStr)")
-                            .font(.system(size: 8.8, weight: hasGameAppUpdateAvailable ? .bold : .medium, design: .monospaced))
+                            .font(.system(size: 8.8, weight: hasGameAppUpdateAvailable ? .bold : .medium))
                             .foregroundColor(hasGameAppUpdateAvailable ? Color(red: 1.0, green: 0.84, blue: 0.42) : .white.opacity(0.72))
                             .lineLimit(1)
                     } else {

@@ -126,7 +126,7 @@ extension InlineOptionsView {
                         VStack(spacing: 4.5) {
                             TextField("np. mods/moj_mod/** lub data/custom.otml", text: newRulePattern)
                                 .textFieldStyle(.plain)
-                                .font(.system(size: 10.3, design: .monospaced))
+                                .font(.system(size: 10.3))
                                 .foregroundColor(.white)
                                 .padding(.horizontal, 8)
                                 .padding(.vertical, 4.5)
@@ -331,7 +331,7 @@ extension InlineOptionsView {
                                     let isClientBinary = item.clientBinaryBadge != nil
                                     HStack(alignment: .center, spacing: 8) {
                                         Text(item.isDeleteRule ? "NIE USUWAJ" : "NIE ZMIENIAJ")
-                                            .font(.system(size: 8.7, weight: .heavy, design: .monospaced))
+                                            .font(.system(size: 8.7, weight: .heavy))
                                             .foregroundColor(item.isDeleteRule ? Color(red: 0.56, green: 0.84, blue: 1.0) : (isClientBinary ? Color(red: 0.42, green: 0.94, blue: 0.62) : accentColor))
                                             .frame(width: 78, height: 21)
                                             .background(
@@ -359,7 +359,7 @@ extension InlineOptionsView {
                                                 }
 
                                                 Text(item.pattern)
-                                                    .font(.system(size: 10.6, weight: .semibold, design: .monospaced))
+                                                    .font(.system(size: 10.6, weight: .semibold))
                                                     .foregroundColor(isClientBinary ? Color(red: 0.86, green: 1.0, blue: 0.92) : .white.opacity(0.92))
                                                     .lineLimit(1)
                                                     .truncationMode(.middle)

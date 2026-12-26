@@ -568,6 +568,7 @@ struct MacMetaJSON: Codable {
     var installedTemplateSha256: [String: String] = [:]
     var installedTemplateVersion: [String: String] = [:]
     var installedTemplateBuildDate: [String: String] = [:]
+    var installedTemplateUpdatedAt: [String: String] = [:]
     var cachedTemplateVersion: String? = nil
     var cachedTemplateBuildDate: String? = nil
     var cachedTemplateSha256: String? = nil
@@ -581,6 +582,7 @@ struct MacMetaJSON: Codable {
         case installedTemplateSha256
         case installedTemplateVersion
         case installedTemplateBuildDate
+        case installedTemplateUpdatedAt
         case cachedTemplateVersion
         case cachedTemplateBuildDate
         case cachedTemplateSha256
@@ -595,6 +597,7 @@ struct MacMetaJSON: Codable {
         installedTemplateSha256: [String: String] = [:],
         installedTemplateVersion: [String: String] = [:],
         installedTemplateBuildDate: [String: String] = [:],
+        installedTemplateUpdatedAt: [String: String] = [:],
         cachedTemplateVersion: String? = nil,
         cachedTemplateBuildDate: String? = nil,
         cachedTemplateSha256: String? = nil,
@@ -607,6 +610,7 @@ struct MacMetaJSON: Codable {
         self.installedTemplateSha256 = installedTemplateSha256
         self.installedTemplateVersion = installedTemplateVersion
         self.installedTemplateBuildDate = installedTemplateBuildDate
+        self.installedTemplateUpdatedAt = installedTemplateUpdatedAt
         self.cachedTemplateVersion = cachedTemplateVersion
         self.cachedTemplateBuildDate = cachedTemplateBuildDate
         self.cachedTemplateSha256 = cachedTemplateSha256
@@ -622,6 +626,7 @@ struct MacMetaJSON: Codable {
         installedTemplateSha256 = try c.decodeIfPresent([String: String].self, forKey: .installedTemplateSha256) ?? [:]
         installedTemplateVersion = try c.decodeIfPresent([String: String].self, forKey: .installedTemplateVersion) ?? [:]
         installedTemplateBuildDate = try c.decodeIfPresent([String: String].self, forKey: .installedTemplateBuildDate) ?? [:]
+        installedTemplateUpdatedAt = try c.decodeIfPresent([String: String].self, forKey: .installedTemplateUpdatedAt) ?? [:]
         cachedTemplateVersion = try c.decodeIfPresent(String.self, forKey: .cachedTemplateVersion)
         cachedTemplateBuildDate = try c.decodeIfPresent(String.self, forKey: .cachedTemplateBuildDate)
         cachedTemplateSha256 = try c.decodeIfPresent(String.self, forKey: .cachedTemplateSha256)
@@ -692,11 +697,16 @@ struct ServerRuntimeState {
     var barbelModsDeltaDownloadBytes: Int64 = 0
     var barbelModsStaleCount: Int = 0
     var barbelModsInstalledVersion: String? = nil
+    var barbelModsLastUpdatedText: String = "—"
+    var barbelModsHasFiles: Bool = false
     var barbelModsRemoteVersion: String? = nil
     var barbelModsWikiDate: String? = nil
     var barbelModsError: String? = nil
     var gameAppNeedsUpdate: Bool = false
+    var gameAppHasRemoteUpdate: Bool = false
     var gameAppDeltaDownloadBytes: Int64 = 0
+    var gameAppInstalledVersion: String? = nil
+    var gameAppLastUpdatedText: String = "—"
     var gameAppRemoteVersion: String? = nil
     var cppExeChangedWarning: Bool = false
     var isChecking: Bool = false

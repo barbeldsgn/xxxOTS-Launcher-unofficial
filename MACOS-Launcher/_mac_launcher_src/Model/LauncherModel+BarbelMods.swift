@@ -160,6 +160,16 @@ extension LauncherModel {
         return false
     }
 
+    /// Zwraca true tylko gdy faktyczne pliki nakładki BarbelMods (`mods/barbel_mods`) lub jej plik stanu istnieją na dysku.
+    func hasBarbelModsInstalledFiles(for p: ServerProfile, destRoot: URL? = nil) -> Bool {
+        let fm = FileManager.default
+        let dir = destRoot ?? folderURL(for: p)
+        if fm.fileExists(atPath: dir.appendingPathComponent("mods/barbel_mods").path) {
+            return true
+        }
+        return fm.fileExists(atPath: barbelModsStateURL(for: p).path)
+    }
+
     func restoreOfficialXxxotsrcIfAvailable(for p: ServerProfile) {
         let fm = FileManager.default
         let destRoot = folderURL(for: p)

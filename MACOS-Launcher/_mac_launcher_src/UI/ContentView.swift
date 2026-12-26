@@ -285,6 +285,22 @@ struct ContentView: View {
         let themeAccent = displayIsUltra ? Color(red: 0.49, green: 0.94, blue: 0.25) : Color(red: 0.94, green: 0.72, blue: 0.28)
         let isReady = (model.startupPhase == .ready)
         let defaultIsUltra = (model.appOptions.defaultServerId == "ultra")
+        let launcherStatus = resolveLauncherStatusDisplay(
+            autoCheckLauncherUpdates: model.appOptions.autoCheckLauncherUpdates,
+            currentVersion: Tuning.currentLauncherVersion,
+            availableUpdateVersion: model.availableLauncherUpdate?.version,
+            skippedLauncherVersion: model.skippedLauncherVersion
+        )
+        let launcherStatusColor: Color = {
+            switch launcherStatus.kind {
+            case .upToDate:
+                return Color(red: 0.35, green: 0.90, blue: 0.42)
+            case .skipped, .skippedAndStopped:
+                return Color(red: 1.0, green: 0.78, blue: 0.28)
+            case .stopped:
+                return .white.opacity(0.58)
+            }
+        }()
 
         VStack(spacing: 0) {
             ZStack {
@@ -341,6 +357,8 @@ struct ContentView: View {
                                     isInstalled: singleIsInstalled,
                                     canUninstall: singleCanUninstall,
                                     enableBarbelMods: model.appOptions.isBarbelModsEnabled(for: singleP.id),
+                                    autoUpdateGameApp: model.appOptions.autoUpdateGameApp,
+                                    gameAppUpdateStage: model.gameAppUpdateStage,
                                     transitionPhase: layoutTransitionPhase,
                                     transitionDirection: layoutTransitionDirection,
                                     enterReady: layoutEnterReady,
@@ -388,6 +406,9 @@ struct ContentView: View {
                                         profile: model.profiles[0],
                                         state: model.states["long"] ?? ServerRuntimeState(),
                                         running: model.runningBreakdowns["long"] ?? RunningClientBreakdown(),
+                                        enableBarbelMods: model.appOptions.isBarbelModsEnabled(for: "long"),
+                                        autoUpdateGameApp: model.appOptions.autoUpdateGameApp,
+                                        gameAppUpdateStage: model.gameAppUpdateStage,
                                         isSelected: model.selectedId == "long",
                                         onSelect: { model.selectedId = "long" }
                                     )
@@ -555,6 +576,9 @@ struct ContentView: View {
                                         profile: model.profiles[1],
                                         state: model.states["ultra"] ?? ServerRuntimeState(),
                                         running: model.runningBreakdowns["ultra"] ?? RunningClientBreakdown(),
+                                        enableBarbelMods: model.appOptions.isBarbelModsEnabled(for: "ultra"),
+                                        autoUpdateGameApp: model.appOptions.autoUpdateGameApp,
+                                        gameAppUpdateStage: model.gameAppUpdateStage,
                                         isSelected: model.selectedId == "ultra",
                                         onSelect: { model.selectedId = "ultra" }
                                     )
@@ -599,7 +623,7 @@ struct ContentView: View {
                                             .foregroundColor(.white)
                                         if model.gameAppUpdateProgress > 0 {
                                             Text("\(Int((min(max(model.gameAppUpdateProgress, 0), 1) * 100).rounded()))%")
-                                                .font(.system(size: 10.2, weight: .heavy, design: .monospaced))
+                                                .font(.system(size: 10.2, weight: .heavy))
                                                 .foregroundColor(themeAccent)
                                         }
                                     }
@@ -677,7 +701,7 @@ struct ContentView: View {
                                 }
                             }
                             .padding(.horizontal, 22)
-                            .padding(.bottom, renderedSingleMode ? 76 : 10)
+                            .padding(.bottom, renderedSingleMode ? 92 : 10)
                         }
                         .opacity(model.showAppOptions ? 0.0 : 1.0)
                         .scaleEffect(model.showAppOptions && animOn ? 0.955 : 1.0)
@@ -815,15 +839,25 @@ struct ContentView: View {
                         HStack {
                             HStack(spacing: 8) {
                                 VStack(alignment: .leading, spacing: 1) {
-                                    Text("macOS Native Launcher • v\(Tuning.currentLauncherVersion)")
-                                        .font(.system(size: 10.5, weight: .semibold))
-                                        .foregroundColor(.white.opacity(0.76))
+                                    HStack(spacing: 5) {
+                                        Text("macOS Native Launcher • v\(Tuning.currentLauncherVersion)")
+                                            .font(.system(size: 10.5, weight: .semibold))
+                                            .foregroundColor(.white.opacity(0.76))
+                                        Text("•")
+                                            .font(.system(size: 10, weight: .bold))
+                                            .foregroundColor(.white.opacity(0.32))
+                                        Text(launcherStatus.label)
+                                            .font(.system(size: 10, weight: .bold))
+                                            .foregroundColor(launcherStatusColor)
+                                            .lineLimit(1)
+                                    }
+                                    .help(launcherStatus.tooltip)
                                     Text("made by @barbeldesign")
                                         .font(.system(size: 9.5, weight: .medium))
                                         .foregroundColor(.white.opacity(0.45))
                                 }
 
-                                if let upd = model.availableLauncherUpdate {
+                                if launcherStatus.showUpdateButton, let upd = model.availableLauncherUpdate {
                                     Button {
                                         model.reopenLauncherUpdateScreen()
                                     } label: {
