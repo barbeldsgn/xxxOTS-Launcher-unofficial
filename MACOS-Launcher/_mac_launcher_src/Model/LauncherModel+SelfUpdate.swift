@@ -984,9 +984,21 @@ extension LauncherModel {
 
                 DispatchQueue.main.async {
                     self.launcherUpdateProgress = 1.0
+                    if self.launcherUpdateBytesTotal > 0 {
+                        self.launcherUpdateBytesDone = self.launcherUpdateBytesTotal
+                    }
                     self.launcherUpdateSpeedMBps = 0
+                    self.launcherUpdateStatus = "Instalowanie..."
+                }
+                Thread.sleep(forTimeInterval: 0.45)
+
+                if self.isCancelled() {
+                    wasCancelled = true
+                    return
+                }
+
+                DispatchQueue.main.async {
                     self.launcherUpdateStatus = "ZAKTUALIZOWANO"
-                    self.launcherUpdateRestartCountdown = 3
                 }
 
                 for secondsLeft in stride(from: 3, through: 1, by: -1) {
