@@ -237,10 +237,20 @@ struct LauncherSelfUpdateOverlayView: View {
     @State private var celebScale: CGFloat = 0.84
     @State private var celebRingExpand: CGFloat = 0
     @State private var celebRingOpacity: Double = 0
+    @State private var celebRing2Expand: CGFloat = 0
+    @State private var celebRing2Opacity: Double = 0
+    @State private var heroLogoScale: CGFloat = 1.0
+    @State private var heroRing1Expand: CGFloat = 0
+    @State private var heroRing1Opacity: Double = 0
+    @State private var heroRing2Expand: CGFloat = 0
+    @State private var heroRing2Opacity: Double = 0
+    @State private var heroRingIsSuccess = false
     private static let shineTimer = Timer.publish(every: 4.8, on: .main, in: .common).autoconnect()
 
     private let actionWidth: CGFloat = 312
     private let actionHeight: CGFloat = 60
+    private let heroLogoSize: CGFloat = 216
+    private let celebrationLogoSize: CGFloat = 210
 
     private var accentColor: Color {
         isUltraTheme ? Color(red: 0.545, green: 0.890, blue: 0.227) : Color(red: 0.94, green: 0.72, blue: 0.28)
@@ -281,6 +291,7 @@ struct LauncherSelfUpdateOverlayView: View {
         instant.disablesAnimations = true
         withTransaction(instant) { shineOffset = -220 }
         withAnimation(.easeInOut(duration: 0.95)) { shineOffset = 250 }
+        triggerHeroLogoBurst(successStyle: false, withPop: false)
     }
 
     private func triggerHoverSweep() {
@@ -291,9 +302,48 @@ struct LauncherSelfUpdateOverlayView: View {
         withAnimation(.easeOut(duration: 0.48)) { hoverSweepOffset = 250 }
     }
 
+    private func triggerHeroLogoBurst(successStyle: Bool, withPop: Bool) {
+        guard animOn else { return }
+        var instant = Transaction()
+        instant.disablesAnimations = true
+        withTransaction(instant) {
+            heroRingIsSuccess = successStyle
+            heroRing1Expand = 0
+            heroRing1Opacity = successStyle ? 0.96 : 0.95
+            heroRing2Expand = 0
+            heroRing2Opacity = 0.0
+            if withPop {
+                heroLogoScale = 0.82
+            }
+        }
+        if withPop {
+            withAnimation(.spring(response: 0.52, dampingFraction: 0.64)) {
+                heroLogoScale = 1.0
+            }
+        }
+        withAnimation(.timingCurve(0.16, 1.0, 0.3, 1.0, duration: 1.05)) {
+            heroRing1Expand = successStyle ? 64 : 58
+            heroRing1Opacity = 0.0
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.14) {
+            guard self.animOn else { return }
+            var instant2 = Transaction()
+            instant2.disablesAnimations = true
+            withTransaction(instant2) {
+                heroRing2Expand = 0
+                heroRing2Opacity = successStyle ? 0.72 : 0.64
+            }
+            withAnimation(.timingCurve(0.16, 1.0, 0.3, 1.0, duration: 0.92)) {
+                heroRing2Expand = successStyle ? 46 : 42
+                heroRing2Opacity = 0.0
+            }
+        }
+    }
+
     private func triggerCompletedCelebration() {
         guard animOn else { return }
         fireShockwave(successStyle: true)
+        triggerHeroLogoBurst(successStyle: true, withPop: true)
         completedCheckPop = true
         var instant = Transaction()
         instant.disablesAnimations = true
@@ -385,9 +435,15 @@ struct LauncherSelfUpdateOverlayView: View {
                 checkPulse = true
             }
             if phase == .celebration {
-                celebScale = 0.82
-                celebRingExpand = 0
-                celebRingOpacity = 0.95
+                var instant = Transaction()
+                instant.disablesAnimations = true
+                withTransaction(instant) {
+                    celebScale = 0.82
+                    celebRingExpand = 0
+                    celebRingOpacity = 0.95
+                    celebRing2Expand = 0
+                    celebRing2Opacity = 0.0
+                }
                 withAnimation(.spring(response: 0.52, dampingFraction: 0.64)) {
                     celebScale = 1.0
                 }
@@ -395,12 +451,37 @@ struct LauncherSelfUpdateOverlayView: View {
                     celebRingExpand = 64
                     celebRingOpacity = 0.0
                 }
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.14) {
+                    guard self.animOn, self.phase == .celebration else { return }
+                    var instant2 = Transaction()
+                    instant2.disablesAnimations = true
+                    withTransaction(instant2) {
+                        celebRing2Expand = 0
+                        celebRing2Opacity = 0.64
+                    }
+                    withAnimation(.timingCurve(0.16, 1.0, 0.3, 1.0, duration: 0.92)) {
+                        celebRing2Expand = 44
+                        celebRing2Opacity = 0.0
+                    }
+                }
+            } else if phase == .updateAvailable {
+                triggerHeroLogoBurst(successStyle: false, withPop: true)
+            } else {
+                heroLogoScale = 1.0
+                if !isCompletedStage {
+                    heroRing1Opacity = 0.0
+                    heroRing2Opacity = 0.0
+                }
             }
         } else {
             idleGlow = false
             checkPulse = false
             celebScale = 1.0
             celebRingOpacity = 0.0
+            celebRing2Opacity = 0.0
+            heroLogoScale = 1.0
+            heroRing1Opacity = 0.0
+            heroRing2Opacity = 0.0
         }
     }
 
@@ -482,13 +563,22 @@ struct LauncherSelfUpdateOverlayView: View {
                         ZStack {
                             if animOn && celebRingOpacity > 0.005 {
                                 Circle()
-                                    .stroke(accentWarmGlow.opacity(celebRingOpacity), lineWidth: 2.5)
-                                    .frame(width: 132 + celebRingExpand * 2, height: 132 + celebRingExpand * 2)
+                                    .stroke(accentWarmGlow.opacity(celebRingOpacity), lineWidth: 2.6)
+                                    .frame(width: celebrationLogoSize + celebRingExpand * 2, height: celebrationLogoSize + celebRingExpand * 2)
                                     .blur(radius: 0.6)
+                                    .allowsHitTesting(false)
                             }
-                            launcherIconView(size: 132, dimmed: false, glowing: true)
+                            if animOn && celebRing2Opacity > 0.005 {
+                                Circle()
+                                    .stroke(accentColor.opacity(celebRing2Opacity), lineWidth: 1.8)
+                                    .frame(width: celebrationLogoSize + celebRing2Expand * 2, height: celebrationLogoSize + celebRing2Expand * 2)
+                                    .blur(radius: 0.4)
+                                    .allowsHitTesting(false)
+                            }
+                            launcherIconView(size: celebrationLogoSize, dimmed: false, glowing: true)
                                 .scaleEffect(celebScale)
                         }
+                        .frame(width: celebrationLogoSize, height: celebrationLogoSize)
 
                         Text("AKTUALIZACJA ZAKOŃCZONA")
                             .font(.system(size: 10.5, weight: .black))
@@ -608,9 +698,29 @@ struct LauncherSelfUpdateOverlayView: View {
                     }()
 
                     VStack(spacing: 0) {
-                        // Duze logo launchera 180x180 (rosnie w gore; dolna krawedz stala 16pt nad slotem 312x60)
-                        launcherIconView(size: 180, dimmed: false, glowing: true)
-                            .padding(.bottom, 16)
+                        // Duze logo launchera 216x216 ze stala ramka (fale nigdy nie przesuwaja ukladu)
+                        let heroRingPrimary = heroRingIsSuccess ? completedBorderColor : accentWarmGlow
+                        let heroRingSecondary = heroRingIsSuccess ? completedColor : accentColor
+                        ZStack {
+                            if animOn && heroRing1Opacity > 0.005 {
+                                Circle()
+                                    .stroke(heroRingPrimary.opacity(heroRing1Opacity), lineWidth: heroRingIsSuccess ? 2.8 : 2.6)
+                                    .frame(width: heroLogoSize + heroRing1Expand * 2, height: heroLogoSize + heroRing1Expand * 2)
+                                    .blur(radius: 0.6)
+                                    .allowsHitTesting(false)
+                            }
+                            if animOn && heroRing2Opacity > 0.005 {
+                                Circle()
+                                    .stroke(heroRingSecondary.opacity(heroRing2Opacity), lineWidth: 1.8)
+                                    .frame(width: heroLogoSize + heroRing2Expand * 2, height: heroLogoSize + heroRing2Expand * 2)
+                                    .blur(radius: 0.4)
+                                    .allowsHitTesting(false)
+                            }
+                            launcherIconView(size: heroLogoSize, dimmed: false, glowing: true)
+                                .scaleEffect(heroLogoScale)
+                        }
+                        .frame(width: heroLogoSize, height: heroLogoSize)
+                        .padding(.bottom, 14)
 
                         // Wspolny slot 312x60 (stala pozycja Y: przycisk <-> pasek postepu <-> ZAKTUALIZOWANO)
                         ZStack {
@@ -855,6 +965,7 @@ struct LauncherSelfUpdateOverlayView: View {
                                     .font(.system(size: 11.5, weight: .semibold))
                                     .foregroundColor(.white.opacity(0.76))
                                     .shadow(color: .black.opacity(0.92), radius: 2, y: 1)
+                                    .lineLimit(1)
                             } else if isUpdating {
                                 Group {
                                     if isDownloadingStage {
@@ -937,16 +1048,18 @@ struct LauncherSelfUpdateOverlayView: View {
                                     .font(.system(size: 14, weight: .bold, design: .monospaced))
                                     .foregroundColor(.white)
                                     .shadow(color: .black.opacity(0.92), radius: 3, y: 1)
+                                    .lineLimit(1)
 
                                 if info.downloadBytes > 0 {
                                     Text("Do pobrania: \(formatBytes(info.downloadBytes))")
                                         .font(.system(size: 11.5, weight: .semibold))
                                         .foregroundColor(.white.opacity(0.76))
                                         .shadow(color: .black.opacity(0.92), radius: 2, y: 1)
+                                        .lineLimit(1)
                                 }
                             }
                         }
-                        .frame(width: 340, height: 72, alignment: .center)
+                        .frame(width: 340, height: 72, alignment: .top)
                         .padding(.top, 12)
                         .animation(animOn ? .easeInOut(duration: 0.26) : nil, value: isUpdating)
                         .animation(animOn ? .easeInOut(duration: 0.28) : nil, value: isCompleted)
@@ -1107,7 +1220,7 @@ struct LauncherSelfUpdateOverlayView: View {
                                     .font(.system(size: 10, weight: .medium))
                                     .foregroundColor(.white.opacity(0.50))
                                     .multilineTextAlignment(.center)
-                                    .frame(maxWidth: 420, minHeight: 32, alignment: .top)
+                                    .frame(maxWidth: 420, height: 32, alignment: .top)
                                     .opacity(phase == .updateAvailable ? 1 : 0)
                                     .animation(animOn ? .easeInOut(duration: 0.22) : nil, value: phase)
                             }
@@ -1116,7 +1229,7 @@ struct LauncherSelfUpdateOverlayView: View {
 
                         Spacer(minLength: 0)
                     }
-                    .padding(.top, 46)
+                    .padding(.top, 26)
                     .padding(.horizontal, 24)
                     .frame(width: 880, height: 520, alignment: .top)
 
