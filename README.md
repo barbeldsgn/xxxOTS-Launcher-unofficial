@@ -7,12 +7,25 @@ macOS (Apple Silicon · SwiftUI/AppKit) &nbsp;·&nbsp; Windows (Tauri v2 · Rust
 
 <br>
 
-[![macOS Wersja](https://img.shields.io/badge/macOS-v1.2.4-334155?style=for-the-badge&labelColor=0f172a&logo=apple&logoColor=white)](https://github.com/barbeldsgn/xxxOTS-Launcher-unofficial/releases/tag/v1.2.4)
+[![macOS Wersja](https://img.shields.io/badge/macOS-v1.2.5-334155?style=for-the-badge&labelColor=0f172a&logo=apple&logoColor=white)](https://github.com/barbeldsgn/xxxOTS-Launcher-unofficial/releases/tag/v1.2.5)
 [![Windows Wersja](https://img.shields.io/badge/Windows-v1.2.4-0284c7?style=for-the-badge&labelColor=0f172a)](https://github.com/barbeldsgn/xxxOTS-Launcher-unofficial/releases/tag/v1.2.4)
 
-[![Release](https://img.shields.io/badge/Release%20v1.2.4-Pobierz-f59e0b?style=for-the-badge&labelColor=1f2937)](https://github.com/barbeldsgn/xxxOTS-Launcher-unofficial/releases/tag/v1.2.4)
-
+[![Release](https://img.shields.io/badge/Release%20v1.2.5-Pobierz-f59e0b?style=for-the-badge&labelColor=1f2937)](https://github.com/barbeldsgn/xxxOTS-Launcher-unofficial/releases/tag/v1.2.5)
 [![Changelog](https://img.shields.io/badge/📋%20Changelog-Zobacz%20historię%20zmian-10b981?style=for-the-badge&labelColor=1f2937)](CHANGELOG.md)
+
+<br>
+
+<img src="docs/media/hero-dual.webp" alt="XXXOTS Launcher — tryb 2 serwerów (XXXOTS Long & XXXOTS ULTRA)" width="820" />
+
+<sub><i>Zrzuty ekranu i animacje pochodzą z wersji Windows (Tauri v2 · <code>.exe</code>) — natywna aplikacja macOS (SwiftUI) zachowuje parytet 1:1 interfejsu i animacji.</i></sub>
+
+<br><br>
+
+### ⬇️ Pobierz najnowszą wersję
+
+| 🪟 Windows (`x64`) | 🍎 macOS (`Apple Silicon · arm64`) |
+| :---: | :---: |
+| **[Pobierz `XXXOTS-Launcher-PORTABLE.exe` / Setup](https://github.com/barbeldsgn/xxxOTS-Launcher-unofficial/releases/latest)**<br><sub>Windows 10/11 · tryb portable lub instalator NSIS · [Instrukcja](#-windows-xxxots-launcher-portableexe--xxxots-launcherexe)</sub> | **[Pobierz `XXXOTS-Launcher-macOS.zip`](https://github.com/barbeldsgn/xxxOTS-Launcher-unofficial/releases/latest)**<br><sub>macOS 14.0+ · natywny klient `game.app` bez Wine · [Instrukcja](#-macos-xxxots-launcher-macoszip--apple-silicon-macos-140)</sub> |
 
 </div>
 
@@ -33,6 +46,122 @@ macOS (Apple Silicon · SwiftUI/AppKit) &nbsp;·&nbsp; Windows (Tauri v2 · Rust
 
 ---
 
+## ✨ Najważniejsze funkcje i podgląd działania
+
+### 🎮 Tryb 2 serwerów, tryb 1 serwera i przejścia `Long ↔ ULTRA`
+
+Launcher obsługuje jednocześnie **XXXOTS Long** (motyw bursztynowy) oraz **XXXOTS ULTRA** (motyw zielony). W ustawieniach jednym przełącznikiem (**`Ukryj drugi serwer`**) możesz przejść na kompaktowy widok jednego serwera z dwupoziomowym dolnym dockiem, licznikiem `Online:` na żywo oraz płynnymi animacjami przejścia między układami i serwerami:
+
+<div align="center">
+  <img src="docs/media/anim-modes-transitions.webp" alt="Przełączanie trybu 2 serwerów na 1 serwer oraz zmiana XXXOTS Long na XXXOTS ULTRA" width="800" />
+  <br>
+  <sub><i>Przejście z widoku 2 serwerów do trybu pojedynczego serwera (<code>Long</code>) oraz zmiana na <code>XXXOTS ULTRA</code>.</i></sub>
+</div>
+
+<br>
+
+<table>
+  <tr>
+    <td align="center" width="50%">
+      <img src="docs/media/single-long.webp" alt="Tryb 1 serwera — XXXOTS Long z paskiem BarbelMods" width="100%" />
+      <br>
+      <sub><b>Tryb 1 serwera — XXXOTS Long</b><br>Motyw bursztynowy + dwupoziomowy dock z sekcją <code>BarbelMods</code></sub>
+    </td>
+    <td align="center" width="50%">
+      <img src="docs/media/single-ultra.webp" alt="Tryb 1 serwera — XXXOTS ULTRA z kompaktowym dockiem" width="100%" />
+      <br>
+      <sub><b>Tryb 1 serwera — XXXOTS ULTRA</b><br>Motyw zielony + inteligentne ukrywanie sekcji <code>BarbelMods</code></sub>
+    </td>
+  </tr>
+</table>
+
+---
+
+### ⚡ Szybki patcher klienta gry (HTTP Range Delta + SHA-256)
+
+Aktualizacja klienta pobiera wyłącznie zmienione fragmenty na bazie publicznych manifestów `.files.gz` (z automatycznym fallbackiem do pełnego `.zip`) i weryfikuje sumy kontrolne **SHA-256** bez nadpisywania chronionych ustawień gracza:
+
+<div align="center">
+  <img src="docs/media/anim-client-update.webp" alt="Aktualizacja klienta gry — pasek postępu, prędkość MB/s i status Zaktualizowano" width="800" />
+  <br>
+  <sub><i>Pobieranie różnicowe klienta gry, szmaragdowe potwierdzenie <code>Zaktualizowano!</code> i płynny powrót do przycisku <code>Graj</code>.</i></sub>
+</div>
+
+---
+
+### 🖱️ Tryb Normalny (LPM) vs Czysty Klient (PPM) oraz Multi-Client
+
+Przycisk **`Graj`** obsługuje równoległe uruchamianie wielu okien (**Multi-Client**) z osobnym zliczaniem instancji z modami i czystych — bez modyfikowania ani usuwania plików na dysku:
+
+| Akcja na przycisku „Graj” | Tryb uruchomienia | Zmienna | Efekt wizualny |
+| :--- | :--- | :---: | :--- |
+| **LPM** *(Lewy przycisk)* | Klient z modami **BarbelMods** | `XXXOTS_CLEAN=0` | Kolorowa fala uderzeniowa w motywie serwera |
+| **PPM** *(Prawy przycisk)* | **Czysty klient** (bez modów, zero zmian na dysku) | `XXXOTS_CLEAN=1` | Odbarwiona, biało-srebrna animacja z podpisem **`Czysty klient`** |
+
+<div align="center">
+  <img src="docs/media/anim-lpm-vs-ppm.webp" alt="Porównanie kliknięcia LPM (z modami BarbelMods) vs PPM (Czysty klient)" width="800" />
+  <br>
+  <sub><i>Kliknięcie <b>LPM</b> uruchamia klienta z nakładką <b>BarbelMods</b>, a <b>PPM</b> startuje <b>Czysty klient</b> (biało-srebrny błysk + licznik <code>2 MC</code>).</i></sub>
+</div>
+
+---
+
+### 🔄 Delta Self-Updater — Automatyczne aktualizacje launchera
+
+Wbudowany system różnicowych (delta) aktualizacji dba o najnowszą wersję aplikacji bez zbędnego pobierania całych paczek:
+
+- **Ekran startowy i tryb offline** — przy uruchomieniu launcher sprawdza sieć i `launcher-manifest.json` z GitHub Releases. Przy braku połączenia wyświetla ekran offline z przyciskiem **`Sprawdź teraz`** i automatycznym ponawianiem co 4 sekundy.
+- **Minimalny transfer + SHA-256** — pobiera wyłącznie zmienione bajty (HTTP Range + APFS Copy-on-Write na macOS, łatki Zstd `.zstpatch` na Windows), weryfikuje sumy kontrolne **SHA-256** (z bezpiecznym fallbackiem do pełnej paczki), wyświetla zielony stan **`ZAKTUALIZOWANO`** z odliczaniem **`3... 2... 1...`** i restartuje się z ekranem potwierdzenia.
+- **100% bezpieczeństwa danych gracza** — podmienia **wyłącznie plik launchera** (`XXXOTS Launcher for MacOS.app` / `XXXOTS-Launcher.exe`). Nigdy nie rusza folderów klientów (`XXXOTS-OTClient/`, `XXXOTSULTRA-OTClient/`), minimapy, hotkeyów, ustawień ani `protection_rules.local.json`.
+- **Pełna kontrola** — aktualizację można pominąć lub anulować (w dolnym pasku pojawi się wtedy pulsująca pigułka **`Aktualizacja`**), włączyć automatyczne pobieranie i instalację bez klikania (**`Aktualizuj automatycznie`**, domyślnie wyłączone) albo wyłączyć automatyczne sprawdzanie w `Ustawienia → Aktualizacje → Automatyczne aktualizacje launchera`.
+
+<div align="center">
+  <img src="docs/media/anim-self-update.webp" alt="Auto-aktualizacja launchera — Delta Self-Updater, pasek postępu i ekran ZAKTUALIZOWANO" width="800" />
+  <br>
+  <sub><i>Przebieg różnicowej aktualizacji launchera: wykrycie nowej wersji → pobieranie zmian → <code>ZAKTUALIZOWANO</code> z odliczaniem restartu.</i></sub>
+</div>
+
+---
+
+### 🛡️ Ustawienia, BarbelMods, Ochrona plików i Statusy
+
+- **Automatyczny aktualizator BarbelMods (SHA-256)** — niezależnie od aktualizacji klienta admina pobiera i synchronizuje nakładkę (`mods/xxxotsrc.lua`, `mods/barbel_mods/**`) z repozytorium `barbeldsgn/xxxOTS-Client-unofficial`, z pełną walidacją URL i SHA-256 oraz opcjonalnym czyszczeniem i przywróceniem plików bazowych po wyłączeniu.
+- **System ochrony plików (`protection_rules.local.json`)** — chroni minimapę, hotkeye, ustawienia, `mods/xxxotsrc.lua`, `mods/barbel_mods/**` oraz własne reguły użytkownika (z automatyczną migracją starszych konfiguracji). W zakładce **`Zaawansowane → LISTA OCHRONY`** dostępna jest wyróżniona ochrona `.app` (macOS) oraz opcjonalna ochrona `*.exe` (Windows).
+- **Wbudowane Ustawienia (`Ogólne` · `Aktualizacje` · `Zaawansowane` · `Log`):**
+  - **Aktualizacje:** automatyczne aktualizacje launchera (wraz z opcjonalną podopcją **`Aktualizuj automatycznie`**, domyślnie wyłączoną), wbudowany podgląd zmian (**`Zmiany`** / **`Pełny changelog`** dla launchera, BarbelMods i silnika `game.app` w kolorystyce wybranego serwera), przełącznik **`Automatyczne aktualizacje klienta (.app)`** (macOS, kanał `game-release`), niezależne przełączniki nakładki **BarbelMods** dla Long i ULTRA (z uwagą o zgodności) oraz przycisk naprawy **`Napraw .app (Long/ULTRA)`** (macOS) / **`Napraw .exe (Long/ULTRA)`** (Windows).
+  - **Przejrzyste statusy na ekranie głównym:** dolny pasek pokazuje status launchera (`Aktualny`, `Pominięto`, `Zatrzymano`, `Pominięto i zatrzymano`), kafelki prezentują otwarte instancje MC z podziałem na tryby, wersję i status **BarbelMods** (w tym `Pominięty · wyłączony`), a na macOS także stan każdej zainstalowanej paczki **`XXXOTS Long.app` / `XXXOTS ULTRA.app`**.
+  - **Windows:** pełnoszerokościowa sekcja zachowania launchera i pobieranie w 100% oryginalnego `.exe` z weryfikacją SHA-256. Dynamiczny tytuł okna obsługiwany jest wyłącznie po stronie klienta gry.
+  - **Pełne odinstalowanie i tryb portable** — cały folder gry można dowolnie przenosić bez psucia konfiguracji.
+
+<table>
+  <tr>
+    <td align="center" width="50%">
+      <img src="docs/media/settings-updates.webp" alt="Ustawienia — zakładka Aktualizacje i konfiguracja BarbelMods" width="100%" />
+      <br>
+      <sub><b>Ustawienia → Aktualizacje</b><br>Auto-aktualizacja launchera, przełączniki <code>BarbelMods</code> (Long/ULTRA) i <code>Napraw .exe</code></sub>
+    </td>
+    <td align="center" width="50%">
+      <img src="docs/media/changelog-modal.webp" alt="Wbudowany modal historii zmian ChangelogModal" width="100%" />
+      <br>
+      <sub><b>Wbudowany podgląd zmian (<code>ChangelogModal</code>)</b><br>Czytelna lista zmian launchera, <code>BarbelMods</code> i silnika <code>game.app</code> wprost w aplikacji</sub>
+    </td>
+  </tr>
+  <tr>
+    <td align="center" width="50%">
+      <img src="docs/media/settings-protection.webp" alt="Ustawienia — Zaawansowane i Lista Ochrony plików" width="100%" />
+      <br>
+      <sub><b>Zaawansowane → <code>LISTA OCHRONY</code></b><br>Reguły <code>Nie zmieniaj</code> / <code>Nie usuwaj</code>, ochrona <code>*.exe</code> i własne ścieżki</sub>
+    </td>
+    <td align="center" width="50%">
+      <img src="docs/media/status-mc-barbel.webp" alt="Statusy Otwarte MC, BarbelMods Pominięty i pominięta aktualizacja launchera" width="100%" />
+      <br>
+      <sub><b>Statusy na żywo i ochrona podczas gry</b><br>Podział <code>Otwarte MC</code>, status <code>BarbelMods</code> oraz pigułka <code>Aktualizacja</code> po pominięciu</sub>
+    </td>
+  </tr>
+</table>
+
+---
+
 ## 🍎 Natywna gra na macOS (Apple Silicon) — własny klient `game.app` z poprawkami
 
 > [!TIP]
@@ -47,6 +176,24 @@ macOS (Apple Silicon · SwiftUI/AppKit) &nbsp;·&nbsp; Windows (Tauri v2 · Rust
 - 🪟 **Kontrola Multi-Client i blokada `⌘Q`** — menu MC, szybki X-Log oraz ochrona przed przypadkowym zamknięciem gry po zalogowaniu (`custom_mc_force_exit`).
 - 🔄 **Opcjonalne auto-aktualizacje silnika `.app`** — nowe poprawki klienta pobierają się automatycznie z kanału Pre-release **[`game-release`](https://github.com/barbeldsgn/xxxOTS-Launcher-unofficial/releases/tag/game-release)** z weryfikacją SHA-256 (przełącznik ON/OFF w `Ustawienia → Aktualizacje`, bezpieczne odroczenie przy uruchomionej grze).
 
+<!--
+  Opcjonalna galeria natywnego widoku macOS (SwiftUI) — wystarczy wrzucić zrzuty do docs/media/ i odkomentować:
+  <table>
+    <tr>
+      <td align="center" width="50%">
+        <img src="docs/media/macos-general.webp" alt="macOS — Ustawienia Ogólne (18 kluczy mac_options.cfg)" width="100%" />
+        <br>
+        <sub><b>macOS (SwiftUI) → Ustawienia Ogólne</b><br>18 opcji <code>mac_options.cfg</code> z Live-Reload</sub>
+      </td>
+      <td align="center" width="50%">
+        <img src="docs/media/macos-dual.webp" alt="macOS — Ekran główny z sekcjami .app" width="100%" />
+        <br>
+        <sub><b>macOS (SwiftUI) → Ekran główny</b><br>Statusy paczek <code>XXXOTS Long.app</code> / <code>ULTRA.app</code></sub>
+      </td>
+    </tr>
+  </table>
+-->
+
 Szczegóły techniczne silnika znajdziesz w [`MACOS-Launcher/xxxots-app/ARCHITEKTURA_game_app.md`](MACOS-Launcher/xxxots-app/ARCHITEKTURA_game_app.md).
 
 ---
@@ -57,46 +204,8 @@ Pełny parytet **1:1** funkcji, wyglądu i animacji pomiędzy natywną aplikacj�
 
 | Platforma | Wersja | Paczka / Format | Wymagania | Auto-aktualizacja launchera |
 | :--- | :---: | :--- | :--- | :--- |
-| **macOS** | `v1.2.4` | `XXXOTS-Launcher-macOS.zip` *(Portable `.app`)* | Apple Silicon (`arm64`), macOS 14.0+ | Delta HTTP Range + APFS CoW (`launcher-macos.files.gz`) + fallback `.zip` |
+| **macOS** | `v1.2.5` | `XXXOTS-Launcher-macOS.zip` *(Portable `.app`)* | Apple Silicon (`arm64`), macOS 14.0+ | Delta HTTP Range + APFS CoW (`launcher-macos.files.gz`) + fallback `.zip` |
 | **Windows** | `v1.2.4` | `XXXOTS-Launcher-PORTABLE.exe` *(Portable)* / `XXXOTS-Launcher.exe` *(Setup)* | Windows 10/11 (`x64`, WebView2) | Delta Zstd (`.zstpatch`) + fallback pełnego `.exe` |
-
----
-
-## 🔄 Delta Self-Updater — Automatyczne aktualizacje
-
-Wbudowany system różnicowych (delta) aktualizacji dba o najnowszą wersję aplikacji bez zbędnego pobierania całych paczek:
-
-- **Ekran startowy i tryb offline** — przy uruchomieniu launcher sprawdza sieć i `launcher-manifest.json` z GitHub Releases. Przy braku połączenia wyświetla ekran offline z przyciskiem **`Sprawdź teraz`** i automatycznym ponawianiem co 4 sekundy.
-- **Minimalny transfer + SHA-256** — pobiera wyłącznie zmienione bajty (HTTP Range + APFS Copy-on-Write na macOS, łatki Zstd `.zstpatch` na Windows), weryfikuje sumy kontrolne **SHA-256** (z bezpiecznym fallbackiem do pełnej paczki), wyświetla zielony stan **`ZAKTUALIZOWANO`** z odliczaniem **`3... 2... 1...`** i restartuje się z ekranem potwierdzenia.
-- **100% bezpieczeństwa danych gracza** — podmienia **wyłącznie plik launchera** (`XXXOTS Launcher for MacOS.app` / `XXXOTS-Launcher.exe`). Nigdy nie rusza folderów klientów (`XXXOTS-OTClient/`, `XXXOTSULTRA-OTClient/`), minimapy, hotkeyów, ustawień ani `protection_rules.local.json`.
-- **Pełna kontrola** — aktualizację można pominąć lub anulować (w dolnym pasku pojawi się wtedy pulsująca pigułka **`Aktualizacja`**), włączyć automatyczne pobieranie i instalację bez klikania (**`Aktualizuj automatycznie`**, domyślnie wyłączone) albo wyłączyć automatyczne sprawdzanie w `Ustawienia → Aktualizacje → Automatyczne aktualizacje launchera`.
-
----
-
-## ✨ Najważniejsze funkcje
-
-### 🎮 Obsługa serwerów i interfejs
-- **Tryb 2 serwerów lub widok pojedynczego serwera („Ukryj drugi serwer”)** — pełne wsparcie dla **XXXOTS Long** (motyw bursztynowy) oraz **XXXOTS ULTRA** (motyw zielony) z dynamiczną kolorystyką, płynnymi przejściami `Long ↔ ULTRA`, kompaktowymi sekcjami **BarbelMods** i **macOS `.app`** w kafelkach oraz dwupoziomowym dolnym dockiem w trybie 1 serwera.
-- **Przejrzyste statusy aktualizacji na ekranie głównym** — dolny pasek pokazuje status launchera (`Aktualny`, `Pominięto`, `Zatrzymano`, `Pominięto i zatrzymano`), kafelki i dock prezentują wersję, lokalną datę aktualizacji i status **BarbelMods** (ukrywane gdy wyłączone i brak plików na dysku), a na macOS także stan każdej zainstalowanej paczki **`XXXOTS Long.app` / `XXXOTS ULTRA.app`**.
-- **Licznik `Online:` na żywo** — asynchroniczny odczyt przy starcie oraz po kliknięciu **`Odśwież`**, widoczny na kafelkach i w kapsule Hero.
-- **Szybki patcher klienta (HTTP Range Delta + SHA-256)** — aktualizuje wyłącznie zmienione fragmenty na bazie publicznych manifestów `.files.gz` z automatycznym fallbackiem do pełnego `.zip`.
-- **Multi-Client (MC) z podziałem na tryby** — równoległe uruchamianie instancji z osobnym licznikiem otwartych klientów **z modami** oraz **czystych**.
-
-### 🖱️ Tryb Normalny (LPM) vs Czysty Klient (PPM)
-
-| Akcja na przycisku „Graj” | Tryb uruchomienia | Zmienna | Efekt wizualny |
-| :--- | :--- | :---: | :--- |
-| **LPM** *(Lewy przycisk)* | Klient z modami **BarbelMods** | `XXXOTS_CLEAN=0` | Kolorowa fala uderzeniowa w motywie serwera |
-| **PPM** *(Prawy przycisk)* | **Czysty klient** (bez modów, zero zmian na dysku) | `XXXOTS_CLEAN=1` | Odbarwiona, biało-srebrna animacja z podpisem **`Czysty klient`** |
-
-### 🛡️ Ochrona plików, BarbelMods i Ustawienia
-- **Automatyczny aktualizator BarbelMods (SHA-256)** — niezależnie od aktualizacji klienta admina pobiera i synchronizuje nakładkę (`mods/xxxotsrc.lua`, `mods/barbel_mods/**`) z repozytorium `barbeldsgn/xxxOTS-Client-unofficial`, z pełną walidacją URL i SHA-256 oraz opcjonalnym czyszczeniem i przywróceniem plików bazowych po wyłączeniu.
-- **System ochrony plików (`protection_rules.local.json`)** — chroni minimapę, hotkeye, ustawienia, `mods/xxxotsrc.lua`, `mods/barbel_mods/**` oraz własne reguły użytkownika (z automatyczną migracją starszych konfiguracji). W zakładce **`Zaawansowane → LISTA OCHRONY`** dostępna jest wyróżniona ochrona `.app` (macOS) oraz opcjonalna ochrona `*.exe` (Windows).
-- **Wbudowane Ustawienia (`Ogólne` · `Aktualizacje` · `Zaawansowane` · `Log`):**
-  - **Aktualizacje:** automatyczne aktualizacje launchera (wraz z opcjonalną podopcją **`Aktualizuj automatycznie`**, domyślnie wyłączoną), wbudowany podgląd zmian (**`Zmiany`** / **`Pełny changelog`** dla launchera, BarbelMods i silnika `game.app` w kolorystyce wybranego serwera), przełącznik **`Automatyczne aktualizacje klienta (.app)`** (macOS, kanał `game-release`), niezależne przełączniki nakładki **BarbelMods** dla Long i ULTRA (z uwagą o zgodności) oraz przycisk naprawy **`Napraw .app (Long/ULTRA)`** (macOS) / **`Napraw .exe (Long/ULTRA)`** (Windows).
-  - **macOS:** pełna konfiguracja `mac_options.cfg` (18 kluczy: geometria okna i wiele monitorów z **`Wymuś na otwartych oknach`**, preload mapy Apple Silicon na P-cores z limitami RAM, skalowanie myszy, skróty `⌘/⌃`, blokada `Control + Strzałki` MC-safe, menu MC/blokada `⌘Q`) oraz zdalny manifest silnika `mac_client.json` (`game-release`) z lokalnym fallbackiem.
-  - **Windows:** pełnoszerokościowa sekcja zachowania launchera i pobieranie w 100% oryginalnego `.exe` z weryfikacją SHA-256. Dynamiczny tytuł okna obsługiwany jest wyłącznie po stronie klienta gry.
-- **Pełne odinstalowanie i tryb portable** — cały folder gry można dowolnie przenosić bez psucia konfiguracji.
 
 ---
 
@@ -161,8 +270,7 @@ Pełna instrukcja znajduje się w [`MACOS-Launcher/ARCHITEKTURA_macos.md`](MACOS
 
 | Dokument | Opis |
 | :--- | :--- |
-| 📋 **[`CHANGELOG.md`](CHANGELOG.md)** | Pełna historia zmian — macOS (**`v1.2.4`**), Windows (**`v1.2.4`**) |
+| 📋 **[`CHANGELOG.md`](CHANGELOG.md)** | Pełna historia zmian — macOS (**`v1.2.5`**), Windows (**`v1.2.4`**) |
 | 🍎 **[`MACOS-Launcher/ARCHITEKTURA_macos.md`](MACOS-Launcher/ARCHITEKTURA_macos.md)** | Dokumentacja techniczna i architektura launchera macOS (SwiftUI/AppKit) |
 | 🧩 **[`MACOS-Launcher/xxxots-app/ARCHITEKTURA_game_app.md`](MACOS-Launcher/xxxots-app/ARCHITEKTURA_game_app.md)** | Dokumentacja techniczna natywnego silnika klienta macOS `game.app` (OTClient 4.2, łatki `01..05`, `mac_options.cfg`, `game-release`) |
 | 🪟 **[`WINDOWS-Launcher/ARCHITEKTURA_windows.md`](WINDOWS-Launcher/ARCHITEKTURA_windows.md)** | Dokumentacja techniczna i architektura launchera Windows (Tauri v2 / Rust + React) |
-

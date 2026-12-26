@@ -524,7 +524,7 @@ struct InlineOptionsView: View {
     }
 
     var windowGeometrySignature: String {
-        "\(draft.windowResolutionPreset)|\(draft.windowMonitorMode)|\(draft.windowMonitorId)|\(draft.windowMonitorName)|\(draft.windowPositionMode)|\(draft.windowPositionMultiMonitor ? 1 : 0)"
+        "\(draft.windowResolutionPreset)|\(draft.windowMonitorMode)|\(draft.windowMonitorId)|\(draft.windowMonitorName)|\(draft.windowPositionMode)"
     }
 
     private func showGeometryAppliedFeedback() {

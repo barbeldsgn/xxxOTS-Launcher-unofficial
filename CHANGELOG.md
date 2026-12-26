@@ -2,9 +2,41 @@
 
 | System | Najnowsza wersja | Data | Link |
 | :--- | :---: | :---: | :--- |
-| 🍎 **macOS** | `v1.2.4` | 2026-12-26 | [Przejdź do zmian](#v1-2-4) |
+| 🍎 **macOS** | `v1.2.5` | 2026-12-26 | [Przejdź do zmian](#v1-2-5) |
 | 🪟 **Windows** | `v1.2.4` | 2026-12-26 | [Przejdź do zmian](#v1-2-4) |
-| 🧩 **macOS `game.app`** *(custom OTClient)* | `v1.2.1` *(kanał `game-release`, dynamicznie z `CHANGELOG.md`)* | 2026-12-25 | [Ostatnie zmiany silnika](#v1-2-1-game-app) |
+| 🧩 **macOS `game.app`** *(custom OTClient)* | `v1.2.5` *(kanał `game-release`, dynamicznie z `CHANGELOG.md`)* | 2026-12-26 | [Ostatnie zmiany silnika](#v1-2-5-game-app) |
+
+---
+
+<a id="v1-2-5"></a>
+## 🍎 macOS — `v1.2.5` [2026-12-26]
+
+**Naprawa ustawień rozmiaru, monitora i położenia okna gry na macOS (`game.app` + uproszczona sekcja `OKNO GRY` w launcherze)**
+
+### 🍎 Tylko macOS
+
+#### 🔧 Zmieniono i poprawiono
+
+* **Uproszczona i czytelna sekcja `OKNO GRY` w `Ustawienia → Ogólne`:**
+  * Dodano jawny tryb **`Auto (ostatni ekran)`** (`window_monitor_mode=auto`) na górze listy **Monitor** obok opcji **`Główny monitor`**, **`Monitor z kursorem myszy`** oraz listy wykrytych ekranów (wybór **`Główny monitor`** zawsze oznacza teraz główny ekran).
+  * Usunięto mylący osobny przełącznik **`Kontroluj pozycję okna na wybranym monitorze`** — wybór położenia **`Auto | Lewa | Środek | Prawa`** jest teraz zawsze aktywny zarówno przy jednym, jak i przy wielu monitorach (zachowano pełną kompatybilność wsteczną przy odczycie starszych plików `launcher_mac_options.json` i zapisie `mac_options.cfg`).
+  * Dodano krótki podpis pod listą **Rozdzielczość** wyjaśniający, że presety podane są w **punktach logicznych macOS (`pt`)**, dzięki czemu na skalowanych ekranach Retina / 4K duże presety automatycznie mieszczą się w obszarze roboczym monitora (`visibleFrame`).
+* Zaktualizowano `Core/Models.swift` (`windowMonitorMode = "auto"`, kompatybilny dekoder `AppPatchOptions`), `UI/Settings/SettingsGeneralTab.swift`, `UI/SettingsViews.swift` oraz `Model/LauncherModel.swift`.
+
+### 🧩 Tylko macOS — `game.app` (custom OTClient) <a id="v1-2-5-game-app"></a>
+
+#### 🐛 Naprawiono (`01-cocoa-window-and-options.patch`)
+
+* **Blokada nadpisywania rozmiaru i pozycji okna przez startowe Lua z `config.otml`:**
+  * Dodano strażnika geometrii startowej w `CocoaWindow` (`move()`, `resize()`, `maximize()`), aktywnego od `init()` przez pierwsze ~2 s po `show()` (lub do pierwszego ręcznego przeciągnięcia/zmiany rozmiaru okna przez gracza), dzięki czemu odczyt `window-size` / `window-pos` / `window-maximized` z `config.otml` nie cofa ustawień z launchera.
+  * Podczas blokowania startowych wywołań Lua oraz po każdym ustawieniu ramki wywoływany jest wspólny synchronizator `syncWindowMetricsAndGL()`, gwarantujący spójność `m_size`, `m_position`, `m_maximized` oraz viewportu OpenGL z rzeczywistą ramką `NSWindow`.
+* **Niezawodne wczytywanie `mac_options.cfg` niezależnie od kolejności inicjalizacji statycznej:**
+  * Dodano leniwe wyznaczanie ścieżki `otclientEnsureMacOptionsPath()`, podniesiono priorytet konstruktora katalogu roboczego (`__attribute__((constructor(101)))`) oraz wymuszono ponowny odczyt `otclientLoadMacOptions()` w `CocoaWindow::init()` i na początku `applyConfiguredWindowGeometry(...)`.
+* **Dwuetapowe przenoszenie okna między monitorami + re-entrancy guard + weryfikacja po 250 ms:**
+  * Wyłączono przywracanie stanu okna przez macOS (`[m_window setRestorable:NO]`), a każde programowe `setFrameOrigin:` / `setFrame:` (w tym weryfikacja bezpośrednio po `show()` oraz po 250 ms przeciwko przyciąganiu przez macOS Spaces) przechodzi przez wspólną metodę `applyWindowFrameGuarded(...)` z ochroną re-entrancy (`m_isApplyingConfiguredGeometry` + licznik generacji), dzięki czemu delegaty `windowDidMove:` / `windowDidResize:` nie rozbrajają przedwcześnie strażnika i nie nadpisują `NSUserDefaults`.
+  * Tryb `window_monitor_mode=primary` zawsze kieruje okno na monitor główny, a zapamiętywanie ostatniego ekranu obsługuje jawny tryb `window_monitor_mode=auto`.
+* **Zapamiętywanie stanu zmaksymalizowanego (`OTLastWindowMaximized`) w trybie `Auto`:**
+  * `NSUserDefaults` zapisuje teraz również stan zmaksymalizowania okna (`OTLastWindowMaximized`), dzięki czemu pełny tryb `Auto` wiernie odtwarza zmaksymalizowane okno na obszarze roboczym (`visibleFrame`), natomiast sztywne presety rozdzielczości i wyrównania (`Lewa / Środek / Prawa`) otwierają okno dokładnie w zadanym rozmiarze i miejscu.
 
 ---
 

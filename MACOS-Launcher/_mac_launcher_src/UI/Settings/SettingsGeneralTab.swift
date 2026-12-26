@@ -238,7 +238,7 @@ extension InlineOptionsView {
             return connectedScreens.first
         }
         switch draft.windowMonitorMode {
-        case "mouse":
+        case "auto", "mouse":
             return nil
         case "display":
             return matchedConfiguredDisplay
@@ -261,7 +261,7 @@ extension InlineOptionsView {
             }
             return nil
         }
-        if draft.windowMonitorMode == "mouse" && !connectedScreens.isEmpty {
+        if (draft.windowMonitorMode == "mouse" || draft.windowMonitorMode == "auto") && !connectedScreens.isEmpty {
             let exceedsAll = connectedScreens.allSatisfy {
                 dims.width > $0.visibleWidth || dims.height > $0.visibleHeight
             }
@@ -283,6 +283,10 @@ extension InlineOptionsView {
         Binding<String>(
             get: {
                 switch draft.windowMonitorMode {
+                case "auto":
+                    return "auto"
+                case "primary":
+                    return "primary"
                 case "mouse":
                     return "mouse"
                 case "display":
@@ -291,11 +295,15 @@ extension InlineOptionsView {
                     }
                     return "disconnected"
                 default:
-                    return "primary"
+                    return "auto"
                 }
             },
             set: { newValue in
-                if newValue == "primary" {
+                if newValue == "auto" {
+                    draft.windowMonitorMode = "auto"
+                    draft.windowMonitorId = 0
+                    draft.windowMonitorName = ""
+                } else if newValue == "primary" {
                     draft.windowMonitorMode = "primary"
                     draft.windowMonitorId = 0
                     draft.windowMonitorName = ""
@@ -365,7 +373,6 @@ extension InlineOptionsView {
     @ViewBuilder
     private func windowGeometrySection(animOn: Bool) -> some View {
         let hasMultiMonitor = connectedScreens.count >= 2
-        let positionControlsEnabled = !hasMultiMonitor || draft.windowPositionMultiMonitor
         let showLiveApplyBar = anyClientRunning && (hasUnsavedWindowGeometryChanges || hasPendingGeometryApply || geometryAppliedFeedback)
 
         VStack(alignment: .leading, spacing: 6) {
@@ -410,6 +417,11 @@ extension InlineOptionsView {
                     .frame(width: 196, alignment: .trailing)
                 }
 
+                Text("Wartości w punktach logicznych macOS (pt) — na skalowanych ekranach 4K/Retina okno dopasowuje się do obszaru roboczego.")
+                    .font(.system(size: 9.2))
+                    .foregroundColor(.white.opacity(0.48))
+                    .fixedSize(horizontal: false, vertical: true)
+
                 if let capHint = resolutionCapHint {
                     HStack(alignment: .top, spacing: 5) {
                         Image(systemName: "info.circle.fill")
@@ -424,7 +436,7 @@ extension InlineOptionsView {
                 }
             }
 
-            // Monitor (1 ekran = kompaktowy podpis, 2+ ekrany = Picker + przelacznik kontroli pozycji)
+            // Monitor (1 ekran = kompaktowy podpis, 2+ ekrany = Picker)
             if !hasMultiMonitor {
                 HStack(spacing: 5) {
                     Image(systemName: "display")
@@ -443,79 +455,58 @@ extension InlineOptionsView {
                     }
                 }
             } else {
-                VStack(alignment: .leading, spacing: 5) {
-                    HStack(spacing: 8) {
-                        Text("Monitor")
-                            .font(.system(size: 11.0, weight: .semibold))
-                            .foregroundColor(.white.opacity(0.92))
-                        Spacer(minLength: 4)
-                        Picker("", selection: monitorSelectionBinding) {
-                            Text("Główny monitor").tag("primary")
-                            Text("Monitor z kursorem myszy").tag("mouse")
-                            Divider()
-                            ForEach(connectedScreens) { screen in
-                                Text(screen.menuTitle).tag("display:\(screen.displayId)")
-                            }
-                            if isSavedDisplayDisconnected {
-                                let labelName = draft.windowMonitorName.isEmpty ? "ID \(draft.windowMonitorId)" : draft.windowMonitorName
-                                Divider()
-                                Text("Odłączony: \(labelName) (fallback: Główny)").tag("disconnected")
-                            }
+                HStack(spacing: 8) {
+                    Text("Monitor")
+                        .font(.system(size: 11.0, weight: .semibold))
+                        .foregroundColor(.white.opacity(0.92))
+                    Spacer(minLength: 4)
+                    Picker("", selection: monitorSelectionBinding) {
+                        Text("Auto (ostatni ekran)").tag("auto")
+                        Text("Główny monitor").tag("primary")
+                        Text("Monitor z kursorem myszy").tag("mouse")
+                        Divider()
+                        ForEach(connectedScreens) { screen in
+                            Text(screen.menuTitle).tag("display:\(screen.displayId)")
                         }
-                        .labelsHidden()
-                        .pickerStyle(.menu)
-                        .controlSize(.small)
-                        .frame(width: 214, alignment: .trailing)
+                        if isSavedDisplayDisconnected {
+                            let labelName = draft.windowMonitorName.isEmpty ? "ID \(draft.windowMonitorId)" : draft.windowMonitorName
+                            Divider()
+                            Text("Odłączony: \(labelName) (fallback: Główny)").tag("disconnected")
+                        }
                     }
-
-                    SettingsOptionRow(
-                        isOn: $draft.windowPositionMultiMonitor,
-                        title: "Kontroluj pozycję okna na wybranym monitorze",
-                        subtitle: "Gdy wyłączone, gra przywraca ostatni rozmiar i położenie okna (bez sztywnego wyrównywania Lewa / Środek / Prawa).",
-                        accentColor: accentColor,
-                        animOn: animOn,
-                        isSubOption: true
-                    ) { EmptyView() }
+                    .labelsHidden()
+                    .pickerStyle(.menu)
+                    .controlSize(.small)
+                    .frame(width: 214, alignment: .trailing)
                 }
             }
 
             // Pozycja okna (Auto | Lewa | Srodek | Prawa)
             VStack(alignment: .leading, spacing: 3.5) {
-                HStack(spacing: 6) {
-                    Text("Pozycja okna")
-                        .font(.system(size: 11.0, weight: .semibold))
-                        .foregroundColor(.white.opacity(positionControlsEnabled ? 0.92 : 0.44))
-                    Spacer(minLength: 4)
-                    if !positionControlsEnabled {
-                        Text("Wyłączone")
-                            .font(.system(size: 9.2, weight: .medium))
-                            .foregroundColor(.white.opacity(0.40))
-                    }
-                }
+                Text("Pozycja okna")
+                    .font(.system(size: 11.0, weight: .semibold))
+                    .foregroundColor(.white.opacity(0.92))
 
                 HStack(spacing: 4) {
                     ForEach(WindowGeometryPresets.positions) { pos in
-                        windowPositionPill(option: pos, enabled: positionControlsEnabled, animOn: animOn)
+                        windowPositionPill(option: pos, enabled: true, animOn: animOn)
                     }
                 }
                 .padding(2.5)
                 .background(Color.black.opacity(0.40))
                 .overlay(
                     RoundedRectangle(cornerRadius: 7)
-                        .stroke(Color.white.opacity(positionControlsEnabled ? 0.12 : 0.06), lineWidth: 0.9)
+                        .stroke(Color.white.opacity(0.12), lineWidth: 0.9)
                         .allowsHitTesting(false)
                 )
                 .cornerRadius(7)
 
                 let posHint: String = {
-                    if !positionControlsEnabled {
-                        return "Sztywne wyrównanie jest wyłączone — gra zapamiętuje ostatnie położenie okna (włącz powyżej, aby ustawić Lewa / Środek / Prawa)."
-                    }
                     if draft.windowPositionMode == "auto" {
-                        return "Zapamiętuje ostatnią pozycję i rozmiar okna przed zamknięciem."
+                        return "Zapamiętuje ostatnią pozycję, rozmiar i stan zmaksymalizowania okna przed zamknięciem."
                     }
                     if draft.windowResolutionPreset == "auto" {
-                        return "Przy rozdzielczości Auto okno wypełnia cały ekran — wyrównanie działa z mniejszą rozdzielczością."
+                        return "Przy rozdzielczości Auto okno wypełnia ekran — wyrównanie Lewa / Środek / Prawa działa z wybraną rozdzielczością."
                     }
                     return WindowGeometryPresets.positions.first(where: { $0.id == draft.windowPositionMode })?.shortHint ?? ""
                 }()
@@ -523,7 +514,7 @@ extension InlineOptionsView {
                 if !posHint.isEmpty {
                     Text(posHint)
                         .font(.system(size: 9.4))
-                        .foregroundColor(.white.opacity(positionControlsEnabled ? 0.54 : 0.36))
+                        .foregroundColor(.white.opacity(0.54))
                         .fixedSize(horizontal: false, vertical: true)
                 }
             }
