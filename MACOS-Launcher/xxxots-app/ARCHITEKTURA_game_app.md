@@ -47,14 +47,14 @@ Plik celowo ma rozszerzenie `.conf` (nie `.env`), aby nie był filtrowany przez 
 
 Łatki nakładane są w kolejności numerycznej przez `git apply --check` i `git apply` na czystym klonie przypiętego commitu `opentibiabr/otclient`.
 
-### `01-cocoa-window-and-options.patch` *(1 674 linie — `cocoawindow.h`, `cocoawindow.mm`)*
-- **Odczyt konfiguracji `mac_options.cfg`:** `otclientLoadMacOptions()` wczytuje 14 kluczy okna, klawiatury i myszy (`fix_mouse_scaling`, `custom_mc_force_exit`, `swap_ctrl_cmd`, `rotate_ctrl_only`, `separate_hotkey_mods`, `keep_cmd_text_shortcuts`, `allow_ctrl_text_shortcuts`, `block_ctrl_arrows`, `window_resolution`, `window_monitor_mode`, `window_monitor_id`, `window_monitor_name`, `window_position`, `window_position_multi_monitor`).
-- **Geometria okna i wiele monitorów:**
-  - Obsługa presetów rozdzielczości (`Auto`, `1280x720`, `1600x900`, `1920x1080`, `2560x1440`, `3840x2160`), wyboru monitora (`primary`, `mouse`, `display` po ID/nazwie) i wyrównania (`auto`, `left`, `center`, `right`).
-  - Brak mignięcia okna przy starcie — początkowa geometria (`m_initialGeometryApplied`) jest ustawiana przed wywołaniem `[m_window setIsVisible:YES]`.
+### `01-cocoa-window-and-options.patch` *(1 994 linie — `cocoawindow.h`, `cocoawindow.mm`)*
+- **Odczyt konfiguracji `mac_options.cfg`:** `otclientEnsureMacOptionsPath()` (priorytet konstruktora `101` + leniwe wyznaczanie ścieżki przy odczycie) i `otclientLoadMacOptions()` (wywoływane dodatkowo w `CocoaWindow::init()` oraz `applyConfiguredWindowGeometry()`) wczytują 14 kluczy okna, klawiatury i myszy (`fix_mouse_scaling`, `custom_mc_force_exit`, `swap_ctrl_cmd`, `rotate_ctrl_only`, `separate_hotkey_mods`, `keep_cmd_text_shortcuts`, `allow_ctrl_text_shortcuts`, `block_ctrl_arrows`, `window_resolution`, `window_monitor_mode`, `window_monitor_id`, `window_monitor_name`, `window_position`, `window_position_multi_monitor`).
+- **Geometria okna, strażnik startowy i wiele monitorów:**
+  - Obsługa presetów rozdzielczości w punktach logicznych (`Auto`, `1280x720`, `1600x900`, `1920x1080`, `2560x1440`, `3840x2160`), wyboru monitora (`auto` = ostatni ekran, `primary` = zawsze główny, `mouse`, `display` po ID/nazwie) oraz zawsze aktywnego wyrównania (`auto`, `left`, `center`, `right`).
+  - **Strażnik startowej geometrii Lua:** blokuje programowe wywołania `move()`, `resize()` i `maximize()` z `config.otml` od `init()` przez ~2 s po `show()` (lub do pierwszego ręcznego ruchu/zmiany rozmiaru przez gracza), każdorazowo synchronizując `m_size`, `m_position`, `m_maximized` i viewport OpenGL przez `syncWindowMetricsAndGL()`.
+  - **Dwuetapowe ustawianie ramki i ochrona re-entrancy (`applyWindowFrameGuarded`):** wyłącza `NSWindowRestoration` (`setRestorable:NO`), przenosi najpierw origin na docelowy ekran przed właściwym `setFrame:`, weryfikuje pozycję po `show()` i po 250 ms (ochrona przed macOS Spaces) oraz izoluje wszystkie programowe `setFrame:` flagą `m_isApplyingConfiguredGeometry` + licznikiem generacji `m_geometryApplyGeneration`.
   - Odświeżanie kontekstu OpenGL przy przenoszeniu okna między monitorami o różnym `backingScaleFactor` (np. Retina `2x` ↔ `1x`).
-  - Zapamiętywanie ostatniej pozycji i rozmiaru okna (`otclientFlushWindowFrameBeforeExit`), również na 2+ monitorach przy `window_position_multi_monitor=0` bez nadpisywania ramki przez presety/„Wymuś”.
-  - Śledzenie generacji zastosowania geometrii (`m_geometryApplyGeneration`, `m_isApplyingConfiguredGeometry`, `m_hasLastAppliedFrame`).
+  - Zapamiętywanie ostatniej pozycji, rozmiaru, monitora i stanu zmaksymalizowania (`OTLastWindowMaximized` w `NSUserDefaults`, `otclientFlushWindowFrameBeforeExit`) bez nadpisywania zapisanej ramki `Auto` przez presety ani przez „Wymuś”.
 - **Blokada skrótów systemowych `Control + Strzałki` (MC-safe):**
   - Wykorzystuje prywatny framework **`SkyLight.framework`** (lista ID `kOTArrowHotkeyIds[10] = {32..37, 79..82}`, współdzielona maska stanu w `/tmp/xxxots_hk_mask.bin` oraz 60 ms MC-debounce przy przełączaniu między oknami MC).
   - Opcjonalny **tryb PRO (`CGEventTap`)**: jeśli aplikacja posiada uprawnienie *Dostępność*, tworzy `CGEventTapCreate(kCGHIDEventTap, ...)` na dedykowanej kolejce `com.xxxots.game.hotkeyguard` (z auto-ponownym włączeniem po timeout).

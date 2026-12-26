@@ -287,10 +287,10 @@ enum WindowGeometryPresets {
     static func normalizeMonitorMode(_ raw: String?) -> String {
         let val = (raw ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         switch val {
-        case "primary", "mouse", "display":
+        case "auto", "primary", "mouse", "display":
             return val
         default:
-            return "primary"
+            return "auto"
         }
     }
 
@@ -407,11 +407,11 @@ struct AppPatchOptions: Codable, Equatable {
     var defaultServerId: String = "long"
     var singleServerMode: Bool = false
     var windowResolutionPreset: String = "auto"
-    var windowMonitorMode: String = "primary"
+    var windowMonitorMode: String = "auto"
     var windowMonitorId: UInt32 = 0
     var windowMonitorName: String = ""
     var windowPositionMode: String = "auto"
-    var windowPositionMultiMonitor: Bool = false
+    var windowPositionMultiMonitor: Bool = true
     var preloadMapSprites: String = "auto"
     var preloadRamLimitGb: Int = 6
     var preloadMcReduceRam: Bool = false
@@ -431,7 +431,6 @@ struct AppPatchOptions: Codable, Equatable {
             && windowMonitorId == other.windowMonitorId
             && windowMonitorName == other.windowMonitorName
             && windowPositionMode == other.windowPositionMode
-            && windowPositionMultiMonitor == other.windowPositionMultiMonitor
     }
 
     enum CodingKeys: String, CodingKey {
@@ -465,11 +464,11 @@ struct AppPatchOptions: Codable, Equatable {
         defaultServerId: String = "long",
         singleServerMode: Bool = false,
         windowResolutionPreset: String = "auto",
-        windowMonitorMode: String = "primary",
+        windowMonitorMode: String = "auto",
         windowMonitorId: UInt32 = 0,
         windowMonitorName: String = "",
         windowPositionMode: String = "auto",
-        windowPositionMultiMonitor: Bool = false,
+        windowPositionMultiMonitor: Bool = true,
         preloadMapSprites: String = "auto",
         preloadRamLimitGb: Int = 6,
         preloadMcReduceRam: Bool = false,
@@ -544,7 +543,8 @@ struct AppPatchOptions: Codable, Equatable {
         windowPositionMode = WindowGeometryPresets.normalizePosition(
             try c.decodeIfPresent(String.self, forKey: .windowPositionMode)
         )
-        windowPositionMultiMonitor = try c.decodeIfPresent(Bool.self, forKey: .windowPositionMultiMonitor) ?? false
+        _ = try c.decodeIfPresent(Bool.self, forKey: .windowPositionMultiMonitor)
+        windowPositionMultiMonitor = true
         preloadMapSprites = MapPreloadPresets.normalizeMode(
             try c.decodeIfPresent(String.self, forKey: .preloadMapSprites)
         )

@@ -1,5 +1,5 @@
 diff --git a/src/framework/platform/cocoawindow.h b/src/framework/platform/cocoawindow.h
-index d84d768..284a677 100644
+index d84d768..ccc160b 100644
 --- a/src/framework/platform/cocoawindow.h
 +++ b/src/framework/platform/cocoawindow.h
 @@ -249,6 +249,12 @@ public:
@@ -15,7 +15,7 @@ index d84d768..284a677 100644
  protected:
      /**
       * Loads a custom mouse cursor from an image.
-@@ -259,6 +265,16 @@ protected:
+@@ -259,6 +265,31 @@ protected:
      int internalLoadMouseCursor(const ImagePtr& image, const Point& hotSpot) override;
  
  private:
@@ -23,20 +23,35 @@ index d84d768..284a677 100644
 +    bool m_macOptionsObserverRegistered = false;
 +    bool m_windowGeometryObserverRegistered = false;
 +    bool m_isApplyingConfiguredGeometry = false;
++    bool m_startupGeometryGuardActive = false;
++    bool m_inPostShowVerificationWindow = false;
++    bool m_userModifiedGeometrySinceShow = false;
++    bool m_loggedLuaGeometrySuppress = false;
++    bool m_inSyncMetrics = false;
 +    uint64_t m_geometryApplyGeneration = 0;
++    uint64_t m_startupGuardGeneration = 0;
 +    bool m_hasLastAppliedFrame = false;
++    bool m_lastAppliedMaximized = false;
++    uint32_t m_lastAppliedDisplayId = 0;
 +    double m_lastAppliedFrameX = 0.0;
 +    double m_lastAppliedFrameY = 0.0;
 +    double m_lastAppliedFrameW = 0.0;
 +    double m_lastAppliedFrameH = 0.0;
++    double m_lastAppliedTargetX = 0.0;
++    double m_lastAppliedTargetY = 0.0;
++    double m_lastAppliedTargetW = 0.0;
++    double m_lastAppliedTargetH = 0.0;
++
++    void applyWindowFrameGuarded(uint32_t targetDisplayId, double x, double y, double w, double h, bool targetMaximized);
++    void syncWindowMetricsAndGL(int forceMaximized = -1);
      /**
       * Creates the native NSWindow and initializes all UI components.
       */
 diff --git a/src/framework/platform/cocoawindow.mm b/src/framework/platform/cocoawindow.mm
-index c9ef1a0..fa61d4d 100644
+index c9ef1a0..cb18f3c 100644
 --- a/src/framework/platform/cocoawindow.mm
 +++ b/src/framework/platform/cocoawindow.mm
-@@ -41,9 +41,720 @@
+@@ -41,9 +41,780 @@
  #undef Rect
  
  #include "cocoawindow.h"
@@ -93,11 +108,11 @@ index c9ef1a0..fa61d4d 100644
 +    bool allowCtrlTextShortcuts = true;
 +    bool blockCtrlArrows = true;
 +    std::string windowResolution = "auto";
-+    std::string windowMonitorMode = "primary";
++    std::string windowMonitorMode = "auto";
 +    uint32_t windowMonitorId = 0;
 +    std::string windowMonitorName;
 +    std::string windowPosition = "auto";
-+    bool windowPositionMultiMonitor = false;
++    bool windowPositionMultiMonitor = true;
 +};
 +
 +static OTMacOptions g_macOptions;
@@ -112,12 +127,14 @@ index c9ef1a0..fa61d4d 100644
 +static NSMenuItem* g_otMcMenuItem = nil;
 +static NSMenuItem* g_otForceExitMenuItem = nil;
 +static id g_otLatencyActivity = nil;
++static id g_otWillStartLiveResizeObserver = nil;
 +static id g_otEndLiveResizeObserver = nil;
 +static id g_otBackingChangeObserver = nil;
 +static id g_otAppWillTerminateObserver = nil;
 +static bool g_otSuppressCloseFrameSave = false;
 +static uint64_t g_otFrameSaveGeneration = 0;
 +static std::string g_otMacOptionsPath;
++static bool g_otMacOptionsLoadedFromFile = false;
 +static const CFStringRef kOTMacOptionsChangedNotification = CFSTR("com.xxxots.launcher.macOptionsChanged");
 +static const CFStringRef kOTMacWindowGeometryApplyNotification = CFSTR("com.xxxots.launcher.macWindowGeometryApply");
 +
@@ -454,10 +471,10 @@ index c9ef1a0..fa61d4d 100644
 +
 +static std::string otclientNormalizeWindowMonitorMode(const std::string& raw) {
 +    std::string v = otclientToLowerAscii(otclientTrimAscii(raw));
-+    if (v == "primary" || v == "mouse" || v == "display") {
++    if (v == "auto" || v == "primary" || v == "mouse" || v == "display") {
 +        return v;
 +    }
-+    return "primary";
++    return "auto";
 +}
 +
 +static std::string otclientNormalizeWindowPosition(const std::string& raw) {
@@ -538,12 +555,27 @@ index c9ef1a0..fa61d4d 100644
 +        frame.size.width < 200.0 || frame.size.height < 200.0) {
 +        return;
 +    }
++    BOOL isMaximized = [win isZoomed] ? YES : NO;
++    if (!isMaximized) {
++        if (NSScreen* scr = [win screen]) {
++            NSRect vis = [scr visibleFrame];
++            if (vis.size.width >= 200.0 && vis.size.height >= 200.0 &&
++                otclientFramesNearlyEqual(frame,
++                                          static_cast<double>(vis.origin.x),
++                                          static_cast<double>(vis.origin.y),
++                                          static_cast<double>(vis.size.width),
++                                          static_cast<double>(vis.size.height))) {
++                isMaximized = YES;
++            }
++        }
++    }
 +    NSUserDefaults* ud = [NSUserDefaults standardUserDefaults];
 +    [ud setBool:YES forKey:@"OTLastWindowFrameValid"];
 +    [ud setDouble:static_cast<double>(frame.origin.x) forKey:@"OTLastWindowX"];
 +    [ud setDouble:static_cast<double>(frame.origin.y) forKey:@"OTLastWindowY"];
 +    [ud setDouble:static_cast<double>(frame.size.width) forKey:@"OTLastWindowW"];
 +    [ud setDouble:static_cast<double>(frame.size.height) forKey:@"OTLastWindowH"];
++    [ud setBool:isMaximized forKey:@"OTLastWindowMaximized"];
 +    uint32_t dispId = otclientDisplayIdForScreen([win screen]);
 +    [ud setObject:[NSNumber numberWithUnsignedInt:dispId] forKey:@"OTLastWindowDisplayID"];
 +    if (forceSync) {
@@ -561,7 +593,8 @@ index c9ef1a0..fa61d4d 100644
 +    });
 +}
 +
-+static bool otclientLoadLastWindowFrame(NSRect& outFrame, uint32_t& outDisplayId) {
++static bool otclientLoadLastWindowFrame(NSRect& outFrame, uint32_t& outDisplayId, bool& outMaximized) {
++    outMaximized = false;
 +    NSUserDefaults* ud = [NSUserDefaults standardUserDefaults];
 +    if (![ud boolForKey:@"OTLastWindowFrameValid"]) {
 +        return false;
@@ -577,6 +610,7 @@ index c9ef1a0..fa61d4d 100644
 +                          static_cast<CGFloat>(w), static_cast<CGFloat>(h));
 +    NSNumber* dispNum = [ud objectForKey:@"OTLastWindowDisplayID"];
 +    outDisplayId = dispNum ? [dispNum unsignedIntValue] : 0;
++    outMaximized = ([ud boolForKey:@"OTLastWindowMaximized"] == YES);
 +    return true;
 +}
 +
@@ -586,7 +620,7 @@ index c9ef1a0..fa61d4d 100644
 +    }
 +}
 +
-+static NSScreen* otclientResolveTargetScreen(bool hasSavedFrame, uint32_t savedDisplayId, bool isLiveForce) {
++static NSScreen* otclientResolveTargetScreen(bool hasSavedFrame, uint32_t savedDisplayId) {
 +    NSArray<NSScreen*>* screens = [NSScreen screens];
 +    if (!screens || [screens count] == 0) {
 +        return [NSScreen mainScreen];
@@ -607,8 +641,11 @@ index c9ef1a0..fa61d4d 100644
 +        }
 +        return primaryScreen;
 +    }
-+    // Primary mode: if Auto position is active on startup and the last used display is still connected, reopen there.
-+    if (!isLiveForce && g_macOptions.windowPositionMultiMonitor && g_macOptions.windowPosition == "auto" && hasSavedFrame && savedDisplayId != 0) {
++    if (g_macOptions.windowMonitorMode == "primary") {
++        return primaryScreen;
++    }
++    // "auto": reopen on the last used display if it is still connected; otherwise primary screen.
++    if (hasSavedFrame && savedDisplayId != 0) {
 +        if (NSScreen* savedScreen = otclientFindScreenById(screens, savedDisplayId)) {
 +            return savedScreen;
 +        }
@@ -616,11 +653,49 @@ index c9ef1a0..fa61d4d 100644
 +    return primaryScreen;
 +}
 +
++static bool otclientEnsureMacOptionsPath() {
++    if (!g_otMacOptionsPath.empty() && access(g_otMacOptionsPath.c_str(), R_OK) == 0) {
++        return true;
++    }
++
++    char exe[PATH_MAX], realExe[PATH_MAX], tmp[PATH_MAX], dir[PATH_MAX], checkInit[PATH_MAX], checkCfg[PATH_MAX];
++    uint32_t size = sizeof(exe);
++    if (_NSGetExecutablePath(exe, &size) == 0 && realpath(exe, realExe)) {
++        snprintf(tmp, sizeof(tmp), "%s", realExe);
++        char *macosDir = dirname(tmp);
++        if (macosDir) {
++            const char* suffixes[] = { "/../../..", "/../../../XXXOTS-OTClient" };
++            for (const char* suffix : suffixes) {
++                snprintf(dir, sizeof(dir), "%s%s", macosDir, suffix);
++                snprintf(checkInit, sizeof(checkInit), "%s/init.lua", dir);
++                snprintf(checkCfg, sizeof(checkCfg), "%s/mac_options.cfg", dir);
++                const bool hasInit = (access(checkInit, R_OK) == 0);
++                const bool hasCfg = (access(checkCfg, R_OK) == 0);
++                if (hasInit) {
++                    (void)chdir(dir);
++                }
++                if (hasInit || hasCfg) {
++                    g_otMacOptionsPath = std::string(checkCfg);
++                    return hasCfg;
++                }
++            }
++        }
++    }
++
++    if (access("mac_options.cfg", R_OK) == 0) {
++        g_otMacOptionsPath = "mac_options.cfg";
++        return true;
++    }
++    return false;
++}
++
 +static void otclientLoadMacOptions() {
++    (void)otclientEnsureMacOptionsPath();
 +    OTMacOptions next;
 +    const std::string cfgPath = g_otMacOptionsPath.empty() ? std::string("mac_options.cfg") : g_otMacOptionsPath;
 +    std::ifstream in(cfgPath);
-+    if (in.is_open()) {
++    g_otMacOptionsLoadedFromFile = in.is_open();
++    if (g_otMacOptionsLoadedFromFile) {
 +        std::string line;
 +        while (std::getline(in, line)) {
 +            auto eq = line.find('=');
@@ -757,7 +832,7 @@ index c9ef1a0..fa61d4d 100644
  
  CocoaWindow::CocoaWindow()
  {
-@@ -59,6 +770,7 @@ CocoaWindow::CocoaWindow()
+@@ -59,6 +830,7 @@ CocoaWindow::CocoaWindow()
      m_minimumSize = Size(600, 480);
      m_size = Size(600, 480);
  
@@ -765,7 +840,7 @@ index c9ef1a0..fa61d4d 100644
      internalInitKeyMap();
  }
  
-@@ -88,14 +800,15 @@ void CocoaWindow::internalInitKeyMap()
+@@ -88,14 +860,15 @@ void CocoaWindow::internalInitKeyMap()
  
      m_keyMap[kVK_CapsLock] = Fw::KeyCapsLock;
  
@@ -785,36 +860,14 @@ index c9ef1a0..fa61d4d 100644
  
      m_keyMap[kVK_ANSI_A] = Fw::KeyA;
      m_keyMap[kVK_ANSI_B] = Fw::KeyB;
-@@ -190,22 +903,164 @@ bool CocoaWindow::isSpecialKey(Fw::Key key)
+@@ -190,22 +963,148 @@ bool CocoaWindow::isSpecialKey(Fw::Key key)
             (key >= Fw::KeyF1 && key <= Fw::KeyF12);
  }
  
-+__attribute__((constructor))
++__attribute__((constructor(101)))
 +static void otclientFixMacOSWorkDir()
 +{
-+    char exe[PATH_MAX], realExe[PATH_MAX], tmp[PATH_MAX], dir[PATH_MAX], check[PATH_MAX];
-+    uint32_t size = sizeof(exe);
-+    if (_NSGetExecutablePath(exe, &size) != 0) return;
-+    if (!realpath(exe, realExe)) return;
-+
-+    snprintf(tmp, sizeof(tmp), "%s", realExe);
-+    char *macosDir = dirname(tmp);
-+    if (!macosDir) return;
-+
-+    snprintf(dir, sizeof(dir), "%s/../../..", macosDir);
-+    snprintf(check, sizeof(check), "%s/init.lua", dir);
-+    if (access(check, R_OK) == 0) {
-+        (void)chdir(dir);
-+        g_otMacOptionsPath = std::string(dir) + "/mac_options.cfg";
-+        return;
-+    }
-+
-+    snprintf(dir, sizeof(dir), "%s/../../../XXXOTS-OTClient", macosDir);
-+    snprintf(check, sizeof(check), "%s/init.lua", dir);
-+    if (access(check, R_OK) == 0) {
-+        (void)chdir(dir);
-+        g_otMacOptionsPath = std::string(dir) + "/mac_options.cfg";
-+    }
++    (void)otclientEnsureMacOptionsPath();
 +}
 +
 +@interface OTMultiClientTarget : NSObject
@@ -844,6 +897,12 @@ index c9ef1a0..fa61d4d 100644
 -
 +        pthread_set_qos_class_self_np(QOS_CLASS_USER_INTERACTIVE, 0);
 +        g_otActiveCocoaWindow = this;
++        otclientLoadMacOptions();
++        internalInitKeyMap();
++        m_startupGeometryGuardActive = true;
++        m_inPostShowVerificationWindow = false;
++        m_userModifiedGeometrySinceShow = false;
++        m_loggedLuaGeometrySuppress = false;
 +        if (!m_macOptionsObserverRegistered) {
 +            CFNotificationCenterAddObserver(
 +                CFNotificationCenterGetDarwinNotifyCenter(),
@@ -882,7 +941,7 @@ index c9ef1a0..fa61d4d 100644
 +        if (!g_otLatencyActivity) {
 +            g_otLatencyActivity = [[NSProcessInfo processInfo] beginActivityWithOptions:(NSActivityUserInitiated | NSActivityLatencyCritical) reason:@"XXXOTS Gameplay"];
 +        }
-+        g_logger.info("OT_MAC_OPTS_V4_ACTIVE (mouse={}, mc={}, swap={}, rotCtrl={}, sepHk={}, cmdText={}, ctrlText={}, blockArrows={})", g_macOptions.fixMouseScaling, g_macOptions.customMcForceExit, g_macOptions.swapCtrlCmd, g_macOptions.rotateCtrlOnly, g_macOptions.separateHotkeyMods, g_macOptions.keepCmdTextShortcuts, g_macOptions.allowCtrlTextShortcuts, g_macOptions.blockCtrlArrows);
++        g_logger.info("OT_MAC_OPTS_V4_ACTIVE (cfgLoaded={}, mouse={}, mc={}, swap={}, rotCtrl={}, sepHk={}, cmdText={}, ctrlText={}, blockArrows={}, res={}, mon={}, monId={}, pos={})", g_otMacOptionsLoadedFromFile, g_macOptions.fixMouseScaling, g_macOptions.customMcForceExit, g_macOptions.swapCtrlCmd, g_macOptions.rotateCtrlOnly, g_macOptions.separateHotkeyMods, g_macOptions.keepCmdTextShortcuts, g_macOptions.allowCtrlTextShortcuts, g_macOptions.blockCtrlArrows, g_macOptions.windowResolution, g_macOptions.windowMonitorMode, g_macOptions.windowMonitorId, g_macOptions.windowPosition);
 +        {
 +            static OTForceExitTarget *forceExitTarget = [[OTForceExitTarget alloc] init];
 +            static OTMultiClientTarget *mcTarget = [[OTMultiClientTarget alloc] init];
@@ -958,21 +1017,38 @@ index c9ef1a0..fa61d4d 100644
      }
  }
  
-@@ -222,7 +1077,9 @@ void CocoaWindow::internalCreateWindow()
+@@ -222,7 +1121,10 @@ void CocoaWindow::internalCreateWindow()
                                               backing:NSBackingStoreBuffered
                                                 defer:NO];
  
 -    [m_window setTitle:@"OTClient"];
 +    g_otMainWindow = m_window;
++    [m_window setRestorable:NO];
 +    [m_window setCollectionBehavior:(NSWindowCollectionBehaviorFullScreenPrimary | NSWindowCollectionBehaviorManaged)];
 +    [m_window setTitle:otclientServerDisplayName()];
      [m_window center];
      [m_window setMinSize:NSMakeSize(m_minimumSize.width(), m_minimumSize.height())];
  
-@@ -230,6 +1087,50 @@ void CocoaWindow::internalCreateWindow()
+@@ -230,6 +1132,70 @@ void CocoaWindow::internalCreateWindow()
      [m_delegate setPlatformWindow:this];
      [m_window setDelegate:m_delegate];
  
++    if (g_otWillStartLiveResizeObserver) {
++        [[NSNotificationCenter defaultCenter] removeObserver:g_otWillStartLiveResizeObserver];
++        g_otWillStartLiveResizeObserver = nil;
++    }
++    g_otWillStartLiveResizeObserver = [[NSNotificationCenter defaultCenter]
++        addObserverForName:NSWindowWillStartLiveResizeNotification
++                    object:m_window
++                     queue:[NSOperationQueue mainQueue]
++                usingBlock:^(NSNotification* note) {
++                    (void)note;
++                    if (!m_window || m_isApplyingConfiguredGeometry) return;
++                    m_userModifiedGeometrySinceShow = true;
++                    m_startupGeometryGuardActive = false;
++                    m_inPostShowVerificationWindow = false;
++                }];
++
 +    if (g_otEndLiveResizeObserver) {
 +        [[NSNotificationCenter defaultCenter] removeObserver:g_otEndLiveResizeObserver];
 +        g_otEndLiveResizeObserver = nil;
@@ -988,6 +1064,10 @@ index c9ef1a0..fa61d4d 100644
 +                        otclientFramesNearlyEqual([m_window frame], m_lastAppliedFrameX, m_lastAppliedFrameY, m_lastAppliedFrameW, m_lastAppliedFrameH)) {
 +                        return;
 +                    }
++                    m_maximized = ([m_window isZoomed] == YES);
++                    m_userModifiedGeometrySinceShow = true;
++                    m_startupGeometryGuardActive = false;
++                    m_inPostShowVerificationWindow = false;
 +                    m_hasLastAppliedFrame = false;
 +                    g_otSuppressCloseFrameSave = false;
 +                    ++g_otFrameSaveGeneration;
@@ -1020,7 +1100,7 @@ index c9ef1a0..fa61d4d 100644
      NSRect contentRect = [[m_window contentView] frame];
      m_size = Size(static_cast<int>(contentRect.size.width),
                    static_cast<int>(contentRect.size.height));
-@@ -306,7 +1207,48 @@ void CocoaWindow::terminate()
+@@ -306,7 +1272,56 @@ void CocoaWindow::terminate()
              m_delegate = nil;
          }
  
@@ -1041,6 +1121,14 @@ index c9ef1a0..fa61d4d 100644
 +                nullptr
 +            );
 +            m_windowGeometryObserverRegistered = false;
++        }
++        ++m_geometryApplyGeneration;
++        ++m_startupGuardGeneration;
++        m_startupGeometryGuardActive = false;
++        m_inPostShowVerificationWindow = false;
++        if (g_otWillStartLiveResizeObserver) {
++            [[NSNotificationCenter defaultCenter] removeObserver:g_otWillStartLiveResizeObserver];
++            g_otWillStartLiveResizeObserver = nil;
 +        }
 +        if (g_otEndLiveResizeObserver) {
 +            [[NSNotificationCenter defaultCenter] removeObserver:g_otEndLiveResizeObserver];
@@ -1069,13 +1157,52 @@ index c9ef1a0..fa61d4d 100644
              [m_window close];
              m_window = nil;
          }
-@@ -358,9 +1300,13 @@ void CocoaWindow::show()
+@@ -320,6 +1335,16 @@ void CocoaWindow::move(const Point& pos)
+ {
+     @autoreleasepool {
+         if (!m_window) return;
++        if (m_startupGeometryGuardActive || m_isApplyingConfiguredGeometry) {
++            if (!m_loggedLuaGeometrySuppress) {
++                m_loggedLuaGeometrySuppress = true;
++                g_logger.info("OT_MAC_WINDOW_GEOM_IGNORED_LUA_RESTORE (call=move, pos={},{})", pos.x, pos.y);
++            }
++            if (m_initialGeometryApplied) {
++                syncWindowMetricsAndGL(-1);
++            }
++            return;
++        }
+ 
+         NSScreen* screen = [m_window screen];
+         if (!screen) screen = [NSScreen mainScreen];
+@@ -337,6 +1362,16 @@ void CocoaWindow::resize(const Size& size)
+ {
+     @autoreleasepool {
+         if (!m_window) return;
++        if (m_startupGeometryGuardActive || m_isApplyingConfiguredGeometry) {
++            if (!m_loggedLuaGeometrySuppress) {
++                m_loggedLuaGeometrySuppress = true;
++                g_logger.info("OT_MAC_WINDOW_GEOM_IGNORED_LUA_RESTORE (call=resize, size={}x{})", size.width(), size.height());
++            }
++            if (m_initialGeometryApplied) {
++                syncWindowMetricsAndGL(-1);
++            }
++            return;
++        }
+ 
+         NSRect frame = [m_window frame];
+         NSRect contentRect = [m_window contentRectForFrameRect:frame];
+@@ -358,9 +1393,18 @@ void CocoaWindow::show()
          }
  
          g_logger.info("CocoaWindow::show() - making window visible");
 -
-+        if (!m_initialGeometryApplied) {
++        const bool isFirstShow = !m_initialGeometryApplied;
++        if (isFirstShow) {
 +            m_initialGeometryApplied = true;
++            m_userModifiedGeometrySinceShow = false;
++            m_startupGeometryGuardActive = true;
++            m_inPostShowVerificationWindow = true;
++            m_loggedLuaGeometrySuppress = false;
 +            applyConfiguredWindowGeometry(false);
 +        }
          [m_window setIsVisible:YES];
@@ -1084,7 +1211,90 @@ index c9ef1a0..fa61d4d 100644
          [NSApp activateIgnoringOtherApps:YES];
  
          [m_glView setNeedsDisplay:YES];
-@@ -470,7 +1416,9 @@ void CocoaWindow::setTitle(std::string_view title)
+@@ -374,6 +1418,65 @@ void CocoaWindow::show()
+             [NSApp sendEvent:event];
+         }
+ 
++        if (isFirstShow && m_hasLastAppliedFrame && !m_userModifiedGeometrySinceShow) {
++            const uint32_t curDisp = otclientDisplayIdForScreen([m_window screen]);
++            const bool driftedImmediate =
++                !otclientFramesNearlyEqual([m_window frame],
++                                           m_lastAppliedTargetX,
++                                           m_lastAppliedTargetY,
++                                           m_lastAppliedTargetW,
++                                           m_lastAppliedTargetH) ||
++                (m_lastAppliedDisplayId != 0 && curDisp != m_lastAppliedDisplayId);
++            if (driftedImmediate) {
++                g_logger.info("OT_MAC_WINDOW_GEOM_REAPPLY_AFTER_SHOW (curDisp={}, targetDisp={})",
++                              curDisp, m_lastAppliedDisplayId);
++                applyWindowFrameGuarded(m_lastAppliedDisplayId,
++                                        m_lastAppliedTargetX,
++                                        m_lastAppliedTargetY,
++                                        m_lastAppliedTargetW,
++                                        m_lastAppliedTargetH,
++                                        m_lastAppliedMaximized);
++            }
++
++            const uint64_t guardGen = ++m_startupGuardGeneration;
++            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(250 * NSEC_PER_MSEC)), dispatch_get_main_queue(), ^{
++                if (g_otActiveCocoaWindow != this || m_startupGuardGeneration != guardGen || !m_window) return;
++                if (!m_userModifiedGeometrySinceShow && m_hasLastAppliedFrame &&
++                    (([m_window styleMask] & NSWindowStyleMaskFullScreen) == 0)) {
++                    const uint32_t delayedDisp = otclientDisplayIdForScreen([m_window screen]);
++                    const bool driftedDelayed =
++                        !otclientFramesNearlyEqual([m_window frame],
++                                                   m_lastAppliedTargetX,
++                                                   m_lastAppliedTargetY,
++                                                   m_lastAppliedTargetW,
++                                                   m_lastAppliedTargetH) ||
++                        (m_lastAppliedDisplayId != 0 && delayedDisp != m_lastAppliedDisplayId);
++                    if (driftedDelayed) {
++                        g_logger.info("OT_MAC_WINDOW_GEOM_REAPPLY_250MS (curDisp={}, targetDisp={})",
++                                      delayedDisp, m_lastAppliedDisplayId);
++                        applyWindowFrameGuarded(m_lastAppliedDisplayId,
++                                                m_lastAppliedTargetX,
++                                                m_lastAppliedTargetY,
++                                                m_lastAppliedTargetW,
++                                                m_lastAppliedTargetH,
++                                                m_lastAppliedMaximized);
++                    }
++                }
++                dispatch_async(dispatch_get_main_queue(), ^{
++                    if (g_otActiveCocoaWindow == this && m_startupGuardGeneration == guardGen) {
++                        m_inPostShowVerificationWindow = false;
++                    }
++                });
++            });
++
++            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(2000 * NSEC_PER_MSEC)), dispatch_get_main_queue(), ^{
++                if (g_otActiveCocoaWindow == this && m_startupGuardGeneration == guardGen) {
++                    m_startupGeometryGuardActive = false;
++                    m_inPostShowVerificationWindow = false;
++                }
++            });
++        }
++
+         m_visible = true;
+         g_logger.info("CocoaWindow::show() - done, visible={}", m_visible);
+     }
+@@ -392,6 +1495,16 @@ void CocoaWindow::maximize()
+ {
+     @autoreleasepool {
+         if (!m_window) return;
++        if (m_startupGeometryGuardActive || m_isApplyingConfiguredGeometry) {
++            if (!m_loggedLuaGeometrySuppress) {
++                m_loggedLuaGeometrySuppress = true;
++                g_logger.info("OT_MAC_WINDOW_GEOM_IGNORED_LUA_RESTORE (call=maximize)");
++            }
++            if (m_initialGeometryApplied) {
++                syncWindowMetricsAndGL(-1);
++            }
++            return;
++        }
+ 
+         if (!m_maximized) {
+             updateUnmaximizedCoords();
+@@ -470,7 +1583,9 @@ void CocoaWindow::setTitle(std::string_view title)
          NSString* nsTitle = [[NSString alloc] initWithBytes:title.data()
                                                       length:title.size()
                                                     encoding:NSUTF8StringEncoding];
@@ -1095,7 +1305,7 @@ index c9ef1a0..fa61d4d 100644
      }
  }
  
-@@ -512,39 +1460,7 @@ void CocoaWindow::setVerticalSync(bool enable)
+@@ -512,39 +1627,7 @@ void CocoaWindow::setVerticalSync(bool enable)
  
  void CocoaWindow::setIcon(const std::string& file)
  {
@@ -1136,7 +1346,7 @@ index c9ef1a0..fa61d4d 100644
  }
  
  void CocoaWindow::setClipboardText(std::string_view text)
-@@ -620,76 +1536,168 @@ int CocoaWindow::internalLoadMouseCursor(const ImagePtr& image, const Point& hot
+@@ -620,76 +1703,168 @@ int CocoaWindow::internalLoadMouseCursor(const ImagePtr& image, const Point& hot
  void CocoaWindow::handleKeyDown(unsigned short keyCode, unsigned int modifiers, const std::string& characters)
  {
      (void)characters;
@@ -1336,7 +1546,7 @@ index c9ef1a0..fa61d4d 100644
      }
  
      m_lastModifiers = modifiers;
-@@ -697,7 +1705,43 @@ void CocoaWindow::handleFlagsChanged(unsigned int modifiers)
+@@ -697,7 +1872,43 @@ void CocoaWindow::handleFlagsChanged(unsigned int modifiers)
  
  void CocoaWindow::updateModifiers(unsigned int modifiers)
  {
@@ -1381,7 +1591,7 @@ index c9ef1a0..fa61d4d 100644
          m_inputEvent.keyboardModifiers |= Fw::KeyboardPrimaryModifier;
      else
          m_inputEvent.keyboardModifiers &= ~Fw::KeyboardPrimaryModifier;
-@@ -707,7 +1751,7 @@ void CocoaWindow::updateModifiers(unsigned int modifiers)
+@@ -707,7 +1918,7 @@ void CocoaWindow::updateModifiers(unsigned int modifiers)
      else
          m_inputEvent.keyboardModifiers &= ~Fw::KeyboardAltModifier;
  
@@ -1390,7 +1600,7 @@ index c9ef1a0..fa61d4d 100644
          m_inputEvent.keyboardModifiers |= Fw::KeyboardCtrlModifier;
      else
          m_inputEvent.keyboardModifiers &= ~Fw::KeyboardCtrlModifier;
-@@ -720,7 +1764,12 @@ void CocoaWindow::updateModifiers(unsigned int modifiers)
+@@ -720,7 +1931,12 @@ void CocoaWindow::updateModifiers(unsigned int modifiers)
  
  void CocoaWindow::handleMouseButton(Fw::MouseButton button, bool pressed, const Point& position)
  {
@@ -1404,7 +1614,7 @@ index c9ef1a0..fa61d4d 100644
  
      if (pressed) {
          m_mouseButtonStates |= (1u << button);
-@@ -738,9 +1787,14 @@ void CocoaWindow::handleMouseButton(Fw::MouseButton button, bool pressed, const
+@@ -738,9 +1954,14 @@ void CocoaWindow::handleMouseButton(Fw::MouseButton button, bool pressed, const
  
  void CocoaWindow::handleMouseMove(const Point& position)
  {
@@ -1421,7 +1631,7 @@ index c9ef1a0..fa61d4d 100644
  
      if (m_onInputEvent)
          m_onInputEvent(m_inputEvent);
-@@ -749,6 +1803,10 @@ void CocoaWindow::handleMouseMove(const Point& position)
+@@ -749,6 +1970,10 @@ void CocoaWindow::handleMouseMove(const Point& position)
  void CocoaWindow::handleMouseScroll(int deltaX, int deltaY)
  {
      (void)deltaX;
@@ -1432,141 +1642,40 @@ index c9ef1a0..fa61d4d 100644
      m_inputEvent.reset(Fw::MouseWheelInputEvent);
  
      if (deltaY != 0) {
-@@ -758,6 +1816,161 @@ void CocoaWindow::handleMouseScroll(int deltaX, int deltaY)
+@@ -758,6 +1983,253 @@ void CocoaWindow::handleMouseScroll(int deltaX, int deltaY)
      }
  }
  
-+void CocoaWindow::applyConfiguredWindowGeometry(bool isLiveForce)
++void CocoaWindow::syncWindowMetricsAndGL(int forceMaximized)
 +{
 +    @autoreleasepool {
-+        if (!m_window) return;
-+        if (([m_window styleMask] & NSWindowStyleMaskFullScreen) != 0) {
-+            g_logger.info("OT_MAC_WINDOW_GEOM_SKIP_FULLSCREEN (live={})", isLiveForce);
-+            return;
-+        }
-+        if (isLiveForce && [m_window isMiniaturized]) {
-+            [m_window deminiaturize:nil];
-+        }
-+
-+        NSRect savedFrame = NSZeroRect;
-+        uint32_t savedDisplayId = 0;
-+        const bool hasSavedFrame = otclientLoadLastWindowFrame(savedFrame, savedDisplayId);
-+
-+        NSArray<NSScreen*>* screens = [NSScreen screens];
-+        const bool hasMultiMonitor = (screens && [screens count] >= 2);
-+        const bool positionActive = (!hasMultiMonitor || g_macOptions.windowPositionMultiMonitor);
-+
-+        NSScreen* targetScreen = otclientResolveTargetScreen(hasSavedFrame, savedDisplayId, isLiveForce);
-+        if (!targetScreen) return;
-+
-+        NSRect visible = [targetScreen visibleFrame];
-+        if (visible.size.width < 200.0 || visible.size.height < 200.0) return;
-+
-+        CGFloat minW = std::max<CGFloat>(640.0, static_cast<CGFloat>(m_minimumSize.width()));
-+        CGFloat minH = std::max<CGFloat>(480.0, static_cast<CGFloat>(m_minimumSize.height()));
-+        minW = std::min(minW, visible.size.width);
-+        minH = std::min(minH, visible.size.height);
-+
-+        const bool allowAutoFrameRestore = (!positionActive || g_macOptions.windowPosition == "auto");
-+        CGFloat targetW = visible.size.width;
-+        CGFloat targetH = visible.size.height;
-+        CGFloat presetW = 0.0;
-+        CGFloat presetH = 0.0;
-+        if (otclientParseResolutionPreset(g_macOptions.windowResolution, presetW, presetH)) {
-+            targetW = std::clamp(presetW, minW, visible.size.width);
-+            targetH = std::clamp(presetH, minH, visible.size.height);
-+        } else if (allowAutoFrameRestore && hasSavedFrame) {
-+            targetW = std::clamp(savedFrame.size.width, minW, visible.size.width);
-+            targetH = std::clamp(savedFrame.size.height, minH, visible.size.height);
-+        }
-+
-+        const CGFloat maxX = visible.origin.x + std::max<CGFloat>(0.0, visible.size.width - targetW);
-+        const CGFloat maxY = visible.origin.y + std::max<CGFloat>(0.0, visible.size.height - targetH);
-+        const CGFloat centerX = visible.origin.x + std::floor((visible.size.width - targetW) * 0.5);
-+        const CGFloat centerY = visible.origin.y + std::floor((visible.size.height - targetH) * 0.5);
-+        const uint32_t targetDisplayId = otclientDisplayIdForScreen(targetScreen);
-+
-+        CGFloat x = centerX;
-+        CGFloat y = centerY;
-+
-+        if (positionActive) {
-+            if (g_macOptions.windowPosition == "auto") {
-+                if (hasSavedFrame && (savedDisplayId == 0 || savedDisplayId == targetDisplayId)) {
-+                    x = savedFrame.origin.x;
-+                    y = savedFrame.origin.y;
-+                } else {
-+                    x = centerX;
-+                    y = centerY;
-+                }
-+            } else if (g_macOptions.windowPosition == "left") {
-+                x = visible.origin.x;
-+                y = centerY;
-+            } else if (g_macOptions.windowPosition == "right") {
-+                x = maxX;
-+                y = centerY;
-+            } else {
-+                x = centerX;
-+                y = centerY;
-+            }
-+        } else if (isLiveForce) {
-+            // Multi-monitor position control is OFF: keep current origin if already on targetScreen,
-+            // otherwise fall back to saved Auto origin on that screen.
-+            if (otclientDisplayIdForScreen([m_window screen]) == targetDisplayId) {
-+                NSRect curFrame = [m_window frame];
-+                x = curFrame.origin.x;
-+                y = curFrame.origin.y;
-+            } else if (hasSavedFrame && (savedDisplayId == 0 || savedDisplayId == targetDisplayId)) {
-+                x = savedFrame.origin.x;
-+                y = savedFrame.origin.y;
-+            }
-+        } else if (hasSavedFrame && (savedDisplayId == 0 || savedDisplayId == targetDisplayId)) {
-+            // Multi-monitor alignment snapping is OFF on startup: still restore remembered frame origin.
-+            x = savedFrame.origin.x;
-+            y = savedFrame.origin.y;
-+        }
-+
-+        x = std::clamp(x, visible.origin.x, maxX);
-+        y = std::clamp(y, visible.origin.y, maxY);
-+
-+        // Correction #1: Never overwrite the player's saved manual Auto frame from a live-forced apply
-+        // or a rigid preset (left/center/right or fixed resolution). Persistence re-arms only when
-+        // the player manually moves or resizes the window (or on normal Auto+Auto startup).
-+        const bool isPureAutoGeometry = allowAutoFrameRestore &&
-+            (g_macOptions.windowResolution == "auto");
-+        g_otSuppressCloseFrameSave = isLiveForce || !isPureAutoGeometry;
-+        ++g_otFrameSaveGeneration;
-+
-+        const uint64_t applyGen = ++m_geometryApplyGeneration;
-+        m_isApplyingConfiguredGeometry = true;
-+        [m_window setFrame:NSMakeRect(x, y, targetW, targetH) display:YES animate:NO];
-+        [m_window update];
++        if (!m_window || m_inSyncMetrics) return;
++        m_inSyncMetrics = true;
 +
 +        NSRect appliedFrame = [m_window frame];
-+        m_lastAppliedFrameX = static_cast<double>(appliedFrame.origin.x);
-+        m_lastAppliedFrameY = static_cast<double>(appliedFrame.origin.y);
-+        m_lastAppliedFrameW = static_cast<double>(appliedFrame.size.width);
-+        m_lastAppliedFrameH = static_cast<double>(appliedFrame.size.height);
-+        m_hasLastAppliedFrame = true;
-+
-+        // Release guard on the next main-queue runloop cycle so async AppKit move/resize notifications
-+        // triggered by setFrame: do not clear g_otSuppressCloseFrameSave.
-+        dispatch_async(dispatch_get_main_queue(), ^{
-+            if (g_otActiveCocoaWindow == this && m_geometryApplyGeneration == applyGen) {
-+                m_isApplyingConfiguredGeometry = false;
-+            }
-+        });
-+
-+        // Correction #2: Always force OpenGL context + viewport refresh even if WxH did not change
-+        // (essential when jumping across monitors with different backingScaleFactor, e.g. Retina 2x <-> 1x).
 +        NSRect contentRect = [[m_window contentView] frame];
-+        m_size = Size(static_cast<int>(std::round(contentRect.size.width)),
-+                      static_cast<int>(std::round(contentRect.size.height)));
-+        NSScreen* appliedScreen = [m_window screen] ?: targetScreen;
++        if (contentRect.size.width >= 1.0 && contentRect.size.height >= 1.0) {
++            m_size = Size(static_cast<int>(std::round(contentRect.size.width)),
++                          static_cast<int>(std::round(contentRect.size.height)));
++        }
++        NSScreen* appliedScreen = [m_window screen];
++        if (!appliedScreen) {
++            NSArray<NSScreen*>* screens = [NSScreen screens];
++            appliedScreen = (screens && [screens count] > 0) ? [screens firstObject] : [NSScreen mainScreen];
++        }
 +        if (appliedScreen) {
 +            NSRect screenFrame = [appliedScreen frame];
 +            m_position = Point(static_cast<int>(std::round(appliedFrame.origin.x)),
 +                               static_cast<int>(std::round(screenFrame.size.height - appliedFrame.origin.y - appliedFrame.size.height)));
 +        }
++        if (forceMaximized >= 0) {
++            m_maximized = (forceMaximized != 0);
++        } else if (m_hasLastAppliedFrame) {
++            m_maximized = m_lastAppliedMaximized;
++        } else {
++            m_maximized = ([m_window isZoomed] == YES);
++        }
++
 +        if (m_glContext) {
 +            [m_glContext makeCurrentContext];
 +            [m_glContext update];
@@ -1578,52 +1687,263 @@ index c9ef1a0..fa61d4d 100644
 +            m_onResize(m_size);
 +        }
 +
-+        g_logger.info("OT_MAC_WINDOW_GEOM_APPLIED (live={}, res={}, mon={}, pos={}, multiPos={}, frame={}x{}@{},{})",
++        m_inSyncMetrics = false;
++    }
++}
++
++void CocoaWindow::applyWindowFrameGuarded(uint32_t targetDisplayId, double x, double y, double w, double h, bool targetMaximized)
++{
++    @autoreleasepool {
++        if (!m_window) return;
++
++        NSArray<NSScreen*>* screens = [NSScreen screens];
++        NSScreen* targetScreen = otclientFindScreenById(screens, targetDisplayId);
++        if (!targetScreen) {
++            targetScreen = (screens && [screens count] > 0) ? [screens firstObject] : [NSScreen mainScreen];
++        }
++        if (!targetScreen) return;
++
++        const NSRect targetRect = NSMakeRect(static_cast<CGFloat>(x),
++                                             static_cast<CGFloat>(y),
++                                             static_cast<CGFloat>(w),
++                                             static_cast<CGFloat>(h));
++        const uint32_t resolvedTargetDisplayId = otclientDisplayIdForScreen(targetScreen);
++
++        const uint64_t applyGen = ++m_geometryApplyGeneration;
++        m_isApplyingConfiguredGeometry = true;
++
++        // 2-step cross-screen placement: if window currently belongs to another display,
++        // first move its origin onto targetScreen so AppKit constrainFrameRect:toScreen:
++        // validates against targetScreen rather than the old primary display.
++        const uint32_t currentDisplayId = otclientDisplayIdForScreen([m_window screen]);
++        if (resolvedTargetDisplayId != 0 && currentDisplayId != resolvedTargetDisplayId) {
++            NSRect targetVisible = [targetScreen visibleFrame];
++            [m_window setFrameOrigin:targetVisible.origin];
++        }
++
++        [m_window setFrame:targetRect display:YES animate:NO];
++
++        // Retry once if AppKit constrained the initial cross-DPI or unzoom transition.
++        NSRect afterFirst = [m_window frame];
++        if (!otclientFramesNearlyEqual(afterFirst, x, y, w, h) ||
++            (resolvedTargetDisplayId != 0 && otclientDisplayIdForScreen([m_window screen]) != resolvedTargetDisplayId)) {
++            [m_window setFrame:targetRect display:YES animate:NO];
++        }
++
++        [m_window update];
++
++        NSRect appliedFrame = [m_window frame];
++        m_lastAppliedFrameX = static_cast<double>(appliedFrame.origin.x);
++        m_lastAppliedFrameY = static_cast<double>(appliedFrame.origin.y);
++        m_lastAppliedFrameW = static_cast<double>(appliedFrame.size.width);
++        m_lastAppliedFrameH = static_cast<double>(appliedFrame.size.height);
++        m_lastAppliedTargetX = x;
++        m_lastAppliedTargetY = y;
++        m_lastAppliedTargetW = w;
++        m_lastAppliedTargetH = h;
++        m_lastAppliedDisplayId = resolvedTargetDisplayId;
++        m_lastAppliedMaximized = targetMaximized;
++        m_hasLastAppliedFrame = true;
++
++        // Always force OpenGL context + viewport + OTClient metrics refresh even if WxH did not change
++        // (essential when jumping across monitors with different backingScaleFactor, e.g. Retina 2x <-> 1x).
++        syncWindowMetricsAndGL(targetMaximized ? 1 : 0);
++
++        // Release re-entrancy guard on the next main-queue cycle so async AppKit move/resize
++        // notifications triggered by setFrame: never disarm startup guard or overwrite NSUserDefaults.
++        dispatch_async(dispatch_get_main_queue(), ^{
++            if (g_otActiveCocoaWindow == this && m_geometryApplyGeneration == applyGen) {
++                m_isApplyingConfiguredGeometry = false;
++            }
++        });
++    }
++}
++
++void CocoaWindow::applyConfiguredWindowGeometry(bool isLiveForce)
++{
++    @autoreleasepool {
++        if (!m_window) return;
++        otclientLoadMacOptions();
++
++        if (([m_window styleMask] & NSWindowStyleMaskFullScreen) != 0) {
++            g_logger.info("OT_MAC_WINDOW_GEOM_SKIP_FULLSCREEN (live={})", isLiveForce);
++            return;
++        }
++        if (isLiveForce && [m_window isMiniaturized]) {
++            [m_window deminiaturize:nil];
++        }
++
++        NSRect savedFrame = NSZeroRect;
++        uint32_t savedDisplayId = 0;
++        bool savedMaximized = false;
++        const bool hasSavedFrame = otclientLoadLastWindowFrame(savedFrame, savedDisplayId, savedMaximized);
++
++        NSScreen* targetScreen = otclientResolveTargetScreen(hasSavedFrame, savedDisplayId);
++        if (!targetScreen) return;
++
++        NSRect visible = [targetScreen visibleFrame];
++        if (visible.size.width < 200.0 || visible.size.height < 200.0) return;
++
++        CGFloat minW = std::max<CGFloat>(640.0, static_cast<CGFloat>(m_minimumSize.width()));
++        CGFloat minH = std::max<CGFloat>(480.0, static_cast<CGFloat>(m_minimumSize.height()));
++        minW = std::min(minW, visible.size.width);
++        minH = std::min(minH, visible.size.height);
++
++        CGFloat presetW = 0.0;
++        CGFloat presetH = 0.0;
++        const bool hasPreset = otclientParseResolutionPreset(g_macOptions.windowResolution, presetW, presetH);
++        const bool isAutoPosition = (g_macOptions.windowPosition == "auto");
++        const bool isPureAutoGeometry = (!hasPreset && isAutoPosition);
++
++        const bool savedFilledTarget = hasSavedFrame &&
++            (savedMaximized || otclientFramesNearlyEqual(savedFrame,
++                                                         static_cast<double>(visible.origin.x),
++                                                         static_cast<double>(visible.origin.y),
++                                                         static_cast<double>(visible.size.width),
++                                                         static_cast<double>(visible.size.height)));
++
++        CGFloat targetW = visible.size.width;
++        CGFloat targetH = visible.size.height;
++        bool targetMaximized = false;
++
++        if (hasPreset) {
++            targetW = std::clamp(presetW, minW, visible.size.width);
++            targetH = std::clamp(presetH, minH, visible.size.height);
++            targetMaximized = false;
++        } else if (isPureAutoGeometry && (!hasSavedFrame || savedFilledTarget)) {
++            targetW = visible.size.width;
++            targetH = visible.size.height;
++            targetMaximized = true;
++        } else if (hasSavedFrame) {
++            targetW = std::clamp(savedFrame.size.width, minW, visible.size.width);
++            targetH = std::clamp(savedFrame.size.height, minH, visible.size.height);
++            targetMaximized = false;
++        } else {
++            targetW = visible.size.width;
++            targetH = visible.size.height;
++            targetMaximized = false;
++        }
++
++        const CGFloat maxX = visible.origin.x + std::max<CGFloat>(0.0, visible.size.width - targetW);
++        const CGFloat maxY = visible.origin.y + std::max<CGFloat>(0.0, visible.size.height - targetH);
++        const CGFloat centerX = visible.origin.x + std::floor((visible.size.width - targetW) * 0.5);
++        const CGFloat centerY = visible.origin.y + std::floor((visible.size.height - targetH) * 0.5);
++        const uint32_t targetDisplayId = otclientDisplayIdForScreen(targetScreen);
++
++        CGFloat x = centerX;
++        CGFloat y = centerY;
++
++        if (targetMaximized) {
++            x = visible.origin.x;
++            y = visible.origin.y;
++        } else if (isAutoPosition) {
++            if (hasSavedFrame && (savedDisplayId == 0 || savedDisplayId == targetDisplayId)) {
++                x = savedFrame.origin.x;
++                y = savedFrame.origin.y;
++            } else {
++                x = centerX;
++                y = centerY;
++            }
++        } else if (g_macOptions.windowPosition == "left") {
++            x = visible.origin.x;
++            y = centerY;
++        } else if (g_macOptions.windowPosition == "right") {
++            x = maxX;
++            y = centerY;
++        } else {
++            x = centerX;
++            y = centerY;
++        }
++
++        x = std::clamp(x, visible.origin.x, maxX);
++        y = std::clamp(y, visible.origin.y, maxY);
++
++        // Never overwrite the player's saved manual Auto frame from a live-forced apply
++        // or a rigid preset (left/center/right or fixed resolution). Persistence re-arms only when
++        // the player manually moves or resizes the window (or on normal Auto+Auto startup).
++        g_otSuppressCloseFrameSave = isLiveForce || !isPureAutoGeometry;
++        ++g_otFrameSaveGeneration;
++
++        applyWindowFrameGuarded(targetDisplayId,
++                                static_cast<double>(x),
++                                static_cast<double>(y),
++                                static_cast<double>(targetW),
++                                static_cast<double>(targetH),
++                                targetMaximized);
++
++        NSRect actualFrame = [m_window frame];
++        const uint32_t actualDisplayId = otclientDisplayIdForScreen([m_window screen]);
++        g_logger.info("OT_MAC_WINDOW_GEOM_APPLIED (live={}, cfgLoaded={}, res={}, mon={}, pos={}, max={}, targetDisp={}, actualDisp={}, target={}x{}@{},{}, actual={}x{}@{},{})",
 +                      isLiveForce,
++                      g_otMacOptionsLoadedFromFile,
 +                      g_macOptions.windowResolution,
 +                      g_macOptions.windowMonitorMode,
 +                      g_macOptions.windowPosition,
-+                      g_macOptions.windowPositionMultiMonitor,
++                      targetMaximized,
++                      targetDisplayId,
++                      actualDisplayId,
 +                      static_cast<int>(std::round(targetW)),
 +                      static_cast<int>(std::round(targetH)),
 +                      static_cast<int>(std::round(x)),
-+                      static_cast<int>(std::round(y)));
++                      static_cast<int>(std::round(y)),
++                      static_cast<int>(std::round(actualFrame.size.width)),
++                      static_cast<int>(std::round(actualFrame.size.height)),
++                      static_cast<int>(std::round(actualFrame.origin.x)),
++                      static_cast<int>(std::round(actualFrame.origin.y)));
 +    }
 +}
 +
  void CocoaWindow::handleResize(int width, int height)
  {
      m_size = Size(width, height);
-@@ -768,24 +1981,77 @@ void CocoaWindow::handleResize(int width, int height)
+@@ -768,24 +2240,94 @@ void CocoaWindow::handleResize(int width, int height)
  
      if (m_onResize)
          m_onResize(m_size);
 +
-+    if (m_initialGeometryApplied && !m_isApplyingConfiguredGeometry && m_window) {
-+        if (m_hasLastAppliedFrame &&
-+            otclientFramesNearlyEqual([m_window frame], m_lastAppliedFrameX, m_lastAppliedFrameY, m_lastAppliedFrameW, m_lastAppliedFrameH)) {
-+            return;
-+        }
-+        m_hasLastAppliedFrame = false;
-+        g_otSuppressCloseFrameSave = false;
-+        otclientScheduleSaveLastWindowFrame(m_window);
++    if (!m_initialGeometryApplied || m_isApplyingConfiguredGeometry || !m_window) {
++        return;
 +    }
++    if (m_hasLastAppliedFrame &&
++        otclientFramesNearlyEqual([m_window frame], m_lastAppliedFrameX, m_lastAppliedFrameY, m_lastAppliedFrameW, m_lastAppliedFrameH)) {
++        return;
++    }
++    if (m_inPostShowVerificationWindow && [NSEvent pressedMouseButtons] == 0 && ![m_window inLiveResize]) {
++        return;
++    }
++    m_maximized = ([m_window isZoomed] == YES);
++    m_userModifiedGeometrySinceShow = true;
++    m_startupGeometryGuardActive = false;
++    m_inPostShowVerificationWindow = false;
++    m_hasLastAppliedFrame = false;
++    g_otSuppressCloseFrameSave = false;
++    otclientScheduleSaveLastWindowFrame(m_window);
  }
  
  void CocoaWindow::handleMove(int x, int y)
  {
      m_position = Point(x, y);
-     updateUnmaximizedCoords();
-+
-+    if (m_initialGeometryApplied && !m_isApplyingConfiguredGeometry && m_window) {
-+        if (m_hasLastAppliedFrame &&
-+            otclientFramesNearlyEqual([m_window frame], m_lastAppliedFrameX, m_lastAppliedFrameY, m_lastAppliedFrameW, m_lastAppliedFrameH)) {
-+            return;
-+        }
-+        m_hasLastAppliedFrame = false;
-+        g_otSuppressCloseFrameSave = false;
-+        otclientScheduleSaveLastWindowFrame(m_window);
+-    updateUnmaximizedCoords();
++    if (!m_isApplyingConfiguredGeometry) {
++        updateUnmaximizedCoords();
 +    }
++
++    if (!m_initialGeometryApplied || m_isApplyingConfiguredGeometry || !m_window) {
++        return;
++    }
++    if (m_hasLastAppliedFrame &&
++        otclientFramesNearlyEqual([m_window frame], m_lastAppliedFrameX, m_lastAppliedFrameY, m_lastAppliedFrameW, m_lastAppliedFrameH)) {
++        return;
++    }
++    if (m_inPostShowVerificationWindow && [NSEvent pressedMouseButtons] == 0 && ![m_window inLiveResize]) {
++        return;
++    }
++    m_userModifiedGeometrySinceShow = true;
++    m_startupGeometryGuardActive = false;
++    m_inPostShowVerificationWindow = false;
++    m_hasLastAppliedFrame = false;
++    g_otSuppressCloseFrameSave = false;
++    otclientScheduleSaveLastWindowFrame(m_window);
  }
  
  void CocoaWindow::handleClose()
