@@ -9,7 +9,7 @@ index 19ad032..e57626f 100644
 +#include <cstring>
 +
 +#ifdef __APPLE__
-+#include "framework/core/application.h"
++#include "framework/core/graphicalapplication.h"
 +#include "framework/core/eventdispatcher.h"
 +#include <dispatch/dispatch.h>
 +#include <libproc.h>
