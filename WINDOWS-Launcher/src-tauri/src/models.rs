@@ -207,6 +207,8 @@ pub struct LauncherSettings {
     pub relaunch_on_clients_closed: bool,
     #[serde(default = "default_true")]
     pub auto_check_launcher_updates: bool,
+    #[serde(default)]
+    pub auto_install_launcher_updates: bool,
     #[serde(default = "default_true")]
     pub enable_barbel_mods_long: bool,
     #[serde(default)]
@@ -232,6 +234,7 @@ impl Default for LauncherSettings {
             auto_close_on_play: false,
             relaunch_on_clients_closed: false,
             auto_check_launcher_updates: true,
+            auto_install_launcher_updates: false,
             enable_barbel_mods_long: true,
             enable_barbel_mods_ultra: false,
             single_server_mode: false,

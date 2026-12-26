@@ -174,6 +174,7 @@ export default function App() {
 
   const mountedRef = useRef(true);
   const anyOperationBusyRef = useRef(false);
+  const settingsRef = useRef<LauncherSettings>(DEFAULT_LAUNCHER_SETTINGS);
   const hasStartedInitialRefreshRef = useRef(false);
   const celebrationTimerRef = useRef<number | null>(null);
   const actionErrorTimerRef = useRef<number | null>(null);
@@ -337,7 +338,22 @@ export default function App() {
           if (showOverlayIfAvailable && info && !anyOperationBusyRef.current) {
             setShowSettings(false);
             setSelfUpdateProgress((prev) => ({ ...prev, errorText: null }));
-            setStartupPhase('updateAvailable');
+            if (settingsRef.current.autoInstallLauncherUpdates && info.canWrite) {
+              setStartupPhase('updating');
+              setSelfUpdateProgress({
+                isApplying: true,
+                progressValue: 0.02,
+                downloadedBytes: 0,
+                totalBytes: info.downloadBytes,
+                speedMBps: 0,
+                stage: 'downloading',
+                label: 'Pobieranie zmian...',
+                errorText: null,
+              });
+              launcherApi.applyLauncherUpdate().catch(() => {});
+            } else {
+              setStartupPhase('updateAvailable');
+            }
           }
         }
       } catch {
@@ -364,14 +380,30 @@ export default function App() {
         } else if (res.status === 'update_available' && res.update) {
           setLauncherUpdate(res.update);
           if (res.showFullscreen) {
-            setStartupPhase('updateAvailable');
             const previewPhase =
               typeof window !== 'undefined'
                 ? new URLSearchParams(window.location.search).get('previewPhase')
                 : null;
-            if (previewPhase === 'updating' && res.update.canWrite) {
+            const shouldAutoInstall =
+              res.update.canWrite &&
+              (previewPhase === 'updating' ||
+                (settingsRef.current.autoCheckLauncherUpdates &&
+                  settingsRef.current.autoInstallLauncherUpdates));
+            if (shouldAutoInstall) {
               setStartupPhase('updating');
+              setSelfUpdateProgress({
+                isApplying: true,
+                progressValue: 0.02,
+                downloadedBytes: 0,
+                totalBytes: res.update.downloadBytes,
+                speedMBps: 0,
+                stage: 'downloading',
+                label: 'Pobieranie zmian...',
+                errorText: null,
+              });
               launcherApi.applyLauncherUpdate().catch(() => {});
+            } else {
+              setStartupPhase('updateAvailable');
             }
           } else {
             setStartupPhase('ready');
@@ -457,6 +489,7 @@ export default function App() {
       const initialServer: ServerId =
         initial.settings.defaultServerId === 'ultra' ? 'ultra' : 'long';
       setIsWritable(initial.isWritable);
+      settingsRef.current = initial.settings;
       setSettings(initial.settings);
       setSettingsDraft(initial.settings);
       setSelectedId(initialServer);
@@ -772,6 +805,7 @@ export default function App() {
     if (nextSettings.singleServerMode) {
       setSelectedId(nextSettings.defaultServerId);
     }
+    settingsRef.current = nextSettings;
     if (prevSettings.singleServerMode !== nextSettings.singleServerMode) {
       pendingInSessionTransitionRef.current = nextSettings.singleServerMode
         ? 'toSingle'

@@ -615,6 +615,7 @@ export const InlineSettingsView: React.FC<InlineSettingsViewProps> = ({
       onChangeDraft({
         ...draft,
         autoCheckLauncherUpdates: DEFAULT_LAUNCHER_SETTINGS.autoCheckLauncherUpdates,
+        autoInstallLauncherUpdates: DEFAULT_LAUNCHER_SETTINGS.autoInstallLauncherUpdates,
         enableBarbelModsLong: DEFAULT_LAUNCHER_SETTINGS.enableBarbelModsLong,
         enableBarbelModsUltra: DEFAULT_LAUNCHER_SETTINGS.enableBarbelModsUltra,
       });
@@ -1135,6 +1136,24 @@ export const InlineSettingsView: React.FC<InlineSettingsViewProps> = ({
                     })
                   }
                 />
+
+                <div className="pl-[14px] border-l border-white/10">
+                  <SettingsOptionRow
+                    isOn={draft.autoInstallLauncherUpdates}
+                    title="Aktualizuj automatycznie"
+                    subtitle="Po wykryciu nowej wersji launchera od razu ją pobiera i instaluje bez ręcznego klikania."
+                    accentColor={accentColor}
+                    animOn={animOn}
+                    isSubOption
+                    disabled={!draft.autoCheckLauncherUpdates}
+                    onToggle={() =>
+                      onChangeDraft({
+                        ...draft,
+                        autoInstallLauncherUpdates: !draft.autoInstallLauncherUpdates,
+                      })
+                    }
+                  />
+                </div>
 
                 {/* Launcher Version + Zmiany / Pełny changelog Strip */}
                 <div className="flex items-center justify-between gap-[6px] px-[8px] py-[4px] rounded-[6px] bg-black/32 border border-white/[0.09]">

@@ -134,8 +134,7 @@ export const ChangelogModal: React.FC<ChangelogModalProps> = ({
   if (!request) return null;
 
   const meta = getChangelogSourceMeta(request.source);
-  const accentColor =
-    request.source === 'barbelMods' && request.isUltraAccent ? '#7DF040' : '#F5B83D';
+  const accentColor = request.isUltraAccent ? '#7DF040' : '#F5B83D';
   const normalizedTarget = normalizeChangelogVersion(request.targetVersion);
 
   return (
@@ -149,8 +148,9 @@ export const ChangelogModal: React.FC<ChangelogModalProps> = ({
         aria-label={meta.modalTitle}
         className="flex flex-col w-[620px] max-w-full h-[415px] rounded-[12px] overflow-hidden shadow-[0_24px_64px_rgba(0,0,0,0.88)]"
         style={{
-          background:
-            'linear-gradient(145deg, rgba(24, 21, 19, 0.985) 0%, rgba(15, 13, 13, 0.992) 100%)',
+          background: request.isUltraAccent
+            ? 'linear-gradient(145deg, rgba(16, 23, 17, 0.985) 0%, rgba(11, 14, 12, 0.992) 100%)'
+            : 'linear-gradient(145deg, rgba(24, 21, 19, 0.985) 0%, rgba(15, 13, 13, 0.992) 100%)',
           border: `1.1px solid ${accentColor}6b`,
         }}
         onClick={(e) => e.stopPropagation()}

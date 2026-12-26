@@ -192,6 +192,10 @@ class PreviewBridgeState {
             typeof parsed.autoCheckLauncherUpdates === 'boolean'
               ? parsed.autoCheckLauncherUpdates
               : DEFAULT_LAUNCHER_SETTINGS.autoCheckLauncherUpdates,
+          autoInstallLauncherUpdates:
+            typeof parsed.autoInstallLauncherUpdates === 'boolean'
+              ? parsed.autoInstallLauncherUpdates
+              : DEFAULT_LAUNCHER_SETTINGS.autoInstallLauncherUpdates,
           enableBarbelModsLong: migratedBarbel.enableBarbelModsLong,
           enableBarbelModsUltra: migratedBarbel.enableBarbelModsUltra,
           singleServerMode:
@@ -644,7 +648,7 @@ class PreviewBridgeState {
 
     this.handlers?.onSelfUpdateProgress?.({
       isApplying: true,
-      progressValue: 0.92,
+      progressValue: 0.94,
       downloadedBytes: totalBytes,
       totalBytes,
       speedMBps: 0,
@@ -652,19 +656,21 @@ class PreviewBridgeState {
       label: 'Instalowanie...',
       errorText: null,
     });
-    await new Promise((r) => setTimeout(r, 420));
+    await new Promise((r) => setTimeout(r, 520));
 
-    this.handlers?.onSelfUpdateProgress?.({
-      isApplying: true,
-      progressValue: 1,
-      downloadedBytes: totalBytes,
-      totalBytes,
-      speedMBps: 0,
-      stage: 'restarting',
-      label: 'Restartowanie...',
-      errorText: null,
-    });
-    await new Promise((r) => setTimeout(r, 500));
+    for (let secondsLeft = 3; secondsLeft >= 1; secondsLeft -= 1) {
+      this.handlers?.onSelfUpdateProgress?.({
+        isApplying: true,
+        progressValue: 1,
+        downloadedBytes: totalBytes,
+        totalBytes,
+        speedMBps: 0,
+        stage: 'completed',
+        label: `Restart launchera za ${secondsLeft}...`,
+        errorText: null,
+      });
+      await new Promise((r) => setTimeout(r, 1000));
+    }
 
     this.pushLog(
       'Podgląd [SelfUpdate]: w wersji .exe weryfikuje SHA-256, podmienia XXXOTS-Launcher.exe i restartuje aplikację.'
@@ -1296,7 +1302,7 @@ class PreviewBridgeState {
       );
     }
     this.pushLog(
-      `Zapisano ustawienia (def=${next.defaultServerId}, single=${next.singleServerMode ? 'ON' : 'OFF'}, anim=${next.enableAnimations ? 'ON' : 'OFF'}, reactivate=${next.reactivateOnClientsClosed ? 'ON' : 'OFF'}, autoClose=${next.autoCloseOnPlay ? 'ON' : 'OFF'}, relaunch=${next.relaunchOnClientsClosed ? 'ON' : 'OFF'}, autoUpd=${next.autoCheckLauncherUpdates ? 'ON' : 'OFF'}, barbelLong=${next.enableBarbelModsLong ? 'ON' : 'OFF'}, barbelUltra=${next.enableBarbelModsUltra ? 'ON' : 'OFF'})`
+      `Zapisano ustawienia (def=${next.defaultServerId}, single=${next.singleServerMode ? 'ON' : 'OFF'}, anim=${next.enableAnimations ? 'ON' : 'OFF'}, reactivate=${next.reactivateOnClientsClosed ? 'ON' : 'OFF'}, autoClose=${next.autoCloseOnPlay ? 'ON' : 'OFF'}, relaunch=${next.relaunchOnClientsClosed ? 'ON' : 'OFF'}, autoUpd=${next.autoCheckLauncherUpdates ? 'ON' : 'OFF'}, autoInstallUpd=${next.autoInstallLauncherUpdates ? 'ON' : 'OFF'}, barbelLong=${next.enableBarbelModsLong ? 'ON' : 'OFF'}, barbelUltra=${next.enableBarbelModsUltra ? 'ON' : 'OFF'})`
     );
   }
 

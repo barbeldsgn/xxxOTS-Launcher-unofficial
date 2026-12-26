@@ -400,6 +400,7 @@ struct AppPatchOptions: Codable, Equatable {
     var relaunchOnClientsClosed: Bool = false
     var enableAnimations: Bool = true
     var autoCheckLauncherUpdates: Bool = true
+    var autoInstallLauncherUpdates: Bool = false
     var autoUpdateGameApp: Bool = true
     var enableBarbelModsLong: Bool = true
     var enableBarbelModsUltra: Bool = false
@@ -434,7 +435,7 @@ struct AppPatchOptions: Codable, Equatable {
     }
 
     enum CodingKeys: String, CodingKey {
-        case fixMouseScaling, customMcForceExit, swapCtrlCmd, rotateCtrlOnly, separateHotkeyMods, keepCmdTextShortcuts, allowCtrlTextShortcuts, blockCtrlArrows, autoCloseOnPlay, reactivateOnClientsClosed, relaunchOnClientsClosed, enableAnimations, autoCheckLauncherUpdates, autoUpdateGameApp, enableBarbelModsLong, enableBarbelModsUltra, defaultServerId, singleServerMode
+        case fixMouseScaling, customMcForceExit, swapCtrlCmd, rotateCtrlOnly, separateHotkeyMods, keepCmdTextShortcuts, allowCtrlTextShortcuts, blockCtrlArrows, autoCloseOnPlay, reactivateOnClientsClosed, relaunchOnClientsClosed, enableAnimations, autoCheckLauncherUpdates, autoInstallLauncherUpdates, autoUpdateGameApp, enableBarbelModsLong, enableBarbelModsUltra, defaultServerId, singleServerMode
         case windowResolutionPreset, windowMonitorMode, windowMonitorId, windowMonitorName, windowPositionMode, windowPositionMultiMonitor
         case preloadMapSprites, preloadRamLimitGb, preloadMcReduceRam, preloadMcRamLimitGb
     }
@@ -457,6 +458,7 @@ struct AppPatchOptions: Codable, Equatable {
         relaunchOnClientsClosed: Bool = false,
         enableAnimations: Bool = true,
         autoCheckLauncherUpdates: Bool = true,
+        autoInstallLauncherUpdates: Bool = false,
         autoUpdateGameApp: Bool = true,
         enableBarbelModsLong: Bool = true,
         enableBarbelModsUltra: Bool = false,
@@ -486,6 +488,7 @@ struct AppPatchOptions: Codable, Equatable {
         self.relaunchOnClientsClosed = relaunchOnClientsClosed
         self.enableAnimations = enableAnimations
         self.autoCheckLauncherUpdates = autoCheckLauncherUpdates
+        self.autoInstallLauncherUpdates = autoInstallLauncherUpdates
         self.autoUpdateGameApp = autoUpdateGameApp
         self.enableBarbelModsLong = enableBarbelModsLong
         self.enableBarbelModsUltra = enableBarbelModsUltra
@@ -520,6 +523,7 @@ struct AppPatchOptions: Codable, Equatable {
         relaunchOnClientsClosed = try c.decodeIfPresent(Bool.self, forKey: .relaunchOnClientsClosed) ?? false
         enableAnimations = try c.decodeIfPresent(Bool.self, forKey: .enableAnimations) ?? true
         autoCheckLauncherUpdates = try c.decodeIfPresent(Bool.self, forKey: .autoCheckLauncherUpdates) ?? true
+        autoInstallLauncherUpdates = try c.decodeIfPresent(Bool.self, forKey: .autoInstallLauncherUpdates) ?? false
         autoUpdateGameApp = try c.decodeIfPresent(Bool.self, forKey: .autoUpdateGameApp) ?? true
         let legacyBarbel = try legacy.decodeIfPresent(Bool.self, forKey: .enableBarbelMods)
         enableBarbelModsLong = try c.decodeIfPresent(Bool.self, forKey: .enableBarbelModsLong) ?? legacyBarbel ?? true

@@ -253,7 +253,7 @@ jobs:
             --version "$MAC_CLIENT_VERSION" \
             --vcpkg-root "${WORK_DIR}/vcpkg" \
             --template-url "$TEMPLATE_URL" \
-            "${EXTRA_ARGS[@]}"
+            ${EXTRA_ARGS[@]+"${EXTRA_ARGS[@]}"}
 
           echo ""
           echo "=== ccache stats ==="

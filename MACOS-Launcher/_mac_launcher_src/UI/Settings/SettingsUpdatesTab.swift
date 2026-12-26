@@ -18,6 +18,23 @@ extension InlineOptionsView {
                             animOn: animOn
                         ) { EmptyView() }
 
+                        SettingsOptionRow(
+                            isOn: $draft.autoInstallLauncherUpdates,
+                            title: "Aktualizuj automatycznie",
+                            subtitle: "Po wykryciu nowej wersji launchera od razu ją pobiera i instaluje bez ręcznego klikania.",
+                            accentColor: accentColor,
+                            animOn: animOn,
+                            disabled: !draft.autoCheckLauncherUpdates,
+                            isSubOption: true
+                        ) { EmptyView() }
+                        .padding(.leading, 14)
+                        .overlay(
+                            Rectangle()
+                                .fill(Color.white.opacity(0.10))
+                                .frame(width: 1),
+                            alignment: .leading
+                        )
+
                         HStack(spacing: 6) {
                             HStack(spacing: 5) {
                                 Image(systemName: "sparkles")
@@ -210,31 +227,6 @@ extension InlineOptionsView {
                             fullChangelogWebButton(accent: accentColor) {
                                 onOpenFullChangelogWeb(.barbelMods)
                             }
-                            Spacer(minLength: 4)
-                            Button {
-                                if let url = URL(string: Tuning.barbelModsRepoURL) {
-                                    NSWorkspace.shared.open(url)
-                                }
-                            } label: {
-                                HStack(spacing: 4) {
-                                    Image(systemName: "arrow.up.right.square")
-                                        .font(.system(size: 9.8, weight: .semibold))
-                                    Text("GitHub")
-                                        .font(.system(size: 9.8, weight: .bold))
-                                }
-                                .foregroundColor(.white.opacity(0.90))
-                                .padding(.horizontal, 8)
-                                .frame(height: 24)
-                                .background(Color.white.opacity(0.08))
-                                .overlay(
-                                    RoundedRectangle(cornerRadius: 6)
-                                        .stroke(Color.white.opacity(0.16), lineWidth: 1)
-                                )
-                                .cornerRadius(6)
-                            }
-                            .buttonStyle(.plain)
-                            .launcherHover(accentColor)
-                            .help("Otwórz repozytorium BarbelMods na GitHubie")
                         }
                         .padding(.horizontal, 8)
                         .padding(.vertical, 6)
