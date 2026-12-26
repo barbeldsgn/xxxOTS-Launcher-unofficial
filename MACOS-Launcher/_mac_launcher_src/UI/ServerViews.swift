@@ -3,12 +3,87 @@ import AppKit
 
 // MARK: - Komponenty UI
 
+private func barbelModsToneColor(_ tone: BarbelModsDisplayTone) -> Color {
+    switch tone {
+    case .warning:
+        return Color(red: 1.0, green: 0.78, blue: 0.28)
+    case .danger:
+        return Color(red: 1.0, green: 0.44, blue: 0.44)
+    case .info:
+        return Color(red: 0.98, green: 0.80, blue: 0.08)
+    case .muted:
+        return .white.opacity(0.62)
+    case .neutral:
+        return .white.opacity(0.84)
+    }
+}
+
+private func macGameAppStatusColor(_ kind: MacGameAppStatusKind) -> Color {
+    switch kind {
+    case .upToDate:
+        return Color(red: 0.35, green: 0.90, blue: 0.42)
+    case .updateAvailable:
+        return Color(red: 0.98, green: 0.80, blue: 0.08)
+    case .updating:
+        return .cyan
+    case .deferred, .skippedAndStopped:
+        return Color(red: 1.0, green: 0.78, blue: 0.28)
+    case .stopped:
+        return .white.opacity(0.64)
+    }
+}
+
+private struct DateTimeValueText: View {
+    let raw: String
+    let size: CGFloat
+    var weight: Font.Weight = .bold
+    var color: Color = .white
+
+    private var splitParts: (date: String, time: String)? {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard trimmed.count >= 16 else { return nil }
+        let chars = Array(trimmed)
+        if chars[4] == "-", chars[7] == "-", chars[10] == " ", chars[13] == ":" {
+            return (String(chars[0..<10]), String(chars[11...]))
+        }
+        return nil
+    }
+
+    var body: some View {
+        if let parts = splitParts {
+            HStack(spacing: 4) {
+                Text(parts.date)
+                    .font(.system(size: size, weight: weight))
+                    .monospacedDigit()
+                    .foregroundColor(color)
+                Text("·")
+                    .font(.system(size: size, weight: .regular))
+                    .foregroundColor(.white.opacity(0.40))
+                Text(parts.time)
+                    .font(.system(size: size, weight: weight))
+                    .monospacedDigit()
+                    .foregroundColor(color)
+            }
+            .lineLimit(1)
+            .fixedSize(horizontal: true, vertical: false)
+        } else {
+            Text(raw)
+                .font(.system(size: size, weight: weight))
+                .monospacedDigit()
+                .foregroundColor(color)
+                .lineLimit(1)
+        }
+    }
+}
+
 struct TileInfoRow: View {
     let label: String
     let value: String
-    var valueColor: Color = .white.opacity(0.92)
+    var valueColor: Color = .white
     var dotColor: Color? = nil
     var pulseGlow: Bool = false
+    var badgeText: String? = nil
+    var isDateTime: Bool = false
 
     @Environment(\.launcherAnimationsEnabled) private var animOn
     @State private var glowOn = false
@@ -19,8 +94,8 @@ struct TileInfoRow: View {
         let shouldPulse = pulseGlow && animOn
         HStack(spacing: 6) {
             Text(label)
-                .font(.system(size: 11))
-                .foregroundColor(.white.opacity(0.55))
+                .font(.system(size: 12, weight: .semibold))
+                .foregroundColor(.white.opacity(0.62))
             Spacer(minLength: 4)
             HStack(spacing: 6) {
                 if let dot = dotColor {
@@ -57,15 +132,35 @@ struct TileInfoRow: View {
                     }
                     .frame(width: 10, height: 10)
                 }
-                Text(value)
-                    .font(.system(size: 11.5, weight: .semibold))
-                    .foregroundColor(valueColor)
-                    .multilineTextAlignment(.trailing)
-                    .fixedSize(horizontal: true, vertical: false)
-                    .shadow(
-                        color: shouldPulse ? valueColor.opacity(glowOn ? 0.78 : 0.16) : .clear,
-                        radius: shouldPulse ? (glowOn ? 7.5 : 2.0) : 0
-                    )
+                if isDateTime {
+                    DateTimeValueText(raw: value, size: 12.5, weight: .bold, color: valueColor)
+                } else {
+                    Text(value)
+                        .font(.system(size: 12.5, weight: .bold))
+                        .monospacedDigit()
+                        .foregroundColor(valueColor)
+                        .multilineTextAlignment(.trailing)
+                        .fixedSize(horizontal: true, vertical: false)
+                        .shadow(
+                            color: shouldPulse ? valueColor.opacity(glowOn ? 0.78 : 0.16) : .clear,
+                            radius: shouldPulse ? (glowOn ? 7.5 : 2.0) : 0
+                        )
+                }
+                if let badge = badgeText, !badge.isEmpty {
+                    Text(badge)
+                        .font(.system(size: 10, weight: .bold))
+                        .monospacedDigit()
+                        .foregroundColor(Color(red: 0.98, green: 0.80, blue: 0.08))
+                        .padding(.horizontal, 4.5)
+                        .padding(.vertical, 1)
+                        .background(Color(red: 0.98, green: 0.80, blue: 0.08).opacity(0.14))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 4)
+                                .stroke(Color(red: 0.98, green: 0.80, blue: 0.08).opacity(0.42), lineWidth: 0.8)
+                        )
+                        .cornerRadius(4)
+                        .lineLimit(1)
+                }
             }
             .id(shouldPulse)
             .onAppear {
@@ -255,6 +350,9 @@ struct SingleServerTelemetryDockView: View {
     let profile: ServerProfile
     let state: ServerRuntimeState
     let running: RunningClientBreakdown
+    let enableBarbelMods: Bool
+    let autoUpdateGameApp: Bool
+    let gameAppUpdateStage: GameAppUpdateStage
 
     @Environment(\.launcherAnimationsEnabled) private var animOn
     @State private var glowOn = false
@@ -309,23 +407,33 @@ struct SingleServerTelemetryDockView: View {
         }
     }
 
-    private var divider: some View {
+    private func dockDivider(height: CGFloat = 28) -> some View {
         Rectangle()
             .fill(Color.white.opacity(0.12))
-            .frame(width: 1, height: 30)
+            .frame(width: 1, height: height)
     }
 
     var body: some View {
         let mcHelp: String = running.total > 0
             ? "Aktywne okna: \(formatWindowsCount(running.total)) (BarbelMods: \(running.modded), Czysty klient: \(running.clean))"
             : profile.appName
+        let barbelDisplay = resolveBarbelModsDisplay(state: state, enableBarbelMods: enableBarbelMods)
+        let appDisplay = resolveMacGameAppDisplay(
+            appName: profile.appName,
+            state: state,
+            autoUpdateGameApp: autoUpdateGameApp,
+            gameAppUpdateStage: gameAppUpdateStage
+        )
+        let showTier2 = barbelDisplay.visible || appDisplay.visible
+        let tier1Height: CGFloat = showTier2 ? 50 : 56
 
+        VStack(spacing: 0) {
         HStack(spacing: 0) {
             // 1. Status
             VStack(spacing: 3) {
                 Text("Status")
-                    .font(.system(size: 10, weight: .medium))
-                    .foregroundColor(.white.opacity(0.54))
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundColor(.white.opacity(0.60))
                 HStack(spacing: 6) {
                     ZStack {
                         if animOn {
@@ -352,7 +460,7 @@ struct SingleServerTelemetryDockView: View {
                     .frame(width: 9, height: 9)
 
                     Text(statusInfo.text)
-                        .font(.system(size: 12, weight: .bold))
+                        .font(.system(size: 12.5, weight: .bold))
                         .monospacedDigit()
                         .foregroundColor(statusInfo.color)
                         .lineLimit(1)
@@ -369,36 +477,39 @@ struct SingleServerTelemetryDockView: View {
             .padding(.horizontal, 6)
             .help(mcHelp)
 
-            divider
+            dockDivider(height: showTier2 ? 26 : 30)
 
             // 2. Wersja
-            VStack(spacing: 3) {
+            VStack(spacing: 2.5) {
                 Text("Wersja")
-                    .font(.system(size: 10, weight: .medium))
-                    .foregroundColor(.white.opacity(0.54))
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundColor(.white.opacity(0.60))
                 Text(state.remoteConfig?.version ?? "—")
-                    .font(.system(size: 12, weight: .bold, design: .monospaced))
-                    .foregroundColor(.white.opacity(0.95))
+                    .font(.system(size: 12.5, weight: .bold))
+                    .monospacedDigit()
+                    .foregroundColor(.white)
                     .lineLimit(1)
             }
             .frame(width: 118)
             .padding(.horizontal, 6)
 
-            divider
+            dockDivider(height: showTier2 ? 26 : 30)
 
             // 3. Rozmiar klienta / Patch
             VStack(spacing: 2) {
                 Text(showPatchDelta ? "Rozmiar / Patch" : "Rozmiar klienta")
-                    .font(.system(size: 10, weight: .medium))
-                    .foregroundColor(.white.opacity(0.54))
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundColor(.white.opacity(0.60))
                 HStack(spacing: 5) {
                     Text(clientSizeText)
-                        .font(.system(size: 12, weight: .bold, design: .monospaced))
-                        .foregroundColor(.white.opacity(0.95))
+                        .font(.system(size: 12.5, weight: .bold))
+                        .monospacedDigit()
+                        .foregroundColor(.white)
                         .lineLimit(1)
                     if showPatchDelta {
                         Text(formatBytes(state.deltaDownloadBytes))
-                            .font(.system(size: 10, weight: .bold, design: .monospaced))
+                            .font(.system(size: 10.5, weight: .bold))
+                            .monospacedDigit()
                             .foregroundColor(Color(red: 0.98, green: 0.80, blue: 0.08))
                             .padding(.horizontal, 5)
                             .padding(.vertical, 1)
@@ -415,45 +526,129 @@ struct SingleServerTelemetryDockView: View {
             .frame(maxWidth: .infinity)
             .padding(.horizontal, 6)
 
-            divider
+            dockDivider(height: showTier2 ? 26 : 30)
 
             // 4. Ostatni update
-            VStack(spacing: 3) {
+            VStack(spacing: 2.5) {
                 Text("Ostatni update")
-                    .font(.system(size: 10, weight: .medium))
-                    .foregroundColor(.white.opacity(0.54))
-                Text(state.lastUpdatedText)
-                    .font(.system(size: 11.5, weight: .semibold, design: .monospaced))
-                    .foregroundColor(.white.opacity(0.88))
-                    .lineLimit(1)
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundColor(.white.opacity(0.60))
+                DateTimeValueText(raw: state.lastUpdatedText, size: 12.5, weight: .bold, color: .white)
             }
-            .frame(width: 158)
+            .frame(width: 162)
             .padding(.horizontal, 6)
 
-            divider
+            dockDivider(height: showTier2 ? 26 : 30)
 
             // 5. Klient (.app)
-            VStack(spacing: 3) {
+            VStack(spacing: 2.5) {
                 Text("Klient")
-                    .font(.system(size: 10, weight: .medium))
-                    .foregroundColor(.white.opacity(0.54))
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundColor(.white.opacity(0.60))
                 HStack(spacing: 5) {
                     Image(systemName: state.hasAppBundle ? "checkmark.shield.fill" : "exclamationmark.shield.fill")
-                        .font(.system(size: 11))
+                        .font(.system(size: 11.5))
                         .foregroundColor(state.hasAppBundle ? Color(red: 0.29, green: 0.87, blue: 0.50) : Color.orange)
                     Text(profile.appName)
-                        .font(.system(size: 11, weight: .medium, design: .monospaced))
-                        .foregroundColor(.white.opacity(0.84))
+                        .font(.system(size: 11.5, weight: .semibold))
+                        .foregroundColor(.white)
                         .lineLimit(1)
                         .truncationMode(.middle)
                 }
             }
-            .frame(width: 214)
+            .frame(width: 210)
             .padding(.horizontal, 6)
             .help(mcHelp)
         }
-        .frame(width: 832, height: 56)
+        .frame(height: tier1Height)
         .padding(.horizontal, 8)
+
+        if showTier2 {
+            Rectangle()
+                .fill(Color.white.opacity(0.11))
+                .frame(height: 1)
+
+            HStack(spacing: 12) {
+                if barbelDisplay.visible {
+                    HStack(spacing: 8) {
+                        HStack(spacing: 4) {
+                            Text("BarbelMods:")
+                                .font(.system(size: 11, weight: .semibold))
+                                .foregroundColor(.white.opacity(0.62))
+                                .lineLimit(1)
+                            Text(barbelDisplay.versionText)
+                                .font(.system(size: 11.5, weight: .bold))
+                                .monospacedDigit()
+                                .foregroundColor(.white)
+                                .lineLimit(1)
+                        }
+
+                        dockDivider(height: 13)
+
+                        HStack(spacing: 4) {
+                            Text("Ostatni update:")
+                                .font(.system(size: 11, weight: .semibold))
+                                .foregroundColor(.white.opacity(0.62))
+                                .lineLimit(1)
+                            DateTimeValueText(raw: barbelDisplay.lastUpdatedText, size: 11.5, weight: .bold, color: .white)
+                        }
+
+                        if let statusText = barbelDisplay.statusText {
+                            dockDivider(height: 13)
+                            Text(statusText)
+                                .font(.system(size: 11, weight: .bold))
+                                .foregroundColor(barbelModsToneColor(barbelDisplay.tone))
+                                .lineLimit(1)
+                                .minimumScaleFactor(0.84)
+                        }
+                    }
+                    .frame(maxWidth: .infinity, alignment: appDisplay.visible ? .leading : .center)
+                    .help(barbelDisplay.tooltip)
+                }
+
+                if barbelDisplay.visible && appDisplay.visible {
+                    dockDivider(height: 16)
+                }
+
+                if appDisplay.visible {
+                    HStack(spacing: 7) {
+                        HStack(spacing: 4) {
+                            Image(systemName: "checkmark.shield.fill")
+                                .font(.system(size: 10.5))
+                                .foregroundColor(macGameAppStatusColor(appDisplay.kind))
+                            Text("\(profile.appName):")
+                                .font(.system(size: 11, weight: .semibold))
+                                .foregroundColor(.white.opacity(0.66))
+                                .lineLimit(1)
+                                .minimumScaleFactor(0.84)
+                            Text(appDisplay.versionText)
+                                .font(.system(size: 11.5, weight: .bold))
+                                .monospacedDigit()
+                                .foregroundColor(.white)
+                                .lineLimit(1)
+                        }
+
+                        dockDivider(height: 13)
+
+                        DateTimeValueText(raw: appDisplay.lastUpdatedText, size: 11, weight: .bold, color: .white)
+
+                        dockDivider(height: 13)
+
+                        Text(appDisplay.statusText)
+                            .font(.system(size: 11, weight: .bold))
+                            .foregroundColor(macGameAppStatusColor(appDisplay.kind))
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.82)
+                    }
+                    .frame(maxWidth: .infinity, alignment: barbelDisplay.visible ? .trailing : .center)
+                    .help(appDisplay.tooltip)
+                }
+            }
+            .frame(height: 31)
+            .padding(.horizontal, 14)
+        }
+        }
+        .frame(width: 832)
         .background(
             RoundedRectangle(cornerRadius: 10)
                 .fill(Color.black.opacity(0.62))
@@ -486,6 +681,8 @@ struct SingleServerMainView: View {
     let isInstalled: Bool
     let canUninstall: Bool
     let enableBarbelMods: Bool
+    let autoUpdateGameApp: Bool
+    let gameAppUpdateStage: GameAppUpdateStage
     let transitionPhase: Int
     let transitionDirection: String?
     let enterReady: Bool
@@ -587,13 +784,13 @@ struct SingleServerMainView: View {
                             Image(nsImage: img)
                                 .resizable()
                                 .scaledToFit()
-                                .frame(height: 106)
+                                .frame(height: 94)
                                 .scaleEffect(isUltra ? 1.14 : 1.03)
                                 .shadow(color: .black.opacity(0.72), radius: 10, y: 4)
                                 .shadow(color: accentColor.opacity(0.28), radius: 10)
                         }
                     }
-                    .frame(width: 128, height: 106)
+                    .frame(width: 120, height: 94)
                     .allowsHitTesting(false)
 
                     Text(profile.title)
@@ -605,8 +802,8 @@ struct SingleServerMainView: View {
                         .padding(.top, 1)
 
                     Text(profile.subtitleLine1)
-                        .font(.system(size: 11.5, weight: .medium))
-                        .foregroundColor(.white.opacity(0.84))
+                        .font(.system(size: 12, weight: .bold))
+                        .foregroundColor(.white.opacity(0.88))
                         .padding(.top, 1)
 
                     OnlinePlayersBadgeView(count: state.onlinePlayers, isCapsule: true)
@@ -642,7 +839,7 @@ struct SingleServerMainView: View {
                     onRightTap: onRightTapMain,
                     onOpenUpdateChangelog: onOpenUpdateChangelog
                 )
-                .padding(.top, 12)
+                .padding(.top, 10)
                 .zIndex(2)
                 .scaleEffect(exitingSingle ? 0.90 : (enteringSinglePre ? 0.88 : 1.0))
                 .offset(x: elemOffsetX(mag: 32), y: elemOffsetY(exitY: 10, enterY: 14))
@@ -707,11 +904,14 @@ struct SingleServerMainView: View {
 
                 Spacer(minLength: 6)
 
-                // Bottom Wide Glass Telemetry Dock
+                // Bottom Wide Glass Telemetry Dock (2-tier when BarbelMods or .app installed)
                 SingleServerTelemetryDockView(
                     profile: profile,
                     state: state,
-                    running: running
+                    running: running,
+                    enableBarbelMods: enableBarbelMods,
+                    autoUpdateGameApp: autoUpdateGameApp,
+                    gameAppUpdateStage: gameAppUpdateStage
                 )
                 .scaleEffect(exitingSingle ? 0.94 : (enteringSinglePre ? 0.94 : 1.0))
                 .offset(x: elemOffsetX(mag: 34), y: elemOffsetY(exitY: 18, enterY: 22))
@@ -729,6 +929,9 @@ struct ServerTileView: View {
     let profile: ServerProfile
     let state: ServerRuntimeState
     let running: RunningClientBreakdown
+    let enableBarbelMods: Bool
+    let autoUpdateGameApp: Bool
+    let gameAppUpdateStage: GameAppUpdateStage
     let isSelected: Bool
     let onSelect: () -> Void
 
@@ -756,42 +959,54 @@ struct ServerTileView: View {
         return "—"
     }
 
+    private var showPatchDelta: Bool {
+        state.deltaFilesCount > 0 && state.hasClientFiles
+    }
+
     var body: some View {
+        let barbelDisplay = resolveBarbelModsDisplay(state: state, enableBarbelMods: enableBarbelMods)
+        let appDisplay = resolveMacGameAppDisplay(
+            appName: profile.appName,
+            state: state,
+            autoUpdateGameApp: autoUpdateGameApp,
+            gameAppUpdateStage: gameAppUpdateStage
+        )
+
         Button(action: onSelect) {
-            VStack(spacing: 10) {
-                VStack(spacing: 6) {
+            VStack(spacing: 6) {
+                VStack(spacing: 3) {
                     if let img = profile.isUltra
                         ? (FastAssetCache.shared.image("icon_ultra.png", maxPixel: 260) ?? FastAssetCache.shared.image("logo_ultra.png", maxPixel: 260))
                         : (FastAssetCache.shared.image("logo_long.png", maxPixel: 260) ?? FastAssetCache.shared.image("logo.png", maxPixel: 260) ?? FastAssetCache.shared.image("logo_tile.png", maxPixel: 260)) {
                         Image(nsImage: img)
                             .resizable()
                             .scaledToFit()
-                            .frame(width: 96, height: 96)
-                            .scaleEffect(profile.isUltra ? 1.16 : 1.0)
+                            .frame(width: 66, height: 66)
+                            .scaleEffect(profile.isUltra ? 1.15 : 1.0)
                             .shadow(color: .black.opacity(0.65), radius: 5, y: 3)
                     }
 
                     Text(profile.title)
-                        .font(.system(size: 17, weight: .heavy))
+                        .font(.system(size: 16.5, weight: .heavy))
                         .foregroundColor(accentColor)
 
                     VStack(spacing: 2) {
                         Text(profile.subtitleLine1)
-                            .font(.system(size: 11.5, weight: .medium))
-                            .foregroundColor(.white.opacity(0.85))
+                            .font(.system(size: 11.5, weight: .bold))
+                            .foregroundColor(.white.opacity(0.88))
                             .multilineTextAlignment(.center)
                             .fixedSize(horizontal: false, vertical: true)
                         OnlinePlayersBadgeView(count: state.onlinePlayers, isCapsule: false)
                     }
                 }
-                .padding(.top, 6)
+                .padding(.top, 2)
 
                 Rectangle()
                     .fill(Color.white.opacity(0.14))
                     .frame(height: 1)
-                    .padding(.vertical, 2)
+                    .padding(.vertical, 1)
 
-                VStack(spacing: 8) {
+                VStack(spacing: 6) {
                     TileInfoRow(
                         label: "Status",
                         value: statusInfo.text,
@@ -806,28 +1021,22 @@ struct ServerTileView: View {
                     )
 
                     TileInfoRow(
-                        label: "Rozmiar klienta",
-                        value: clientSizeText
+                        label: showPatchDelta ? "Rozmiar / Patch" : "Rozmiar klienta",
+                        value: clientSizeText,
+                        badgeText: showPatchDelta ? formatBytes(state.deltaDownloadBytes) : nil
                     )
-
-                    if state.deltaFilesCount > 0 && state.hasClientFiles {
-                        TileInfoRow(
-                            label: "Do pobrania",
-                            value: formatBytes(state.deltaDownloadBytes),
-                            valueColor: .yellow
-                        )
-                    }
 
                     TileInfoRow(
                         label: "Ostatni update",
                         value: state.lastUpdatedText,
-                        valueColor: .white.opacity(0.78)
+                        valueColor: .white,
+                        isDateTime: true
                     )
 
                     if running.total > 0 {
                         let isCleanOnly = (running.modded == 0 && running.clean > 0)
                         let mcColor: Color = isCleanOnly ? .white : accentColor
-                        VStack(spacing: 5) {
+                        VStack(spacing: 4) {
                             TileInfoRow(
                                 label: "Otwarte MC",
                                 value: formatWindowsCount(running.total),
@@ -843,15 +1052,16 @@ struct ServerTileView: View {
                                             .fill(accentColor)
                                             .frame(width: 5, height: 5)
                                         Text(running.clean > 0 ? "Mody:" : "BarbelMods:")
-                                            .font(.system(size: 9.8, weight: .medium))
+                                            .font(.system(size: 10, weight: .medium))
                                             .foregroundColor(.white.opacity(0.68))
                                             .lineLimit(1)
                                         Text("\(running.modded)")
-                                            .font(.system(size: 10.2, weight: .bold, design: .monospaced))
+                                            .font(.system(size: 10.5, weight: .bold))
+                                            .monospacedDigit()
                                             .foregroundColor(accentColor)
                                     }
-                                    .padding(.horizontal, 7)
-                                    .padding(.vertical, 3)
+                                    .padding(.horizontal, 6)
+                                    .padding(.vertical, 2.5)
                                     .frame(maxWidth: .infinity)
                                     .background(accentColor.opacity(0.12))
                                     .overlay(
@@ -867,15 +1077,16 @@ struct ServerTileView: View {
                                             .fill(Color.white)
                                             .frame(width: 5, height: 5)
                                         Text(running.modded > 0 ? "Czysty:" : "Czysty klient:")
-                                            .font(.system(size: 9.8, weight: .medium))
+                                            .font(.system(size: 10, weight: .medium))
                                             .foregroundColor(.white.opacity(0.74))
                                             .lineLimit(1)
                                         Text("\(running.clean)")
-                                            .font(.system(size: 10.2, weight: .bold, design: .monospaced))
+                                            .font(.system(size: 10.5, weight: .bold))
+                                            .monospacedDigit()
                                             .foregroundColor(.white)
                                     }
-                                    .padding(.horizontal, 7)
-                                    .padding(.vertical, 3)
+                                    .padding(.horizontal, 6)
+                                    .padding(.vertical, 2.5)
                                     .frame(maxWidth: .infinity)
                                     .background(Color.white.opacity(0.10))
                                     .overlay(
@@ -889,25 +1100,111 @@ struct ServerTileView: View {
                     }
                 }
 
-                Spacer(minLength: 6)
+                if barbelDisplay.visible {
+                    VStack(spacing: 5.5) {
+                        Rectangle()
+                            .fill(Color.white.opacity(0.12))
+                            .frame(height: 1)
+                            .padding(.bottom, 1)
 
-                HStack(spacing: 5) {
-                    Image(systemName: "checkmark.shield.fill")
-                        .font(.system(size: 10))
-                        .foregroundColor(state.hasAppBundle ? .green : .orange)
-                    Text(profile.appName)
-                        .font(.system(size: 10, design: .monospaced))
-                        .foregroundColor(.white.opacity(0.65))
-                        .lineLimit(1)
-                        .minimumScaleFactor(0.82)
+                        HStack(spacing: 4) {
+                            Text("BarbelMods")
+                                .font(.system(size: 12, weight: .semibold))
+                                .foregroundColor(.white.opacity(0.62))
+                                .lineLimit(1)
+                            Spacer(minLength: 4)
+                            Text(barbelDisplay.versionText)
+                                .font(.system(size: 12.5, weight: .bold))
+                                .monospacedDigit()
+                                .foregroundColor(.white)
+                                .lineLimit(1)
+                        }
+
+                        HStack(spacing: 4) {
+                            Text("Ostatni update")
+                                .font(.system(size: 12, weight: .semibold))
+                                .foregroundColor(.white.opacity(0.62))
+                                .lineLimit(1)
+                            Spacer(minLength: 4)
+                            DateTimeValueText(raw: barbelDisplay.lastUpdatedText, size: 12.5, weight: .bold, color: .white)
+                        }
+
+                        if let statusText = barbelDisplay.statusText {
+                            HStack(spacing: 4) {
+                                Text("Status")
+                                    .font(.system(size: 11.5, weight: .semibold))
+                                    .foregroundColor(.white.opacity(0.56))
+                                    .lineLimit(1)
+                                Spacer(minLength: 4)
+                                Text(statusText)
+                                    .font(.system(size: 11.5, weight: .bold))
+                                    .foregroundColor(barbelModsToneColor(barbelDisplay.tone))
+                                    .lineLimit(1)
+                                    .minimumScaleFactor(0.82)
+                            }
+                        }
+                    }
+                    .padding(.top, 1)
+                    .help(barbelDisplay.tooltip)
                 }
-                .padding(.horizontal, 8)
-                .padding(.vertical, 5)
-                .frame(maxWidth: .infinity)
-                .background(Color.black.opacity(0.38))
-                .cornerRadius(6)
+
+                Spacer(minLength: 3)
+
+                if appDisplay.visible {
+                    VStack(spacing: 2.5) {
+                        HStack(spacing: 4) {
+                            Image(systemName: "checkmark.shield.fill")
+                                .font(.system(size: 10.5))
+                                .foregroundColor(macGameAppStatusColor(appDisplay.kind))
+                            Text(profile.appName)
+                                .font(.system(size: 10.5, weight: .semibold))
+                                .foregroundColor(.white.opacity(0.82))
+                                .lineLimit(1)
+                                .minimumScaleFactor(0.80)
+                            Spacer(minLength: 4)
+                            Text(appDisplay.statusText)
+                                .font(.system(size: 10, weight: .bold))
+                                .foregroundColor(macGameAppStatusColor(appDisplay.kind))
+                                .lineLimit(1)
+                                .minimumScaleFactor(0.76)
+                        }
+
+                        HStack(spacing: 4) {
+                            Text(appDisplay.versionText)
+                                .font(.system(size: 11, weight: .bold))
+                                .monospacedDigit()
+                                .foregroundColor(.white)
+                                .lineLimit(1)
+                            Spacer(minLength: 4)
+                            DateTimeValueText(raw: appDisplay.lastUpdatedText, size: 10.5, weight: .bold, color: .white)
+                        }
+                    }
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 5)
+                    .frame(maxWidth: .infinity)
+                    .background(Color.black.opacity(0.38))
+                    .cornerRadius(6)
+                    .help(appDisplay.tooltip)
+                } else {
+                    HStack(spacing: 5) {
+                        Image(systemName: "checkmark.shield.fill")
+                            .font(.system(size: 10.5))
+                            .foregroundColor(.orange)
+                        Text(profile.appName)
+                            .font(.system(size: 10.5, weight: .semibold))
+                            .foregroundColor(.white.opacity(0.72))
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.82)
+                    }
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 5)
+                    .frame(maxWidth: .infinity)
+                    .background(Color.black.opacity(0.38))
+                    .cornerRadius(6)
+                }
             }
-            .padding(14)
+            .padding(.horizontal, 13)
+            .padding(.vertical, 10)
             .frame(width: 256)
             .frame(maxHeight: .infinity)
             .background(

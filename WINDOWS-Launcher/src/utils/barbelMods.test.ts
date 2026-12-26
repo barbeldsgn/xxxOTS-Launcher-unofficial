@@ -4,6 +4,7 @@ import {
   BARBEL_MODS_PROTECTION_PATTERNS,
   CURRENT_PROTECTION_RULES_VERSION,
   canStartUpdateForServer,
+  compareSemver,
   computeBarbelModsDiff,
   ensureBarbelModsProtectionRules,
   formatBarbelModsServerList,
@@ -15,7 +16,9 @@ import {
   migrateProtectionRulesV4,
   normalizeBarbelModsRelPath,
   removeBarbelModsProtectionRules,
+  resolveBarbelModsDisplay,
   resolveBarbelModsSettingsMigration,
+  resolveLauncherStatusDisplay,
   shouldRemoveSharedBarbelModsProtection,
   type BarbelModsManifestEntry,
   type LocalFileSnapshot,
@@ -280,5 +283,163 @@ describe('Per-server BarbelMods settings (Long ON, ULTRA OFF) & cleanup policy',
     assert.equal(formatBarbelModsServerList(['long']), 'XXXOTS Long');
     assert.equal(formatBarbelModsServerList(['ultra']), 'XXXOTS ULTRA');
     assert.equal(formatBarbelModsServerList(['long', 'ultra']), 'XXXOTS Long i XXXOTS ULTRA');
+  });
+});
+
+describe('BarbelMods & Launcher main-screen status display resolvers', () => {
+  it('compares semantic versions with or without v-prefix', () => {
+    assert.equal(compareSemver('v1.2.0', '1.1.9'), 1);
+    assert.equal(compareSemver('1.1.0', 'v1.1.0'), 0);
+    assert.equal(compareSemver('0.0.1', '0.0.2'), -1);
+  });
+
+  it('hides BarbelMods section completely when disabled and not installed on disk', () => {
+    const disp = resolveBarbelModsDisplay(
+      {
+        barbelModsInstalledVersion: null,
+        barbelModsLastUpdatedText: '—',
+        barbelModsHasFiles: false,
+        barbelModsRemoteVersion: '0.0.1',
+        barbelModsDeltaFilesCount: 0,
+        barbelModsStaleCount: 0,
+        barbelModsError: null,
+        isChecking: false,
+      },
+      false
+    );
+    assert.equal(disp.visible, false);
+  });
+
+  it('shows skipped+disabled status when BarbelMods is disabled while installed on disk', () => {
+    const newerRemote = resolveBarbelModsDisplay(
+      {
+        barbelModsInstalledVersion: '0.0.1',
+        barbelModsLastUpdatedText: '2026-12-19 18:45',
+        barbelModsHasFiles: true,
+        barbelModsRemoteVersion: '0.0.2',
+        barbelModsDeltaFilesCount: 0,
+        barbelModsStaleCount: 0,
+        barbelModsError: null,
+        isChecking: false,
+      },
+      false
+    );
+    assert.equal(newerRemote.visible, true);
+    assert.equal(newerRemote.versionText, 'v0.0.1');
+    assert.equal(newerRemote.lastUpdatedText, '2026-12-19 18:45');
+    assert.equal(newerRemote.statusText, 'Pominięty · wyłączony');
+    assert.equal(newerRemote.tone, 'warning');
+
+    const sameRemote = resolveBarbelModsDisplay(
+      {
+        barbelModsInstalledVersion: '0.0.1',
+        barbelModsLastUpdatedText: '2026-12-19 18:45',
+        barbelModsHasFiles: true,
+        barbelModsRemoteVersion: '0.0.1',
+        barbelModsDeltaFilesCount: 0,
+        barbelModsStaleCount: 0,
+        barbelModsError: null,
+        isChecking: false,
+      },
+      false
+    );
+    assert.equal(sameRemote.visible, true);
+    assert.equal(sameRemote.statusText, 'Wyłączony · lokalne');
+    assert.equal(sameRemote.tone, 'muted');
+  });
+
+  it('shows clean version+date with no status clutter when enabled & up-to-date, and flags errors/updates', () => {
+    const upToDate = resolveBarbelModsDisplay(
+      {
+        barbelModsInstalledVersion: '0.0.1',
+        barbelModsLastUpdatedText: '2026-12-19 20:10',
+        barbelModsHasFiles: true,
+        barbelModsRemoteVersion: '0.0.1',
+        barbelModsDeltaFilesCount: 0,
+        barbelModsStaleCount: 0,
+        barbelModsError: null,
+        isChecking: false,
+      },
+      true
+    );
+    assert.equal(upToDate.visible, true);
+    assert.equal(upToDate.versionText, 'v0.0.1');
+    assert.equal(upToDate.lastUpdatedText, '2026-12-19 20:10');
+    assert.equal(upToDate.statusText, null);
+
+    const errored = resolveBarbelModsDisplay(
+      {
+        barbelModsInstalledVersion: '0.0.1',
+        barbelModsLastUpdatedText: '2026-12-19 20:10',
+        barbelModsHasFiles: true,
+        barbelModsRemoteVersion: null,
+        barbelModsDeltaFilesCount: 0,
+        barbelModsStaleCount: 0,
+        barbelModsError: 'Timeout',
+        isChecking: false,
+      },
+      true
+    );
+    assert.equal(errored.statusText, 'Pominięty (błąd)');
+    assert.equal(errored.tone, 'danger');
+
+    const missing = resolveBarbelModsDisplay(
+      {
+        barbelModsInstalledVersion: null,
+        barbelModsLastUpdatedText: '—',
+        barbelModsHasFiles: false,
+        barbelModsRemoteVersion: '0.0.1',
+        barbelModsDeltaFilesCount: 74,
+        barbelModsStaleCount: 0,
+        barbelModsError: null,
+        isChecking: false,
+      },
+      true
+    );
+    assert.equal(missing.visible, true);
+    assert.equal(missing.versionText, 'brak');
+    assert.equal(missing.statusText, 'Do pobrania');
+  });
+
+  it('resolves Launcher bottom-bar status: Aktualny, Pominięto, Zatrzymano, Pominięto i zatrzymano', () => {
+    const ok = resolveLauncherStatusDisplay({
+      autoCheckLauncherUpdates: true,
+      currentVersion: '1.1.0',
+      availableUpdateVersion: null,
+      skippedLauncherVersion: null,
+    });
+    assert.equal(ok.kind, 'upToDate');
+    assert.equal(ok.label, 'Aktualny');
+    assert.equal(ok.showUpdateButton, false);
+
+    const skipped = resolveLauncherStatusDisplay({
+      autoCheckLauncherUpdates: true,
+      currentVersion: '1.1.0',
+      availableUpdateVersion: '1.2.0',
+      skippedLauncherVersion: '1.2.0',
+    });
+    assert.equal(skipped.kind, 'skipped');
+    assert.equal(skipped.label, 'Pominięto');
+    assert.equal(skipped.showUpdateButton, true);
+
+    const stopped = resolveLauncherStatusDisplay({
+      autoCheckLauncherUpdates: false,
+      currentVersion: '1.1.0',
+      availableUpdateVersion: null,
+      skippedLauncherVersion: null,
+    });
+    assert.equal(stopped.kind, 'stopped');
+    assert.equal(stopped.label, 'Zatrzymano');
+    assert.equal(stopped.showUpdateButton, false);
+
+    const skippedStopped = resolveLauncherStatusDisplay({
+      autoCheckLauncherUpdates: false,
+      currentVersion: '1.1.0',
+      availableUpdateVersion: null,
+      skippedLauncherVersion: '1.2.0',
+    });
+    assert.equal(skippedStopped.kind, 'skippedAndStopped');
+    assert.equal(skippedStopped.label, 'Pominięto i zatrzymano');
+    assert.equal(skippedStopped.showUpdateButton, false);
   });
 });

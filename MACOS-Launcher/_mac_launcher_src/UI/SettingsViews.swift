@@ -379,7 +379,7 @@ struct SettingsTabButton: View {
                 .font(.system(size: 11.5, weight: isActive ? .bold : .medium))
             if let count = badgeCount, count > 0 {
                 Text("\(count)")
-                    .font(.system(size: 9.5, weight: .bold, design: .monospaced))
+                    .font(.system(size: 9.5, weight: .bold))
                     .padding(.horizontal, 5)
                     .padding(.vertical, 1)
                     .background(
@@ -708,7 +708,7 @@ struct InlineOptionsView: View {
                     .lineLimit(1)
                 if let subtitlePill = subtitlePill, !subtitlePill.isEmpty {
                     Text(subtitlePill)
-                        .font(.system(size: 8.8, weight: .medium, design: .monospaced))
+                        .font(.system(size: 8.8, weight: .medium))
                         .foregroundColor(.white.opacity(0.78))
                         .lineLimit(1)
                         .padding(.horizontal, 6)
@@ -723,7 +723,7 @@ struct InlineOptionsView: View {
                 Spacer(minLength: 4)
                 if let badge = badge, !badge.isEmpty {
                     Text(badge)
-                        .font(.system(size: 9.0, weight: .medium, design: .monospaced))
+                        .font(.system(size: 9.0, weight: .medium))
                         .foregroundColor(accentColor.opacity(0.78))
                         .lineLimit(1)
                         .padding(.horizontal, 6)

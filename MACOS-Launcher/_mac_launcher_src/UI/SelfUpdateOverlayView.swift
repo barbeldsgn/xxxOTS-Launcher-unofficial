@@ -140,12 +140,12 @@ private struct SelfUpdateWideProgressBarView: View {
                 ZStack {
                     VStack(spacing: 1.5) {
                         Text("\(percent)%")
-                            .font(.system(size: 19, weight: .heavy, design: .rounded))
+                            .font(.system(size: 19, weight: .heavy))
                             .monospacedDigit()
                             .foregroundColor(.white)
                         if isDownloadingStage && speedMBps > 0.05 {
                             Text(String(format: "%.1f MB/s", speedMBps))
-                                .font(.system(size: 10.5, weight: .semibold, design: .monospaced))
+                                .font(.system(size: 10.5, weight: .semibold))
                                 .monospacedDigit()
                                 .foregroundColor(Color(white: 0.92))
                         }
@@ -589,7 +589,7 @@ struct LauncherSelfUpdateOverlayView: View {
                     .font(.system(size: 15, weight: .bold))
                     .foregroundColor(.white.opacity(0.94))
                 Text("XXXOTS Launcher • v\(Tuning.currentLauncherVersion)")
-                    .font(.system(size: 11, weight: .medium, design: .monospaced))
+                    .font(.system(size: 11, weight: .medium))
                     .foregroundColor(.white.opacity(0.50))
             }
         }
@@ -969,7 +969,7 @@ struct LauncherSelfUpdateOverlayView: View {
                 .font(.system(size: 13.5, weight: .bold))
                 .foregroundColor(completedBorderColor)
             Text("\(restartCountdown)...")
-                .font(.system(size: 16, weight: .black, design: .rounded))
+                .font(.system(size: 16, weight: .black))
                 .monospacedDigit()
                 .foregroundColor(.white)
                 .scaleEffect(countdownPop && animOn ? 1.28 : 1.0)
@@ -1080,7 +1080,7 @@ struct LauncherSelfUpdateOverlayView: View {
             .cornerRadius(4)
 
         Text("v\(info.currentVersion)  →  v\(info.version)")
-            .font(.system(size: 14, weight: .bold, design: .monospaced))
+            .font(.system(size: 14, weight: .bold))
             .foregroundColor(.white)
             .shadow(color: .black.opacity(0.92), radius: 3, y: 1)
 

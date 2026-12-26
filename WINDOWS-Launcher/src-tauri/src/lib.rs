@@ -8,8 +8,9 @@ mod windows_ops;
 
 use barbel_mods::{
     BarbelModsManifestJson, cleanup_barbel_mods_for_server, compute_barbel_mods_diff,
-    fetch_barbel_mods_manifest, has_barbel_mods_artifacts, load_local_barbel_state,
-    remove_local_barbel_state, run_barbel_mods_sync, save_local_barbel_state,
+    fetch_barbel_mods_manifest, has_barbel_mods_artifacts, has_barbel_mods_installed_files,
+    load_local_barbel_state, remove_local_barbel_state, run_barbel_mods_sync,
+    save_local_barbel_state,
 };
 use chrono::Local;
 use models::{
@@ -112,9 +113,11 @@ impl SharedRuntime {
             }
         }
 
-        if !launched_from_game_exit && meta.skipped_launcher_version.is_some() {
-            meta.skipped_launcher_version = None;
-            meta_changed = true;
+        if let Some(ref skipped) = meta.skipped_launcher_version {
+            if self_update::compare_semver(skipped, current_ver) != std::cmp::Ordering::Greater {
+                meta.skipped_launcher_version = None;
+                meta_changed = true;
+            }
         }
 
         if meta_changed {
@@ -130,8 +133,14 @@ impl SharedRuntime {
             st.last_updated_text = updated_at;
             st.has_client_files = dir.join("init.lua").is_file();
             st.has_executable = dir.join(prof.default_executable).is_file();
+            st.barbel_mods_has_files =
+                has_barbel_mods_installed_files(&dir, &portable_root, prof.id);
             if let Some(bm_state) = load_local_barbel_state(&portable_root, prof.id) {
                 st.barbel_mods_installed_version = Some(bm_state.version);
+                st.barbel_mods_last_updated_text = bm_state
+                    .updated_at
+                    .filter(|s| !s.trim().is_empty())
+                    .unwrap_or_else(|| "—".to_string());
                 st.barbel_mods_wiki_date = bm_state.wiki_generated;
             }
             st.recompute_needs_update();
@@ -855,6 +864,11 @@ async fn refresh_all(app: AppHandle, state: State<'_, Arc<SharedRuntime>>) -> Re
         .map(|s| s.clone())
         .unwrap_or_default();
     let any_barbel_enabled = settings_snapshot.any_barbel_mods_enabled();
+    let any_barbel_installed = PROFILES.iter().any(|p| {
+        let dir = rt.folder_for(p.id);
+        has_barbel_mods_installed_files(&dir, &rt.portable_root, p.id)
+    });
+    let should_fetch_barbel_manifest = any_barbel_enabled || any_barbel_installed;
 
     // Fetch live online player counts asynchronously in parallel without blocking manifest refresh
     {
@@ -867,15 +881,16 @@ async fn refresh_all(app: AppHandle, state: State<'_, Arc<SharedRuntime>>) -> Re
     }
 
     // Fetch shared BarbelMods manifest asynchronously in parallel with server config refreshes
+    // (also fetched passively when disabled-but-installed so UI can show skipped status accurately)
     let (bm_tx, bm_rx) =
         tokio::sync::watch::channel::<Option<(Option<BarbelModsManifestJson>, Option<String>)>>(
-            if any_barbel_enabled {
+            if should_fetch_barbel_manifest {
                 None
             } else {
                 Some((None, None))
             },
         );
-    if any_barbel_enabled {
+    if should_fetch_barbel_manifest {
         let app_bm = app.clone();
         let rt_bm = rt.clone();
         tokio::spawn(async move {
@@ -887,10 +902,12 @@ async fn refresh_all(app: AppHandle, state: State<'_, Arc<SharedRuntime>>) -> Re
                     (Some(m), None)
                 }
                 Err(err) => {
-                    rt_bm.push_log_internal(
-                        Some(&app_bm),
-                        format!("OSTRZEŻENIE [BarbelMods]: {}", err),
-                    );
+                    if any_barbel_enabled {
+                        rt_bm.push_log_internal(
+                            Some(&app_bm),
+                            format!("OSTRZEŻENIE [BarbelMods]: {}", err),
+                        );
+                    }
                     let cached = rt_bm
                         .remote_barbel_manifest
                         .lock()
@@ -993,6 +1010,16 @@ async fn refresh_all(app: AppHandle, state: State<'_, Arc<SharedRuntime>>) -> Re
 
                     // Independent BarbelMods SHA-256 diff — runs per server when enabled, even when Naroxx client is up to date!
                     let local_bm = load_local_barbel_state(&rt_c.portable_root, prof_copy.id);
+                    let has_bm_files = has_barbel_mods_installed_files(
+                        &dest_root,
+                        &rt_c.portable_root,
+                        prof_copy.id,
+                    );
+                    let bm_last_updated = local_bm
+                        .as_ref()
+                        .and_then(|s| s.updated_at.clone())
+                        .filter(|s| !s.trim().is_empty())
+                        .unwrap_or_else(|| "—".to_string());
                     let mut bm_delta_count = 0usize;
                     let mut bm_delta_bytes = 0u64;
                     let mut bm_stale_count = 0usize;
@@ -1054,6 +1081,8 @@ async fn refresh_all(app: AppHandle, state: State<'_, Arc<SharedRuntime>>) -> Re
                     st.official_delta_files_count = official_delta_count;
                     st.official_delta_download_bytes = official_delta_bytes;
                     st.barbel_mods_installed_version = local_bm.map(|s| s.version);
+                    st.barbel_mods_last_updated_text = bm_last_updated;
+                    st.barbel_mods_has_files = has_bm_files;
                     st.barbel_mods_remote_version = bm_remote_version.clone();
                     st.barbel_mods_wiki_date = bm_wiki_date;
                     st.barbel_mods_delta_files_count = bm_delta_count;
@@ -1452,6 +1481,11 @@ async fn run_update_internal(
         let mut bm_downloaded = 0u64;
         let initial_bm_state = load_local_barbel_state(&rt.portable_root, &sid);
         let mut bm_version_after: Option<String> = initial_bm_state.as_ref().map(|s| s.version.clone());
+        let mut bm_updated_at_after: String = initial_bm_state
+            .as_ref()
+            .and_then(|s| s.updated_at.clone())
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or_else(|| "—".to_string());
         let mut bm_wiki_after: Option<String> = initial_bm_state
             .as_ref()
             .and_then(|s| s.wiki_generated.clone());
@@ -1520,6 +1554,11 @@ async fn run_update_internal(
                             bm_removed = bm_stats.removed_files;
                             bm_downloaded = bm_stats.downloaded_bytes;
                             bm_version_after = Some(next_bm_state.version.clone());
+                            bm_updated_at_after = next_bm_state
+                                .updated_at
+                                .clone()
+                                .filter(|s| !s.trim().is_empty())
+                                .unwrap_or_else(|| "—".to_string());
                             bm_wiki_after = next_bm_state.wiki_generated.clone();
                             rt.push_log_internal(
                                 Some(&app),
@@ -1600,6 +1639,9 @@ async fn run_update_internal(
         st.official_delta_files_count = 0;
         st.official_delta_download_bytes = 0;
         st.barbel_mods_installed_version = bm_version_after.clone();
+        st.barbel_mods_last_updated_text = bm_updated_at_after;
+        st.barbel_mods_has_files =
+            has_barbel_mods_installed_files(&dest_root, &rt.portable_root, &sid);
         if bm_version_after.is_some() {
             st.barbel_mods_remote_version = bm_version_after;
         }
@@ -1888,6 +1930,8 @@ async fn uninstall_server(
     st.has_client_files = false;
     st.has_executable = false;
     st.barbel_mods_installed_version = None;
+    st.barbel_mods_last_updated_text = "—".to_string();
+    st.barbel_mods_has_files = false;
     st.barbel_mods_stale_count = 0;
     st.barbel_mods_error = None;
     if bm_enabled_for_server {
@@ -2280,6 +2324,8 @@ async fn disable_barbel_mods_and_cleanup(
             .unwrap_or_else(|| ServerRuntimeState::initial(prof));
         if remove_files {
             st.barbel_mods_installed_version = None;
+            st.barbel_mods_last_updated_text = "—".to_string();
+            st.barbel_mods_has_files = false;
         }
         st.barbel_mods_delta_files_count = 0;
         st.barbel_mods_delta_download_bytes = 0;

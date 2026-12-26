@@ -136,12 +136,12 @@ struct ExeProgressBarView: View {
                 ZStack {
                     VStack(spacing: 1) {
                         Text("\(percent)%")
-                            .font(.system(size: 16, weight: .heavy, design: .rounded))
+                            .font(.system(size: 16, weight: .heavy))
                             .monospacedDigit()
                             .foregroundColor(.white)
                         if speedMBps > 0.05 {
                             Text(String(format: "%.1f MB/s", speedMBps))
-                                .font(.system(size: 9.5, weight: .semibold, design: .monospaced))
+                                .font(.system(size: 9.5, weight: .semibold))
                                 .monospacedDigit()
                                 .foregroundColor(Color(white: 0.90))
                         }
@@ -930,7 +930,7 @@ struct MainActionButtonView: View {
                                 Image(systemName: "arrow.down.circle.fill")
                                     .font(.system(size: 9.2, weight: .bold))
                                 Text(state.deltaDownloadBytes > 0 ? formatBytes(state.deltaDownloadBytes) : "Aktualizacja")
-                                    .font(.system(size: 9.8, weight: .heavy, design: .monospaced))
+                                    .font(.system(size: 9.8, weight: .heavy))
                                     .lineLimit(1)
                             }
                             .foregroundColor(.black)
@@ -995,7 +995,7 @@ struct MainActionButtonView: View {
 
                     if let sub = drawerSubText {
                         Text(sub)
-                            .font(.system(size: 10.2, weight: .semibold, design: .monospaced))
+                            .font(.system(size: 10.2, weight: .semibold))
                             .foregroundColor(
                                 isUpdateLockedByRunningClient
                                     ? Color(red: 1.0, green: 0.80, blue: 0.48)

@@ -344,7 +344,12 @@ extension LauncherModel {
             let local = self.loadLocalState(for: p)
             let localBarbel = self.loadBarbelModsLocalState(for: p)
             let curFolder = self.folderURL(for: p)
-            let hasApp = fm.fileExists(atPath: curFolder.appendingPathComponent(p.appName).path)
+            let hasBarbelFilesNow = self.hasBarbelModsInstalledFiles(for: p, destRoot: curFolder)
+            let barbelUpdatedNow = (localBarbel?.updatedAt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false)
+                ? localBarbel!.updatedAt
+                : "—"
+            let localAppInfoNow = self.resolveLocalGameAppInfo(for: p, destRoot: curFolder)
+            let hasApp = localAppInfoNow.hasBundle
             let hasInit = fm.fileExists(atPath: curFolder.appendingPathComponent("init.lua").path)
 
             DispatchQueue.main.async {
@@ -355,6 +360,10 @@ extension LauncherModel {
                 st.hasAppBundle = hasApp
                 st.hasClientFiles = hasInit
                 st.barbelModsInstalledVersion = localBarbel?.version
+                st.barbelModsLastUpdatedText = barbelUpdatedNow
+                st.barbelModsHasFiles = hasBarbelFilesNow
+                st.gameAppInstalledVersion = localAppInfoNow.version
+                st.gameAppLastUpdatedText = localAppInfoNow.updatedAt
                 self.states[p.id] = st
             }
 
@@ -410,11 +419,15 @@ extension LauncherModel {
 
                 // Niezależne sprawdzanie SHA-256 BarbelMods — również wtedy, gdy oficjalny klient Naroxx jest już aktualny!
                 let barbelEnabled = self.currentOptions().isBarbelModsEnabled(for: p.id)
+                let hasBarbelFiles = self.hasBarbelModsInstalledFiles(for: p, destRoot: destRoot)
+                let barbelUpdatedAt = (localBarbel?.updatedAt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false)
+                    ? localBarbel!.updatedAt
+                    : "—"
                 var barbelDeltaCount = 0
                 var barbelDeltaBytes: Int64 = 0
                 var barbelStaleCount = 0
                 var barbelRemoteVer: String? = nil
-                var barbelWikiDate: String? = nil
+                var barbelWikiDate: String? = localBarbel?.wikiGenerated
                 var barbelErr: String? = nil
 
                 if barbelEnabled {
@@ -435,9 +448,19 @@ extension LauncherModel {
                         barbelErr = error.localizedDescription
                         self.log("OSTRZEŻENIE BarbelMods (\(p.title)): \(error.localizedDescription)")
                     }
+                } else if hasBarbelFiles || localBarbel != nil {
+                    // Pasywny odczyt manifestu tylko do wyświetlenia statusu (Pominięty · wyłączony) — bez modyfikowania delty
+                    if let bm = try? self.fetchBarbelModsManifest(forceRefresh: false, allowWhenCancelled: true) {
+                        barbelRemoteVer = bm.version
+                        if let wd = bm.wikiGenerated, !wd.isEmpty {
+                            barbelWikiDate = wd
+                        }
+                    }
                 }
 
+                let localAppInfo = self.resolveLocalGameAppInfo(for: p, destRoot: destRoot)
                 var gameAppNeedsUpdate = false
+                var gameAppHasRemoteUpdate = false
                 var gameAppDeltaBytes: Int64 = 0
                 var gameAppRemoteVer: String? = nil
 
@@ -449,6 +472,7 @@ extension LauncherModel {
                         let installedSha = meta.installedTemplateSha256[p.id]?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() ?? ""
                         if !expectedSha.isEmpty && (installedSha != expectedSha || !hasBundle) {
                             gameAppNeedsUpdate = true
+                            gameAppHasRemoteUpdate = true
                             let fmCheck = FileManager.default
                             let alreadyCachedZip: Bool = {
                                 guard fmCheck.fileExists(atPath: self.cachedTemplateZipURL.path),
@@ -458,6 +482,17 @@ extension LauncherModel {
                                 return localZipSha.lowercased() == expectedSha
                             }()
                             gameAppDeltaBytes = alreadyCachedZip ? 0 : max(0, gm.templateSize ?? 0)
+                        }
+                    }
+                } else if !self.currentOptions().autoUpdateGameApp, hasBundle {
+                    // Pasywne sprawdzenie wersji .app gdy auto-aktualizacja jest zatrzymana (bez wywoływania aktualizacji)
+                    if let gm = self.fetchRemoteClientManifest(forceRefresh: false, allowWhenCancelled: true, ignoreAutoUpdateToggle: true) {
+                        gameAppRemoteVer = gm.version
+                        let expectedSha = gm.templateSha256.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+                        let meta = self.readMacMeta()
+                        let installedSha = meta.installedTemplateSha256[p.id]?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() ?? ""
+                        if !expectedSha.isEmpty && installedSha != expectedSha {
+                            gameAppHasRemoteUpdate = true
                         }
                     }
                 }
@@ -479,11 +514,16 @@ extension LauncherModel {
                     st.barbelModsDeltaDownloadBytes = barbelDeltaBytes
                     st.barbelModsStaleCount = barbelStaleCount
                     st.barbelModsInstalledVersion = localBarbel?.version
+                    st.barbelModsLastUpdatedText = barbelUpdatedAt
+                    st.barbelModsHasFiles = hasBarbelFiles
                     st.barbelModsRemoteVersion = barbelRemoteVer
                     st.barbelModsWikiDate = barbelWikiDate
                     st.barbelModsError = barbelErr
                     st.gameAppNeedsUpdate = gameAppNeedsUpdate
+                    st.gameAppHasRemoteUpdate = gameAppHasRemoteUpdate
                     st.gameAppDeltaDownloadBytes = gameAppDeltaBytes
+                    st.gameAppInstalledVersion = localAppInfo.version
+                    st.gameAppLastUpdatedText = localAppInfo.updatedAt
                     st.gameAppRemoteVersion = gameAppRemoteVer
                     st.deltaFilesCount = totalDeltaCount
                     st.deltaDownloadBytes = totalDeltaBytes

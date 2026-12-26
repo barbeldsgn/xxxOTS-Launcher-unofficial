@@ -390,3 +390,214 @@ export function formatBarbelModsServerList(serverIds: readonly ServerId[]): stri
   if (names.length === 2) return `${names[0]} i ${names[1]}`;
   return names[0] ?? 'XXXOTS';
 }
+
+export function compareSemver(a: string, b: string): number {
+  const parse = (raw: string): number[] => {
+    const clean = raw.trim().replace(/^v/i, '').split('-')[0] ?? '';
+    return clean.split('.').map((part) => {
+      const n = Number.parseInt(part, 10);
+      return Number.isFinite(n) ? n : 0;
+    });
+  };
+  const pa = parse(a);
+  const pb = parse(b);
+  const maxLen = Math.max(pa.length, pb.length, 3);
+  for (let i = 0; i < maxLen; i += 1) {
+    const va = pa[i] ?? 0;
+    const vb = pb[i] ?? 0;
+    if (va !== vb) return va > vb ? 1 : -1;
+  }
+  return 0;
+}
+
+export type BarbelModsDisplayTone = 'neutral' | 'info' | 'warning' | 'danger' | 'muted';
+
+export interface BarbelModsDisplayState {
+  visible: boolean;
+  versionText: string;
+  lastUpdatedText: string;
+  statusText: string | null;
+  tone: BarbelModsDisplayTone;
+  tooltip: string;
+}
+
+/**
+ * Resolves visibility, version/date labels, and conditional status text for the BarbelMods
+ * section on the main launcher screen (2-server tile and 1-server bottom dock).
+ *
+ * Rules:
+ * - Hidden completely when disabled AND no BarbelMods files/version exist on disk.
+ * - When disabled BUT installed on disk: always shows status (`Pominięty · wyłączony`,
+ *   with remote update detail in tooltip if a newer version exists).
+ * - When enabled: shows status only for error, pending download/update, or nothing when
+ *   installed and up-to-date (keeping the UI clean).
+ */
+export function resolveBarbelModsDisplay(
+  state: Pick<
+    ServerRuntimeState,
+    | 'barbelModsInstalledVersion'
+    | 'barbelModsLastUpdatedText'
+    | 'barbelModsHasFiles'
+    | 'barbelModsRemoteVersion'
+    | 'barbelModsDeltaFilesCount'
+    | 'barbelModsStaleCount'
+    | 'barbelModsError'
+    | 'isChecking'
+  >,
+  enableBarbelMods: boolean
+): BarbelModsDisplayState {
+  const installedVer = state.barbelModsInstalledVersion?.trim() || null;
+  const hasInstalled = Boolean(installedVer) || Boolean(state.barbelModsHasFiles);
+
+  if (!enableBarbelMods && !hasInstalled) {
+    return {
+      visible: false,
+      versionText: 'brak',
+      lastUpdatedText: '—',
+      statusText: null,
+      tone: 'neutral',
+      tooltip: '',
+    };
+  }
+
+  const versionText = installedVer ? `v${installedVer}` : hasInstalled ? 'lokalne' : 'brak';
+  const lastUpdatedText =
+    state.barbelModsLastUpdatedText && state.barbelModsLastUpdatedText.trim()
+      ? state.barbelModsLastUpdatedText
+      : '—';
+  const remoteVer = state.barbelModsRemoteVersion?.trim() || null;
+
+  if (!enableBarbelMods) {
+    const hasNewerRemote = Boolean(
+      remoteVer && (!installedVer || compareSemver(remoteVer, installedVer) > 0)
+    );
+    const statusText = hasNewerRemote ? 'Pominięty · wyłączony' : 'Wyłączony · lokalne';
+    const tooltip = hasNewerRemote
+      ? `BarbelMods wyłączony w ustawieniach — pozostawiono lokalną wersję ${versionText}, pominięto aktualizację do v${remoteVer}.`
+      : `BarbelMods wyłączony w ustawieniach — pliki nakładki (${versionText}) pozostały na dysku bez automatycznych aktualizacji.`;
+    return {
+      visible: true,
+      versionText,
+      lastUpdatedText,
+      statusText,
+      tone: hasNewerRemote ? 'warning' : 'muted',
+      tooltip,
+    };
+  }
+
+  if (state.barbelModsError) {
+    return {
+      visible: true,
+      versionText,
+      lastUpdatedText,
+      statusText: 'Pominięty (błąd)',
+      tone: 'danger',
+      tooltip: `Nie udało się sprawdzić aktualizacji BarbelMods: ${state.barbelModsError}`,
+    };
+  }
+
+  const hasDelta = state.barbelModsDeltaFilesCount > 0 || state.barbelModsStaleCount > 0;
+  if (!hasInstalled) {
+    return {
+      visible: true,
+      versionText: 'brak',
+      lastUpdatedText: '—',
+      statusText: remoteVer ? 'Do pobrania' : state.isChecking ? 'Sprawdzanie...' : 'Do pobrania',
+      tone: 'info',
+      tooltip: remoteVer
+        ? `BarbelMods v${remoteVer} zostanie pobrany razem z aktualizacją klienta.`
+        : 'BarbelMods włączony — zostanie pobrany przy instalacji lub aktualizacji klienta.',
+    };
+  }
+
+  if (hasDelta || (remoteVer && installedVer && compareSemver(remoteVer, installedVer) > 0)) {
+    return {
+      visible: true,
+      versionText,
+      lastUpdatedText,
+      statusText: 'Aktualizacja',
+      tone: 'info',
+      tooltip: remoteVer
+        ? `Dostępna aktualizacja BarbelMods: ${versionText} → v${remoteVer}.`
+        : 'Wykryto zmiany w plikach BarbelMods do zsynchronizowania.',
+    };
+  }
+
+  return {
+    visible: true,
+    versionText,
+    lastUpdatedText,
+    statusText: null,
+    tone: 'neutral',
+    tooltip: `BarbelMods ${versionText} (ostatnia aktualizacja: ${lastUpdatedText}).`,
+  };
+}
+
+export type LauncherStatusKind = 'upToDate' | 'skipped' | 'stopped' | 'skippedAndStopped';
+
+export interface LauncherStatusDisplay {
+  kind: LauncherStatusKind;
+  label: string;
+  colorClass: string;
+  tooltip: string;
+  showUpdateButton: boolean;
+}
+
+/**
+ * Resolves the compact launcher update status rendered inline next to the launcher version
+ * in the bottom bar.
+ */
+export function resolveLauncherStatusDisplay(input: {
+  autoCheckLauncherUpdates: boolean;
+  currentVersion: string;
+  availableUpdateVersion: string | null;
+  skippedLauncherVersion: string | null;
+}): LauncherStatusDisplay {
+  const { autoCheckLauncherUpdates, currentVersion, availableUpdateVersion, skippedLauncherVersion } =
+    input;
+
+  const hasNewerSkipped = Boolean(
+    skippedLauncherVersion && compareSemver(skippedLauncherVersion, currentVersion) > 0
+  );
+  const hasNewerAvailable = Boolean(
+    availableUpdateVersion && compareSemver(availableUpdateVersion, currentVersion) > 0
+  );
+
+  if (!autoCheckLauncherUpdates) {
+    if (hasNewerSkipped || hasNewerAvailable) {
+      const targetVer = availableUpdateVersion ?? skippedLauncherVersion ?? '';
+      return {
+        kind: 'skippedAndStopped',
+        label: 'Pominięto i zatrzymano',
+        colorClass: 'text-[#FB923C]',
+        tooltip: `Aktualizacja launchera do v${targetVer} została pominięta, a automatyczne sprawdzanie aktualizacji launchera jest wyłączone w Ustawieniach.`,
+        showUpdateButton: false,
+      };
+    }
+    return {
+      kind: 'stopped',
+      label: 'Zatrzymano',
+      colorClass: 'text-[#FBBF24]/90',
+      tooltip: 'Automatyczne sprawdzanie aktualizacji launchera jest wyłączone w Ustawieniach.',
+      showUpdateButton: false,
+    };
+  }
+
+  if (hasNewerAvailable) {
+    return {
+      kind: 'skipped',
+      label: 'Pominięto',
+      colorClass: 'text-[#F59E0B]',
+      tooltip: `Dostępna nowa wersja launchera v${availableUpdateVersion} (aktualnie zainstalowana v${currentVersion}). Kliknij Aktualizacja, aby zainstalować.`,
+      showUpdateButton: true,
+    };
+  }
+
+  return {
+    kind: 'upToDate',
+    label: 'Aktualny',
+    colorClass: 'text-[#59E66B]',
+    tooltip: `Launcher v${currentVersion} jest aktualny.`,
+    showUpdateButton: false,
+  };
+}

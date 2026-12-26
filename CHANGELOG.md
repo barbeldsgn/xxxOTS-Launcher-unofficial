@@ -2,9 +2,46 @@
 
 | System | Najnowsza wersja | Data | Link |
 | :--- | :---: | :---: | :--- |
-| 🍎 **macOS** | `v1.2.3` | 2026-12-26 | [Przejdź do zmian](#v1-2-3) |
-| 🪟 **Windows** | `v1.2.3` | 2026-12-26 | [Przejdź do zmian](#v1-2-3) |
+| 🍎 **macOS** | `v1.2.4` | 2026-12-26 | [Przejdź do zmian](#v1-2-4) |
+| 🪟 **Windows** | `v1.2.4` | 2026-12-26 | [Przejdź do zmian](#v1-2-4) |
 | 🧩 **macOS `game.app`** *(custom OTClient)* | `v1.2.1` *(kanał `game-release`, dynamicznie z `CHANGELOG.md`)* | 2026-12-25 | [Ostatnie zmiany silnika](#v1-2-1-game-app) |
+
+---
+
+<a id="v1-2-4"></a>
+## 🌐 macOS & Windows — `v1.2.4` [2026-12-26]
+
+**Sekcje statusu BarbelMods, Launchera oraz (na macOS) zainstalowanych paczek `.app` na ekranie głównym (tryb 2 i 1 serwera) oraz ujednolicona globalna typografia**
+
+### 🌐 Wspólne zmiany (macOS & Windows)
+
+#### ✨ Dodano
+
+* **Sekcja BarbelMods na ekranie głównym (tryb 2 i 1 serwera):**
+  * **Tryb 2 serwerów:** kompaktowy blok wierszowy w kafelkach serwerów prezentujący `BarbelMods` + wersję (`v0.0.x`), `Ostatni update` + lokalną datę aktualizacji oraz opcjonalny wiersz `Status` wyłącznie wtedy, gdy wymaga uwagi (`Do pobrania`, `Aktualizacja`, `Błąd sieci`, `Pominięty · wyłączony` lub `Pominięty (wył.)` przy wykrytej nowszej wersji mimo wyłączonej opcji i pozostawionych plików na dysku).
+  * **Tryb 1 serwera:** dwupoziomowy dolny dock z czytelnie sformatowanym dolnym pasem (`BarbelMods: v0.0.x | Ostatni update: YYYY-MM-DD · HH:MM` + opcjonalny status oddzielony pionową kreską `|`).
+  * **Inteligentne ukrywanie:** gdy nakładka BarbelMods jest wyłączona w Ustawieniach **i** brak jej plików na dysku (np. domyślnie na **XXXOTS ULTRA**), sekcja jest całkowicie ukrywana, a dock w trybie 1 serwera wraca do kompaktowej wysokości.
+* **Status aktualizacji Launchera w dolnym pasku (przy nazwie i wersji):**
+  * Obok wersji launchera wyświetlany jest deterministyczny status oparty o istniejące ustawienia (`autoCheckLauncherUpdates`) oraz przycisk `Pomiń`: **`Aktualny`** (zielony), **`Pominięto`** (obok przycisku **`Aktualizacja`**), **`Zatrzymano`** (auto-sprawdzanie wyłączone) oraz **`Pominięto i zatrzymano`** (wcześniej pominięta nowsza wersja przy wyłączonym sprawdzaniu).
+  * Zapisana wersja `skippedLauncherVersion` jest teraz zachowywana po wyłączeniu auto-sprawdzania aż do faktycznej aktualizacji launchera do wersji równej lub wyższej od pominiętej.
+
+#### 🔧 Zmieniono i poprawiono
+
+* **Ujednolicona, spójna typografia na obu platformach:**
+  * Ujednolicono rodzinę fontów w całym interfejsie (**`Plus Jakarta Sans`** z cyframi tabelarycznymi na Windows oraz natywny systemowy font **SF Pro** z `.monospacedDigit()` na macOS — usunięto mieszane nadpisania `.monospaced` / `.rounded`).
+  * Podniesiono czytelność i kontrast na kafelkach oraz w dolnym docku: wartości po prawej wyświetlane są czystą białą pogrubioną czcionką, etykiety po lewej szarym pogrubieniem, podtytuły serwerów zostały pogrubione, a datę od godziny rozdziela subtelny separator `·` (`YYYY-MM-DD · HH:MM`).
+  * W kafelkach trybu 2 serwerów skompaktowano emblemat i umieszczono rozmiar łatki w wierszu z rozmiarem klienta (`Rozmiar / Patch`), zwalniając miejsce na nowe sekcje bez powiększania okna `880 × 520`.
+
+### 🍎 Tylko macOS
+
+* **Status natywnej paczki silnika `.app` (`XXXOTS Long.app` / `XXXOTS ULTRA.app`) na ekranie głównym:**
+  * Wyświetlany osobno dla każdego zainstalowanego klienta (zarówno w stopce kafelka w trybie 2 serwerów, jak i w dolnym pasie docka w trybie 1 serwera) — obejmuje wersję silnika, lokalną datę aktualizacji paczki na Macu (`installedTemplateUpdatedAt` w `launcher_mac_meta.json` z fallbackiem do daty modyfikacji `.app`) oraz stan (`Aktualny`, `Aktualizacja`, `Wstrzymana`, `Zatrzymana`, `Pominięto i zatrzymano`). Gdy paczka `.app` nie jest zainstalowana, wyświetlana jest wyłącznie prosta stopka z nazwą aplikacji.
+  * Pasywne wykrywanie nowszej wersji z `mac_client.json` (`gameAppHasRemoteUpdate`) odróżnia `Zatrzymana` od `Pominięto i zatrzymano` bez wymuszania pobierania.
+* Zaktualizowano `Core/Models.swift` (`installedTemplateUpdatedAt`, `barbelModsLastUpdatedText`, `barbelModsHasFiles`, `gameAppInstalledVersion`, `gameAppLastUpdatedText`, `gameAppHasRemoteUpdate`), `Core/Utilities.swift` (`resolveBarbelModsDisplay`, `resolveLauncherStatusDisplay`, `resolveMacAppStatusDisplay`), `Model/LauncherModel.swift`, `Model/LauncherModel+Networking.swift`, `Model/LauncherModel+ClientUpdate.swift`, `Model/LauncherModel+AppBundle.swift`, `Model/LauncherModel+SelfUpdate.swift`, `Model/LauncherModel+ProcessAndUninstall.swift`, `UI/ServerViews.swift` (`DateTimeValueText`, dwuwierszowy blok BarbelMods i status `.app`), `UI/ContentView.swift` oraz usunięto mieszane nadpisania `design: .monospaced` / `.rounded` we wszystkich 10 plikach `UI/*.swift`. Brak nowych zmian w kodzie silnika `game.app` względem wydania [`v1.2.1`](#v1-2-1-game-app).
+
+### 🪟 Tylko Windows
+
+* Zaktualizowano `src-tauri/src/models.rs` (`barbel_mods_last_updated_text`, `barbel_mods_has_files`, `skipped_launcher_version` w `InitialLauncherPayload`), `src-tauri/src/lib.rs` (odczyt lokalnych plików/dat BarbelMods także przy wyłączonym przełączniku oraz zachowanie `skipped_launcher_version` do czasu aktualizacji), `src/types/launcher.ts`, `src/utils/barbelMods.ts` (`resolveBarbelModsDisplay`, `resolveLauncherStatusDisplay` + 5 nowych testów jednostkowych w `src/utils/barbelMods.test.ts` — łącznie 26 testów), `src/components/ServerTile.tsx`, `src/components/SingleServerView.tsx`, `src/App.tsx`, `src/services/bridge.ts`, `src/index.css` oraz `index.html` (jednolity font `Plus Jakarta Sans`).
 
 ---
 

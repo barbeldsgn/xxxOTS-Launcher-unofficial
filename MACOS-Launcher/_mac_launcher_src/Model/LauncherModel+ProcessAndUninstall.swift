@@ -301,6 +301,7 @@ fi
                 meta.installedTemplateSha256.removeValue(forKey: p.id)
                 meta.installedTemplateVersion.removeValue(forKey: p.id)
                 meta.installedTemplateBuildDate.removeValue(forKey: p.id)
+                meta.installedTemplateUpdatedAt.removeValue(forKey: p.id)
             }
             self.refreshLocalGameAppVersionDisplay()
 
@@ -328,6 +329,13 @@ fi
                 st.barbelModsDeltaDownloadBytes = 0
                 st.barbelModsStaleCount = 0
                 st.barbelModsInstalledVersion = nil
+                st.barbelModsLastUpdatedText = "—"
+                st.barbelModsHasFiles = false
+                st.gameAppNeedsUpdate = false
+                st.gameAppHasRemoteUpdate = false
+                st.gameAppDeltaDownloadBytes = 0
+                st.gameAppInstalledVersion = nil
+                st.gameAppLastUpdatedText = "—"
                 st.cppExeChangedWarning = false
                 st.errorText = nil
                 self.states[p.id] = st

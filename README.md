@@ -7,10 +7,10 @@ macOS (Apple Silicon · SwiftUI/AppKit) &nbsp;·&nbsp; Windows (Tauri v2 · Rust
 
 <br>
 
-[![macOS Wersja](https://img.shields.io/badge/macOS-v1.2.3-334155?style=for-the-badge&labelColor=0f172a&logo=apple&logoColor=white)](https://github.com/barbeldsgn/xxxOTS-Launcher-unofficial/releases/tag/v1.2.3)
-[![Windows Wersja](https://img.shields.io/badge/Windows-v1.2.3-0284c7?style=for-the-badge&labelColor=0f172a)](https://github.com/barbeldsgn/xxxOTS-Launcher-unofficial/releases/tag/v1.2.3)
+[![macOS Wersja](https://img.shields.io/badge/macOS-v1.2.4-334155?style=for-the-badge&labelColor=0f172a&logo=apple&logoColor=white)](https://github.com/barbeldsgn/xxxOTS-Launcher-unofficial/releases/tag/v1.2.4)
+[![Windows Wersja](https://img.shields.io/badge/Windows-v1.2.4-0284c7?style=for-the-badge&labelColor=0f172a)](https://github.com/barbeldsgn/xxxOTS-Launcher-unofficial/releases/tag/v1.2.4)
 
-[![Release](https://img.shields.io/badge/Release%20v1.2.3-Pobierz-f59e0b?style=for-the-badge&labelColor=1f2937)](https://github.com/barbeldsgn/xxxOTS-Launcher-unofficial/releases/tag/v1.2.3)
+[![Release](https://img.shields.io/badge/Release%20v1.2.4-Pobierz-f59e0b?style=for-the-badge&labelColor=1f2937)](https://github.com/barbeldsgn/xxxOTS-Launcher-unofficial/releases/tag/v1.2.4)
 
 [![Changelog](https://img.shields.io/badge/📋%20Changelog-Zobacz%20historię%20zmian-10b981?style=for-the-badge&labelColor=1f2937)](CHANGELOG.md)
 
@@ -57,8 +57,8 @@ Pełny parytet **1:1** funkcji, wyglądu i animacji pomiędzy natywną aplikacj�
 
 | Platforma | Wersja | Paczka / Format | Wymagania | Auto-aktualizacja launchera |
 | :--- | :---: | :--- | :--- | :--- |
-| **macOS** | `v1.2.3` | `XXXOTS-Launcher-macOS.zip` *(Portable `.app`)* | Apple Silicon (`arm64`), macOS 14.0+ | Delta HTTP Range + APFS CoW (`launcher-macos.files.gz`) + fallback `.zip` |
-| **Windows** | `v1.2.3` | `XXXOTS-Launcher-PORTABLE.exe` *(Portable)* / `XXXOTS-Launcher.exe` *(Setup)* | Windows 10/11 (`x64`, WebView2) | Delta Zstd (`.zstpatch`) + fallback pełnego `.exe` |
+| **macOS** | `v1.2.4` | `XXXOTS-Launcher-macOS.zip` *(Portable `.app`)* | Apple Silicon (`arm64`), macOS 14.0+ | Delta HTTP Range + APFS CoW (`launcher-macos.files.gz`) + fallback `.zip` |
+| **Windows** | `v1.2.4` | `XXXOTS-Launcher-PORTABLE.exe` *(Portable)* / `XXXOTS-Launcher.exe` *(Setup)* | Windows 10/11 (`x64`, WebView2) | Delta Zstd (`.zstpatch`) + fallback pełnego `.exe` |
 
 ---
 
@@ -76,7 +76,8 @@ Wbudowany system różnicowych (delta) aktualizacji dba o najnowszą wersję apl
 ## ✨ Najważniejsze funkcje
 
 ### 🎮 Obsługa serwerów i interfejs
-- **Tryb 2 serwerów lub widok pojedynczego serwera („Ukryj drugi serwer”)** — pełne wsparcie dla **XXXOTS Long** (motyw bursztynowy) oraz **XXXOTS ULTRA** (motyw zielony) z dynamiczną kolorystyką i płynnymi przejściami `Long ↔ ULTRA`.
+- **Tryb 2 serwerów lub widok pojedynczego serwera („Ukryj drugi serwer”)** — pełne wsparcie dla **XXXOTS Long** (motyw bursztynowy) oraz **XXXOTS ULTRA** (motyw zielony) z dynamiczną kolorystyką, płynnymi przejściami `Long ↔ ULTRA`, kompaktowymi sekcjami **BarbelMods** i **macOS `.app`** w kafelkach oraz dwupoziomowym dolnym dockiem w trybie 1 serwera.
+- **Przejrzyste statusy aktualizacji na ekranie głównym** — dolny pasek pokazuje status launchera (`Aktualny`, `Pominięto`, `Zatrzymano`, `Pominięto i zatrzymano`), kafelki i dock prezentują wersję, lokalną datę aktualizacji i status **BarbelMods** (ukrywane gdy wyłączone i brak plików na dysku), a na macOS także stan każdej zainstalowanej paczki **`XXXOTS Long.app` / `XXXOTS ULTRA.app`**.
 - **Licznik `Online:` na żywo** — asynchroniczny odczyt przy starcie oraz po kliknięciu **`Odśwież`**, widoczny na kafelkach i w kapsule Hero.
 - **Szybki patcher klienta (HTTP Range Delta + SHA-256)** — aktualizuje wyłącznie zmienione fragmenty na bazie publicznych manifestów `.files.gz` z automatycznym fallbackiem do pełnego `.zip`.
 - **Multi-Client (MC) z podziałem na tryby** — równoległe uruchamianie instancji z osobnym licznikiem otwartych klientów **z modami** oraz **czystych**.
@@ -160,7 +161,7 @@ Pełna instrukcja znajduje się w [`MACOS-Launcher/ARCHITEKTURA_macos.md`](MACOS
 
 | Dokument | Opis |
 | :--- | :--- |
-| 📋 **[`CHANGELOG.md`](CHANGELOG.md)** | Pełna historia zmian — macOS (**`v1.2.3`**), Windows (**`v1.2.3`**) |
+| 📋 **[`CHANGELOG.md`](CHANGELOG.md)** | Pełna historia zmian — macOS (**`v1.2.4`**), Windows (**`v1.2.4`**) |
 | 🍎 **[`MACOS-Launcher/ARCHITEKTURA_macos.md`](MACOS-Launcher/ARCHITEKTURA_macos.md)** | Dokumentacja techniczna i architektura launchera macOS (SwiftUI/AppKit) |
 | 🧩 **[`MACOS-Launcher/xxxots-app/ARCHITEKTURA_game_app.md`](MACOS-Launcher/xxxots-app/ARCHITEKTURA_game_app.md)** | Dokumentacja techniczna natywnego silnika klienta macOS `game.app` (OTClient 4.2, łatki `01..05`, `mac_options.cfg`, `game-release`) |
 | 🪟 **[`WINDOWS-Launcher/ARCHITEKTURA_windows.md`](WINDOWS-Launcher/ARCHITEKTURA_windows.md)** | Dokumentacja techniczna i architektura launchera Windows (Tauri v2 / Rust + React) |
