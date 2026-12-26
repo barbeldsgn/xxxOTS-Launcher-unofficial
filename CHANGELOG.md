@@ -2,9 +2,45 @@
 
 | System | Najnowsza wersja | Data | Link |
 | :--- | :---: | :---: | :--- |
-| 🍎 **macOS** | `v1.2.2` | 2026-12-26 | [Przejdź do zmian](#v1-2-2) |
-| 🪟 **Windows** | `v1.2.2` | 2026-12-26 | [Przejdź do zmian](#v1-2-2) |
+| 🍎 **macOS** | `v1.2.3` | 2026-12-26 | [Przejdź do zmian](#v1-2-3) |
+| 🪟 **Windows** | `v1.2.3` | 2026-12-26 | [Przejdź do zmian](#v1-2-3) |
 | 🧩 **macOS `game.app`** *(custom OTClient)* | `v1.2.1` *(kanał `game-release`, dynamicznie z `CHANGELOG.md`)* | 2026-12-25 | [Ostatnie zmiany silnika](#v1-2-1-game-app) |
+
+---
+
+<a id="v1-2-3"></a>
+## 🌐 macOS & Windows — `v1.2.3` [2026-12-26]
+
+**Przebudowany ekran i animacje auto-aktualizacji launchera (`180px` logo, szeroki bezramkowy pasek postępu, zielony stan `ZAKTUALIZOWANO` + odliczanie `3... 2... 1...`), przełącznik `Aktualizuj automatycznie` oraz kolorystyka modala zmian dopasowana do wybranego serwera (`Long` / `ULTRA`)**
+
+### 🌐 Wspólne zmiany (macOS & Windows)
+
+#### ✨ Dodano
+
+* **Przełącznik `Aktualizuj automatycznie` w `Ustawienia → Aktualizacje`:**
+  * Nowa wcięta podopcja pod **`Automatyczne aktualizacje launchera`** (domyślnie **wyłączona** `false`, wyszarzona i nieaktywna gdy sprawdzanie aktualizacji jest wyłączone).
+  * Gdy obie opcje są włączone i katalog launchera ma prawa zapisu, wykrycie nowej wersji (przy uruchomieniu lub po kliknięciu **`Odśwież`**) od razu uruchamia pobieranie i instalację bez ręcznego klikania przycisku.
+  * Pełna kompatybilność wsteczna zapisanych plików konfiguracji (`#[serde(default)]` po stronie Rust oraz `decodeIfPresent` po stronie Swift).
+* **Stan zakończenia `ZAKTUALIZOWANO` z odliczaniem przed restartem:**
+  * Po pobraniu i zainstalowaniu aktualizacji pasek postępu nie zamyka już launchera natychmiast — płynnie przechodzi w zieloną, szmaragdową płytę **`ZAKTUALIZOWANO`** z ikoną ptaszka i połyskiem oraz komunikatem **`Restart launchera za 3... 2... 1...`**.
+
+#### 🔧 Zmieniono i poprawiono
+
+* **Przebudowa układu i animacji ekranu aktualizacji launchera (1:1 bez przeskoku):**
+  * **Większe logo launchera (`180×180`):** powiększone ku górze (jak logo serwera na ekranie głównym), przy zachowaniu stałej dolnej krawędzi `16 px` nad przyciskiem.
+  * **Zablokowana geometria między fazami:** przycisk **`Aktualizuj launcher`**, szeroki bezramkowy pasek postępu i potwierdzenie **`ZAKTUALIZOWANO`** współdzielą dokładnie ten sam slot **`312×60`**, stałą strefę podpisów **`72 px`**, jeden rząd akcji **`28 px`** oraz stopkę **`32 px`** — przejścia między fazami przebiegają w tym samym miejscu **1:1**, bez przesuwania logo, paska ani przycisków.
+  * **Lepsza animacja przycisku i paska postępu:** poprawiona responsywność kliknięcia przycisku **`Aktualizuj launcher`** i płynne przejście do szerokiego paska postępu (bez ramki i kafelka w tle) z procentem na pasku oraz rozmiarem paczki pod spodem.
+  * **Przycisk `Anuluj` w stylu aktualizacji klienta:** umieszczony dokładnie na tej samej wysokości co **`Co nowego?`** i **`Pomiń`**, z błyszczącą czerwoną stylistyką, efektem hover/press i miękkim cieniem.
+* **Motyw kolorystyczny okna zmian (`ChangelogModal` / `ChangelogModalView`) dopasowany do serwera:**
+  * Kolor akcentu oraz delikatny odcień ciemnego tła okna zmian zależą teraz od wybranego serwera w ustawieniach dla **wszystkich** źródeł i zakładek (**zielony `#7DF040`** z subtelnie zielonym tłem dla **XXXOTS ULTRA**, dotychczasowa kolorystyka bursztynowa/cyjan dla **XXXOTS Long**).
+
+### 🍎 Tylko macOS
+
+* Zaktualizowano `Core/Models.swift` (`autoInstallLauncherUpdates: Bool = false`), `Model/LauncherModel.swift` (logowanie `autoInstallUpd`), `Model/LauncherModel+SelfUpdate.swift` (auto-start instalacji i stan `ZAKTUALIZOWANO`), `UI/Settings/SettingsUpdatesTab.swift` i `UI/SettingsViews.swift` (podopcja + reset kontekstowy), `UI/SelfUpdateOverlayView.swift` (`180 pt` logo, sztywna geometria `312×60` / `72 pt` / `28 pt` i animacje) oraz `UI/ChangelogModalView.swift` (zielony akcent i tło `isUltraAccent` dla zakładek `Launcher`, `BarbelMods` i `Silnik game.app`). Brak nowych zmian w kodzie silnika `game.app` względem wydania [`v1.2.1`](#v1-2-1-game-app).
+
+### 🪟 Tylko Windows
+
+* Zaktualizowano `src/types/launcher.ts`, `src-tauri/src/models.rs` (`auto_install_launcher_updates`), `src-tauri/src/lib.rs` (odliczanie `Restart launchera za 3..1...` i logowanie `autoInstallUpd`), `src/services/bridge.ts`, `src/App.tsx` (auto-start aktualizacji przez `settingsRef`), `src/components/InlineSettingsView.tsx` (podopcja `Aktualizuj automatycznie`), `src/components/SelfUpdateOverlay.tsx` (`180×180` logo, sztywna geometria `312×60` / `72 px` / `28 px`, płynne przejście do paska postępu i `ZAKTUALIZOWANO`) oraz `src/components/ChangelogModal.tsx` (zielony akcent `#7DF040` i zielonkawy odcień tła dla **ULTRA** we wszystkich źródłach).
 
 ---
 

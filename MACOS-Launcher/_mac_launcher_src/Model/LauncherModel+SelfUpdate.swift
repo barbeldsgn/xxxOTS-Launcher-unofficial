@@ -26,6 +26,7 @@ extension LauncherModel {
     }
 
     func cancelLauncherUpdate() {
+        guard launcherUpdateRestartCountdown == 0 else { return }
         guard isApplyingLauncherUpdate else {
             skipLauncherUpdate()
             return
@@ -292,6 +293,9 @@ extension LauncherModel {
                             self.launcherUpdateDismissedVersion = info.version
                             self.startupPhase = .ready
                             self.startInitialServerRefreshIfNeeded(includeLauncherUpdate: false)
+                        } else if self.currentOptions().autoInstallLauncherUpdates && self.isBaseDirWritable() && !self.isBusy && !self.isApplyingLauncherUpdate {
+                            self.startupPhase = .updating
+                            self.applyLauncherUpdate()
                         } else {
                             self.startupPhase = .updateAvailable
                         }
@@ -398,7 +402,12 @@ extension LauncherModel {
                         if showOverlayIfAvailable && !self.isBusy && !self.isApplyingLauncherUpdate {
                             self.launcherUpdateDismissedVersion = nil
                             self.showAppOptions = false
-                            self.startupPhase = .updateAvailable
+                            if self.currentOptions().autoInstallLauncherUpdates && self.isBaseDirWritable() {
+                                self.startupPhase = .updating
+                                self.applyLauncherUpdate()
+                            } else {
+                                self.startupPhase = .updateAvailable
+                            }
                         }
                     }
                 } else {
@@ -855,6 +864,7 @@ extension LauncherModel {
         launcherUpdateBytesDone = 0
         launcherUpdateBytesTotal = info.downloadBytes
         launcherUpdateSpeedMBps = 0
+        launcherUpdateRestartCountdown = 0
         launcherUpdateStatus = "Pobieranie zmian..."
 
         DispatchQueue.global(qos: .userInitiated).async {
@@ -886,6 +896,7 @@ extension LauncherModel {
                         self.launcherUpdateBytesDone = 0
                         self.launcherUpdateBytesTotal = 0
                         self.launcherUpdateSpeedMBps = 0
+                        self.launcherUpdateRestartCountdown = 0
                         if wasCancelled {
                             self.skipLauncherUpdate()
                         } else if self.startupPhase == .updating {
@@ -971,12 +982,19 @@ extension LauncherModel {
                     return
                 }
 
-                let restartStart = Date()
                 DispatchQueue.main.async {
                     self.launcherUpdateProgress = 1.0
-                    self.launcherUpdateStatus = "Restartowanie..."
+                    self.launcherUpdateSpeedMBps = 0
+                    self.launcherUpdateStatus = "ZAKTUALIZOWANO"
+                    self.launcherUpdateRestartCountdown = 3
                 }
-                ensureMinStageDuration(restartStart)
+
+                for secondsLeft in stride(from: 3, through: 1, by: -1) {
+                    DispatchQueue.main.async {
+                        self.launcherUpdateRestartCountdown = secondsLeft
+                    }
+                    Thread.sleep(forTimeInterval: 1.0)
+                }
 
                 self.updateMeta { meta in
                     meta.pendingUpdateCelebration = PendingUpdateCelebration(

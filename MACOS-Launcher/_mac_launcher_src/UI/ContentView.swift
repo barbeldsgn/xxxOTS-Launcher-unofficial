@@ -1080,6 +1080,7 @@ struct ContentView: View {
                         bytesDone: model.launcherUpdateBytesDone,
                         bytesTotal: model.launcherUpdateBytesTotal,
                         speedMBps: model.launcherUpdateSpeedMBps,
+                        restartCountdown: model.launcherUpdateRestartCountdown,
                         statusText: model.launcherUpdateStatus,
                         errorMessage: model.launcherUpdateError,
                         onRetryOnline: { model.runStartupCheck(isAutoRetry: false) },

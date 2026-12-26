@@ -14,14 +14,13 @@ struct ChangelogModalView: View {
     let onClose: () -> Void
 
     private var accentColor: Color {
+        if request.isUltraAccent {
+            return Color(red: 0.49, green: 0.94, blue: 0.25)
+        }
         switch activeSource {
         case .gameEngine:
             return Color(red: 0.30, green: 0.84, blue: 0.96)
-        case .barbelMods:
-            return request.isUltraAccent
-                ? Color(red: 0.49, green: 0.94, blue: 0.25)
-                : Color(red: 0.96, green: 0.72, blue: 0.24)
-        case .launcher:
+        case .barbelMods, .launcher:
             return Color(red: 0.96, green: 0.72, blue: 0.24)
         }
     }
@@ -48,10 +47,15 @@ struct ChangelogModalView: View {
             .frame(width: 600, height: 390)
             .background(
                 LinearGradient(
-                    colors: [
-                        Color(red: 0.10, green: 0.08, blue: 0.07).opacity(0.98),
-                        Color(red: 0.06, green: 0.05, blue: 0.05).opacity(0.99)
-                    ],
+                    colors: request.isUltraAccent
+                        ? [
+                            Color(red: 0.06, green: 0.09, blue: 0.065).opacity(0.985),
+                            Color(red: 0.045, green: 0.055, blue: 0.048).opacity(0.992)
+                        ]
+                        : [
+                            Color(red: 0.10, green: 0.08, blue: 0.07).opacity(0.98),
+                            Color(red: 0.06, green: 0.05, blue: 0.05).opacity(0.99)
+                        ],
                     startPoint: .topLeading,
                     endPoint: .bottomTrailing
                 )
@@ -153,10 +157,10 @@ struct ChangelogModalView: View {
                 HStack(spacing: 6) {
                     ForEach(request.tabs) { tab in
                         let isSelected = (tab.source == activeSource)
-                        let tabAccent: Color = tab.source == .gameEngine
-                            ? Color(red: 0.30, green: 0.84, blue: 0.96)
-                            : (request.isUltraAccent
-                               ? Color(red: 0.49, green: 0.94, blue: 0.25)
+                        let tabAccent: Color = request.isUltraAccent
+                            ? Color(red: 0.49, green: 0.94, blue: 0.25)
+                            : (tab.source == .gameEngine
+                               ? Color(red: 0.30, green: 0.84, blue: 0.96)
                                : Color(red: 0.96, green: 0.72, blue: 0.24))
                         let verSuffix = ChangelogMarkdownParser.normalizeVersion(tab.targetVersion).map { " v\($0)" } ?? ""
 

@@ -766,6 +766,20 @@ async fn apply_launcher_update(
                         if used_delta { "delta .zstpatch" } else { "pełny .exe" }
                     ),
                 );
+                for seconds_left in (1..=3).rev() {
+                    emit_self_prog(
+                        true,
+                        1.0,
+                        info.download_bytes,
+                        info.download_bytes,
+                        0.0,
+                        "completed",
+                        format!("Restart launchera za {}...", seconds_left),
+                        None,
+                    );
+                    tokio::time::sleep(Duration::from_secs(1)).await;
+                }
+
                 let mut meta = load_meta(&rt.portable_root);
                 meta.pending_update_celebration = Some(PendingUpdateCelebration {
                     from_version: info.current_version.clone(),
@@ -776,7 +790,6 @@ async fn apply_launcher_update(
 
                 match self_update::spawn_windows_self_replace_and_relaunch(&current_exe, &new_exe) {
                     Ok(()) => {
-                        tokio::time::sleep(Duration::from_millis(220)).await;
                         app.exit(0);
                     }
                     Err(err) => {
@@ -2009,7 +2022,7 @@ fn save_settings(
     state.push_log_internal(
         Some(&app),
         format!(
-            "Zapisano ustawienia (def={}, single={}, anim={}, reactivate={}, autoClose={}, relaunch={}, autoUpd={}, barbelLong={}, barbelUltra={})",
+            "Zapisano ustawienia (def={}, single={}, anim={}, reactivate={}, autoClose={}, relaunch={}, autoUpd={}, autoInstallUpd={}, barbelLong={}, barbelUltra={})",
             settings.default_server_id,
             if settings.single_server_mode { "ON" } else { "OFF" },
             if settings.enable_animations { "ON" } else { "OFF" },
@@ -2017,6 +2030,7 @@ fn save_settings(
             if settings.auto_close_on_play { "ON" } else { "OFF" },
             if settings.relaunch_on_clients_closed { "ON" } else { "OFF" },
             if settings.auto_check_launcher_updates { "ON" } else { "OFF" },
+            if settings.auto_install_launcher_updates { "ON" } else { "OFF" },
             if settings.enable_barbel_mods_long { "ON" } else { "OFF" },
             if settings.enable_barbel_mods_ultra { "ON" } else { "OFF" },
         ),

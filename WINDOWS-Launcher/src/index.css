@@ -144,6 +144,32 @@
   animation: progressIndeterminate 1.25s linear infinite;
 }
 
+@keyframes progressSweepWide {
+  0% {
+    transform: translateX(-110px);
+  }
+  100% {
+    transform: translateX(420px);
+  }
+}
+
+@keyframes progressIndeterminateWide {
+  0% {
+    transform: translateX(-180px);
+  }
+  100% {
+    transform: translateX(330px);
+  }
+}
+
+.anim-progress-sweep-wide {
+  animation: progressSweepWide 1.35s linear infinite;
+}
+
+.anim-progress-indeterminate-wide {
+  animation: progressIndeterminateWide 1.25s linear infinite;
+}
+
 /* Main plate ambient glow breathing */
 @keyframes platePulseGlow {
   0%, 100% {
@@ -195,6 +221,60 @@
 
 .anim-save-shine-run {
   animation: shineSweepKey 0.62s ease-out forwards;
+}
+
+@keyframes shineSweepWideKey {
+  0% {
+    transform: translateX(-180px) rotate(22deg);
+  }
+  100% {
+    transform: translateX(390px) rotate(22deg);
+  }
+}
+
+.anim-shine-run-wide {
+  animation: shineSweepWideKey 0.95s ease-in-out forwards;
+}
+
+.anim-hover-sweep-run-wide {
+  animation: shineSweepWideKey 0.48s ease-out forwards;
+}
+
+.anim-save-shine-run-wide {
+  animation: shineSweepWideKey 0.72s ease-out forwards;
+}
+
+@keyframes clickImpactFlash {
+  0% {
+    opacity: 0.42;
+  }
+  100% {
+    opacity: 0;
+  }
+}
+
+.anim-click-flash {
+  animation: clickImpactFlash 0.34s ease-out forwards;
+}
+
+@keyframes countdownDigitPop {
+  0% {
+    transform: scale(1.38);
+    opacity: 0.7;
+  }
+  65% {
+    transform: scale(0.96);
+    opacity: 1;
+  }
+  100% {
+    transform: scale(1);
+    opacity: 1;
+  }
+}
+
+.anim-countdown-pop {
+  display: inline-block;
+  animation: countdownDigitPop 0.38s cubic-bezier(0.22, 1.35, 0.36, 1) forwards;
 }
 
 /* Click / completion shockwave rings */

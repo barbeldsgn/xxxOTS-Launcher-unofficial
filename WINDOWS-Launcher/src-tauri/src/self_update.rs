@@ -586,16 +586,6 @@ where
 
         match delta_attempt {
             Ok(()) => {
-                let restart_start = Instant::now();
-                on_progress(
-                    1.0,
-                    0,
-                    0,
-                    0.0,
-                    "Restartowanie...".to_string(),
-                    "restarting".to_string(),
-                );
-                ensure_min_stage_duration(restart_start).await;
                 return Ok((current_exe, new_exe, true));
             }
             Err(err) if err == "CANCELLED" => {
@@ -688,17 +678,6 @@ where
         let _ = fs::remove_file(&new_exe);
         return Err("CANCELLED".to_string());
     }
-
-    let restart_start = Instant::now();
-    on_progress(
-        1.0,
-        0,
-        0,
-        0.0,
-        "Restartowanie...".to_string(),
-        "restarting".to_string(),
-    );
-    ensure_min_stage_duration(restart_start).await;
 
     Ok((current_exe, new_exe, false))
 }

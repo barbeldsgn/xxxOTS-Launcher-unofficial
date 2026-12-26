@@ -96,6 +96,7 @@ export interface LauncherSettings {
   autoCloseOnPlay: boolean;
   relaunchOnClientsClosed: boolean;
   autoCheckLauncherUpdates: boolean;
+  autoInstallLauncherUpdates: boolean;
   enableBarbelModsLong: boolean;
   enableBarbelModsUltra: boolean;
   singleServerMode: boolean;
@@ -108,6 +109,7 @@ export const DEFAULT_LAUNCHER_SETTINGS: LauncherSettings = {
   autoCloseOnPlay: false,
   relaunchOnClientsClosed: false,
   autoCheckLauncherUpdates: true,
+  autoInstallLauncherUpdates: false,
   enableBarbelModsLong: true,
   enableBarbelModsUltra: false,
   singleServerMode: false,
@@ -333,6 +335,7 @@ export function settingsEqual(a: LauncherSettings, b: LauncherSettings): boolean
     a.autoCloseOnPlay === b.autoCloseOnPlay &&
     a.relaunchOnClientsClosed === b.relaunchOnClientsClosed &&
     a.autoCheckLauncherUpdates === b.autoCheckLauncherUpdates &&
+    a.autoInstallLauncherUpdates === b.autoInstallLauncherUpdates &&
     a.enableBarbelModsLong === b.enableBarbelModsLong &&
     a.enableBarbelModsUltra === b.enableBarbelModsUltra &&
     a.singleServerMode === b.singleServerMode

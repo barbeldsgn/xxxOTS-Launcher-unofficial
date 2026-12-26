@@ -1048,11 +1048,13 @@ struct InlineOptionsView: View {
                         Button {
                             if activeTab == 0 {
                                 let keepAutoUpd = draft.autoCheckLauncherUpdates
+                                let keepAutoInstallUpd = draft.autoInstallLauncherUpdates
                                 let keepAutoGameApp = draft.autoUpdateGameApp
                                 let keepBarbelLong = draft.enableBarbelModsLong
                                 let keepBarbelUltra = draft.enableBarbelModsUltra
                                 var defaults = AppPatchOptions()
                                 defaults.autoCheckLauncherUpdates = keepAutoUpd
+                                defaults.autoInstallLauncherUpdates = keepAutoInstallUpd
                                 defaults.autoUpdateGameApp = keepAutoGameApp
                                 defaults.enableBarbelModsLong = keepBarbelLong
                                 defaults.enableBarbelModsUltra = keepBarbelUltra
@@ -1068,12 +1070,14 @@ struct InlineOptionsView: View {
                                 if animOn {
                                     withAnimation(.spring(response: 0.28, dampingFraction: 0.78)) {
                                         draft.autoCheckLauncherUpdates = true
+                                        draft.autoInstallLauncherUpdates = false
                                         draft.autoUpdateGameApp = true
                                         draft.enableBarbelModsLong = true
                                         draft.enableBarbelModsUltra = false
                                     }
                                 } else {
                                     draft.autoCheckLauncherUpdates = true
+                                    draft.autoInstallLauncherUpdates = false
                                     draft.autoUpdateGameApp = true
                                     draft.enableBarbelModsLong = true
                                     draft.enableBarbelModsUltra = false
