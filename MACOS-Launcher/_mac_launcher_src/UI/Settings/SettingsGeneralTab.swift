@@ -38,6 +38,16 @@ extension InlineOptionsView {
 
                         Rectangle().fill(Color.white.opacity(0.08)).frame(height: 1)
 
+                        SettingsOptionRow(
+                            isOn: $draft.dynamicWindowTitle,
+                            title: "Dynamiczny tytuł okna (Świat • Nick Level Profesja)",
+                            subtitle: "Pokazuje aktywną postać na pasku okna gry (np. XXXOTS Long • Barbel 450 EK) i chroni tytuł przed nadpisaniem.",
+                            accentColor: accentColor,
+                            animOn: animOn
+                        ) { EmptyView() }
+
+                        Rectangle().fill(Color.white.opacity(0.08)).frame(height: 1)
+
                         VStack(alignment: .leading, spacing: 6.5) {
                             SettingsOptionRow(
                                 isOn: $draft.swapCtrlCmd,

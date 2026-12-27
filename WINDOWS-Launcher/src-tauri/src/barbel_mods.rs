@@ -10,7 +10,7 @@ use std::collections::HashSet;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use tokio::sync::Semaphore;
 
@@ -305,14 +305,18 @@ pub fn compute_barbel_mods_diff(
     }
 }
 
-async fn download_barbel_file_with_retry(
+async fn download_barbel_file_with_retry<F>(
     client: &Client,
     url: &str,
     expected_sha256: &str,
     rel_path: &str,
     cancel: &AtomicBool,
     task_abort: &AtomicBool,
-) -> Result<Vec<u8>, String> {
+    on_chunk: &F,
+) -> Result<Vec<u8>, String>
+where
+    F: Fn(u64),
+{
     if !is_allowed_barbel_url(url) {
         return Err(format!(
             "Odrzucono niedozwolony URL podczas pobierania BarbelMods: {}",
@@ -321,6 +325,7 @@ async fn download_barbel_file_with_retry(
     }
 
     let backoffs = [500u64, 1500u64, 3000u64];
+    let mut task_credited: u64 = 0;
 
     for attempt in 0..=backoffs.len() {
         if cancel.load(Ordering::Relaxed) {
@@ -355,6 +360,7 @@ async fn download_barbel_file_with_retry(
                             .unwrap_or(0)
                             .min(MAX_BARBEL_FILE_BYTES) as usize,
                     );
+                    let mut attempt_read: u64 = 0;
                     let mut read_err: Option<String> = None;
                     loop {
                         if cancel.load(Ordering::Relaxed) {
@@ -365,7 +371,8 @@ async fn download_barbel_file_with_retry(
                         }
                         match resp.chunk().await {
                             Ok(Some(chunk)) => {
-                                if (bytes.len() as u64).saturating_add(chunk.len() as u64)
+                                let chunk_len = chunk.len() as u64;
+                                if (bytes.len() as u64).saturating_add(chunk_len)
                                     > MAX_BARBEL_FILE_BYTES
                                 {
                                     return Err(format!(
@@ -374,6 +381,12 @@ async fn download_barbel_file_with_retry(
                                     ));
                                 }
                                 bytes.extend_from_slice(&chunk);
+                                attempt_read = attempt_read.saturating_add(chunk_len);
+                                if attempt_read > task_credited {
+                                    let delta = attempt_read - task_credited;
+                                    task_credited = attempt_read;
+                                    on_chunk(delta);
+                                }
                             }
                             Ok(None) => break,
                             Err(e) => {
@@ -420,6 +433,12 @@ async fn download_barbel_file_with_retry(
         }
 
         if attempt < backoffs.len() {
+            if cancel.load(Ordering::Relaxed) {
+                return Err("CANCELLED".to_string());
+            }
+            if task_abort.load(Ordering::Relaxed) {
+                return Err("ABORTED".to_string());
+            }
             tokio::time::sleep(Duration::from_millis(backoffs[attempt])).await;
         }
     }
@@ -500,12 +519,76 @@ where
             format!("Pobieranie BarbelMods (0/{})...", total_files),
         );
 
+        struct BarbelProgressGate {
+            last_emit: Instant,
+            max_frac: f64,
+            max_bytes: u64,
+        }
+
         let sem = Arc::new(Semaphore::new(BARBEL_MODS_MAX_CONCURRENT));
         let downloaded_acc = Arc::new(AtomicU64::new(0));
         let written_acc = Arc::new(AtomicUsize::new(0));
         let started_at = Instant::now();
         let cb = Arc::new(on_progress);
         let task_abort = Arc::new(AtomicBool::new(false));
+        let progress_gate = Arc::new(Mutex::new(BarbelProgressGate {
+            last_emit: Instant::now()
+                .checked_sub(Duration::from_millis(100))
+                .unwrap_or_else(Instant::now),
+            max_frac: 0.0,
+            max_bytes: 0,
+        }));
+
+        let emit_barbel_progress: Arc<dyn Fn(bool) + Send + Sync> = {
+            let dl_acc = downloaded_acc.clone();
+            let wr_acc = written_acc.clone();
+            let cb_c = cb.clone();
+            let gate_c = progress_gate.clone();
+            Arc::new(move |force: bool| {
+                let Ok(mut g) = gate_c.lock() else {
+                    return;
+                };
+                if !force && g.last_emit.elapsed() < Duration::from_millis(45) {
+                    return;
+                }
+                let cur_bytes = dl_acc.load(Ordering::Relaxed);
+                let cur_written = wr_acc.load(Ordering::Relaxed);
+                let byte_frac = if total_bytes > 0 {
+                    (cur_bytes as f64 / total_bytes as f64).clamp(0.0, 1.0)
+                } else {
+                    1.0
+                };
+                let file_frac = if total_files > 0 {
+                    (cur_written as f64 / total_files as f64).clamp(0.0, 1.0)
+                } else {
+                    1.0
+                };
+                let raw_frac = if total_bytes > 0 {
+                    (byte_frac * 0.88 + file_frac * 0.12).clamp(0.0, 1.0)
+                } else {
+                    file_frac
+                };
+                let mono_frac = if force && cur_written >= total_files {
+                    1.0
+                } else {
+                    raw_frac.max(g.max_frac).clamp(0.0, 1.0)
+                };
+                let mono_bytes = cur_bytes.min(total_bytes).max(g.max_bytes);
+                g.max_frac = mono_frac;
+                g.max_bytes = mono_bytes;
+                g.last_emit = Instant::now();
+
+                let elapsed = started_at.elapsed().as_secs_f64().max(0.05);
+                let speed = (mono_bytes as f64 / 1_048_576.0) / elapsed;
+                cb_c(
+                    mono_frac,
+                    mono_bytes,
+                    total_bytes,
+                    speed,
+                    format!("BarbelMods: ({}/{})", cur_written, total_files),
+                );
+            })
+        };
 
         let mut handles = Vec::with_capacity(total_files);
 
@@ -518,75 +601,80 @@ where
                 .acquire_owned()
                 .await
                 .map_err(|_| "Błąd semafora pobierania BarbelMods".to_string())?;
+            if cancel.load(Ordering::Relaxed) || task_abort.load(Ordering::Relaxed) {
+                drop(permit);
+                break;
+            }
             let client_c = client.clone();
             let dest_c = dest_root.to_path_buf();
             let cancel_c = cancel.clone();
             let abort_c = task_abort.clone();
             let dl_acc = downloaded_acc.clone();
             let wr_acc = written_acc.clone();
-            let cb_c = cb.clone();
+            let emit_c = emit_barbel_progress.clone();
 
             handles.push(tokio::spawn(async move {
                 let _permit = permit;
-                if cancel_c.load(Ordering::Relaxed) {
-                    return Err("CANCELLED".to_string());
+                let res: Result<(), String> = async {
+                    if cancel_c.load(Ordering::Relaxed) {
+                        return Err("CANCELLED".to_string());
+                    }
+                    if abort_c.load(Ordering::Relaxed) {
+                        return Err("ABORTED".to_string());
+                    }
+
+                    let on_chunk = |delta: u64| {
+                        dl_acc.fetch_add(delta, Ordering::Relaxed);
+                        emit_c(false);
+                    };
+
+                    let raw = download_barbel_file_with_retry(
+                        &client_c,
+                        &entry.url,
+                        &entry.sha256,
+                        &rel_path,
+                        &cancel_c,
+                        &abort_c,
+                        &on_chunk,
+                    )
+                    .await?;
+
+                    if cancel_c.load(Ordering::Relaxed) {
+                        return Err("CANCELLED".to_string());
+                    }
+                    if abort_c.load(Ordering::Relaxed) {
+                        return Err("ABORTED".to_string());
+                    }
+
+                    let target = join_safe_path(&dest_c, &rel_path)?;
+                    atomic_write_file_windows(&target, &raw)?;
+
+                    wr_acc.fetch_add(1, Ordering::Relaxed);
+                    emit_c(false);
+                    Ok(())
                 }
-                if abort_c.load(Ordering::Relaxed) {
-                    return Err("ABORTED".to_string());
+                .await;
+
+                if res.is_err() {
+                    abort_c.store(true, Ordering::SeqCst);
                 }
-
-                let raw = download_barbel_file_with_retry(
-                    &client_c,
-                    &entry.url,
-                    &entry.sha256,
-                    &rel_path,
-                    &cancel_c,
-                    &abort_c,
-                )
-                .await?;
-
-                if cancel_c.load(Ordering::Relaxed) {
-                    return Err("CANCELLED".to_string());
-                }
-                if abort_c.load(Ordering::Relaxed) {
-                    return Err("ABORTED".to_string());
-                }
-
-                let target = join_safe_path(&dest_c, &rel_path)?;
-                let raw_len = raw.len() as u64;
-                atomic_write_file_windows(&target, &raw)?;
-
-                let cur_bytes = dl_acc.fetch_add(raw_len, Ordering::Relaxed) + raw_len;
-                let cur_written = wr_acc.fetch_add(1, Ordering::Relaxed) + 1;
-                let elapsed = started_at.elapsed().as_secs_f64().max(0.05);
-                let speed = (cur_bytes as f64 / 1_048_576.0) / elapsed;
-                let frac = if total_bytes > 0 {
-                    (cur_bytes as f64 / total_bytes as f64).clamp(0.0, 1.0)
-                } else {
-                    (cur_written as f64 / total_files as f64).clamp(0.0, 1.0)
-                };
-
-                cb_c(
-                    frac,
-                    cur_bytes.min(total_bytes),
-                    total_bytes,
-                    speed,
-                    format!("BarbelMods: ({}/{})", cur_written, total_files),
-                );
-                Ok::<(), String>(())
+                res
             }));
         }
 
         let mut first_err: Option<String> = None;
+        let mut saw_aborted = false;
         let mut iter = handles.into_iter();
         while let Some(h) = iter.next() {
             match h.await {
                 Ok(Ok(())) => {}
+                Ok(Err(e)) if e == "ABORTED" => {
+                    task_abort.store(true, Ordering::SeqCst);
+                    saw_aborted = true;
+                }
                 Ok(Err(e)) => {
                     task_abort.store(true, Ordering::SeqCst);
-                    if first_err.is_none() {
-                        first_err = Some(e);
-                    }
+                    first_err = Some(e);
                     for rem in iter {
                         rem.abort();
                         let _ = rem.await;
@@ -595,9 +683,7 @@ where
                 }
                 Err(e) => {
                     task_abort.store(true, Ordering::SeqCst);
-                    if first_err.is_none() {
-                        first_err = Some(format!("Błąd wątku pobierania BarbelMods: {}", e));
-                    }
+                    first_err = Some(format!("Błąd wątku pobierania BarbelMods: {}", e));
                     for rem in iter {
                         rem.abort();
                         let _ = rem.await;
@@ -609,6 +695,15 @@ where
         if let Some(err) = first_err {
             return Err(err);
         }
+        if saw_aborted {
+            if cancel.load(Ordering::Relaxed) {
+                return Err("CANCELLED".to_string());
+            }
+            return Err(
+                "Pobieranie BarbelMods przerwane z powodu błędu równoległego zadania.".to_string(),
+            );
+        }
+        emit_barbel_progress(true);
     }
 
     if cancel.load(Ordering::Relaxed) {
@@ -657,15 +752,14 @@ where
     ))
 }
 
+/// Returns true only when genuine BarbelMods artifacts (`mods/barbel_mods/` or local
+/// BarbelMods state metadata) exist on disk — never triggering on official `mods/xxxotsrc.lua` alone.
 pub fn has_barbel_mods_artifacts(
     dest_root: &Path,
     portable_root: &Path,
     server_id: &str,
 ) -> bool {
-    let mods_dir = dest_root.join("mods");
-    mods_dir.join("barbel_mods").exists()
-        || mods_dir.join("xxxotsrc.lua").exists()
-        || portable_root.join(state_file_name(server_id)).exists()
+    has_barbel_mods_installed_files(dest_root, portable_root, server_id)
 }
 
 /// Returns true only when actual BarbelMods overlay files (`mods/barbel_mods/`) or local
@@ -679,12 +773,13 @@ pub fn has_barbel_mods_installed_files(
         || portable_root.join(state_file_name(server_id)).exists()
 }
 
-/// Removes `mods/barbel_mods/`, `mods/xxxotsrc.lua`, and local BarbelMods state metadata for a
-/// single server folder without touching any player configs or unrelated mods.
+/// Removes `mods/barbel_mods/`, local BarbelMods state metadata, and (only when `remove_xxxotsrc`
+/// is true) `mods/xxxotsrc.lua` for a single server folder without touching player configs or other mods.
 pub fn cleanup_barbel_mods_for_server(
     dest_root: &Path,
     portable_root: &Path,
     server_id: &str,
+    remove_xxxotsrc: bool,
 ) -> Result<Vec<String>, String> {
     let mut removed = Vec::new();
     let mods_dir = dest_root.join("mods");
@@ -701,12 +796,14 @@ pub fn cleanup_barbel_mods_for_server(
         removed.push("mods/barbel_mods".to_string());
     }
 
-    let rc_file: PathBuf = mods_dir.join("xxxotsrc.lua");
-    if rc_file.exists() {
-        fs::remove_file(&rc_file).map_err(|e| {
-            format!("Nie udało się usunąć pliku {}: {}", rc_file.display(), e)
-        })?;
-        removed.push("mods/xxxotsrc.lua".to_string());
+    if remove_xxxotsrc {
+        let rc_file: PathBuf = mods_dir.join("xxxotsrc.lua");
+        if rc_file.exists() {
+            fs::remove_file(&rc_file).map_err(|e| {
+                format!("Nie udało się usunąć pliku {}: {}", rc_file.display(), e)
+            })?;
+            removed.push("mods/xxxotsrc.lua".to_string());
+        }
     }
 
     if remove_local_barbel_state(portable_root, server_id) {
@@ -763,5 +860,21 @@ mod tests {
         assert!(!is_allowed_barbel_url(
             "https://evil.example/barbeldsgn/xxxOTS-Client-unofficial/xxxotsrc.lua"
         ));
+    }
+
+    #[test]
+    fn has_barbel_mods_artifacts_ignores_bare_official_xxxotsrc() {
+        let base = std::env::temp_dir().join(format!("xxxots_bm_test_{}", uuid::Uuid::new_v4()));
+        let client_dir = base.join("XXXOTS-OTClient");
+        let mods_dir = client_dir.join("mods");
+        fs::create_dir_all(&mods_dir).ok();
+        fs::write(mods_dir.join("xxxotsrc.lua"), b"-- official baseline").ok();
+
+        assert!(!has_barbel_mods_artifacts(&client_dir, &base, "long"));
+
+        fs::create_dir_all(mods_dir.join("barbel_mods")).ok();
+        assert!(has_barbel_mods_artifacts(&client_dir, &base, "long"));
+
+        let _ = fs::remove_dir_all(&base);
     }
 }

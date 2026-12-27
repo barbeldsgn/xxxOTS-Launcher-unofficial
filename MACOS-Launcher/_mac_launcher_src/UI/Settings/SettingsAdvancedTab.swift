@@ -272,7 +272,7 @@ extension InlineOptionsView {
                                 Image(systemName: "doc.text")
                                     .font(.system(size: 10.2, weight: .semibold))
                                     .foregroundColor(accentColor)
-                                Text("Otwórz reguły (protection_rules.json)")
+                                Text("Otwórz reguły (protection_rules.local.json)")
                                     .font(.system(size: 9.9, weight: .bold))
                                     .foregroundColor(.white.opacity(0.92))
                                     .lineLimit(1)

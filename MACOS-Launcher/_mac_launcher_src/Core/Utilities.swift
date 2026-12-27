@@ -50,20 +50,63 @@ enum DateFormatters {
 
 // MARK: - Walidacja URL i sciezek BarbelMods
 
-func isAllowedBarbelModsURL(_ raw: String) -> Bool {
+func isAllowedHTTPSURL(_ raw: String, allowedPrefixes: [String]) -> Bool {
     let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-    guard let url = URL(string: trimmed),
-          url.scheme?.lowercased() == "https",
-          url.user == nil,
-          url.password == nil else {
+    guard !trimmed.isEmpty,
+          !trimmed.contains("\\"),
+          !trimmed.contains("\0"),
+          !trimmed.contains("\r"),
+          !trimmed.contains("\n"),
+          let comps = URLComponents(string: trimmed),
+          let url = comps.url,
+          comps.scheme?.lowercased() == "https",
+          comps.user == nil,
+          comps.password == nil,
+          comps.port == nil,
+          let host = comps.host?.lowercased(),
+          !host.isEmpty else {
         return false
     }
-    for prefix in Tuning.allowedBarbelModsURLPrefixes {
-        if trimmed.hasPrefix(prefix) {
+
+    let rawPercentPath = comps.percentEncodedPath
+    let lowerPercentPath = rawPercentPath.lowercased()
+    if lowerPercentPath.contains("%2f") || lowerPercentPath.contains("%5c") {
+        return false
+    }
+    let rawSegments = rawPercentPath.split(separator: "/", omittingEmptySubsequences: false)
+    for seg in rawSegments {
+        let decoded = String(seg).removingPercentEncoding ?? String(seg)
+        if decoded == "." || decoded == ".." {
+            return false
+        }
+    }
+    for comp in url.pathComponents where comp == "." || comp == ".." {
+        return false
+    }
+
+    let normalizedPath = url.standardized.path
+    for prefix in allowedPrefixes {
+        guard let prefixComps = URLComponents(string: prefix),
+              let prefixURL = prefixComps.url,
+              prefixComps.scheme?.lowercased() == "https",
+              prefixComps.port == nil,
+              let allowedHost = prefixComps.host?.lowercased(),
+              host == allowedHost else {
+            continue
+        }
+        var requiredPrefix = prefixURL.standardized.path
+        if !requiredPrefix.hasSuffix("/") {
+            requiredPrefix += "/"
+        }
+        if normalizedPath.hasPrefix(requiredPrefix) {
             return true
         }
     }
     return false
+}
+
+func isAllowedBarbelModsURL(_ raw: String) -> Bool {
+    isAllowedHTTPSURL(raw, allowedPrefixes: Tuning.allowedBarbelModsURLPrefixes)
 }
 
 func normalizeBarbelModsRelPath(_ raw: String) -> String? {
@@ -87,9 +130,33 @@ func normalizeBarbelModsRelPath(_ raw: String) -> String? {
     return nil
 }
 
+func resolveMainUpdateActionLabel(state: ServerRuntimeState, enableBarbelMods: Bool) -> String {
+    guard state.hasClientFiles else { return "Pobierz grę" }
+
+    let hasOfficial = (state.remoteConfig != nil && state.localVersion != state.remoteConfig?.version)
+        || state.officialDeltaFilesCount > 0
+    let hasBarbel = enableBarbelMods && (state.barbelModsDeltaFilesCount > 0 || state.barbelModsStaleCount > 0)
+    let hasEngine = state.gameAppNeedsUpdate
+
+    if !hasOfficial && hasBarbel && !hasEngine {
+        let installedVer = state.barbelModsInstalledVersion?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let hasBarbelInstalled = (installedVer?.isEmpty == false) || state.barbelModsHasFiles
+        return hasBarbelInstalled ? "Aktualizuj BarbelMods" : "Pobierz BarbelMods"
+    }
+    if !hasOfficial && hasEngine && !hasBarbel {
+        return state.hasAppBundle ? "Aktualizuj silnik macOS" : "Pobierz silnik macOS"
+    }
+    if !hasOfficial && hasEngine && hasBarbel {
+        return "Aktualizuj pakiet"
+    }
+    return "Aktualizuj grę"
+}
+
 func barbelModsUpdateScopeSummary(state: ServerRuntimeState, enableBarbelMods: Bool) -> String? {
-    let hasOfficial = !state.hasClientFiles
-        || (state.remoteConfig != nil && state.localVersion != state.remoteConfig?.version)
+    // Przed zainstalowaniem podstawki nie pokazujemy dodatkowych zakresów ani nakładek.
+    guard state.hasClientFiles else { return nil }
+
+    let hasOfficial = (state.remoteConfig != nil && state.localVersion != state.remoteConfig?.version)
         || state.officialDeltaFilesCount > 0
     let hasBarbel = enableBarbelMods && (state.barbelModsDeltaFilesCount > 0 || state.barbelModsStaleCount > 0)
     let hasEngine = state.gameAppNeedsUpdate
@@ -105,24 +172,24 @@ func barbelModsUpdateScopeSummary(state: ServerRuntimeState, enableBarbelMods: B
         if let ev = state.gameAppRemoteVersion?.trimmingCharacters(in: .whitespacesAndNewlines), !ev.isEmpty {
             return ev.lowercased().hasPrefix("v") ? "Silnik \(ev)" : "Silnik v\(ev)"
         }
-        return "Silnik .app"
+        return "Silnik macOS"
     }()
 
     let engineSoloLabel: String = {
         if let ev = state.gameAppRemoteVersion?.trimmingCharacters(in: .whitespacesAndNewlines), !ev.isEmpty {
-            return ev.lowercased().hasPrefix("v") ? "Silnik gry \(ev)" : "Silnik gry v\(ev)"
+            return ev.lowercased().hasPrefix("v") ? "Silnik macOS \(ev)" : "Silnik macOS v\(ev)"
         }
-        return "Silnik gry (.app)"
+        return "Silnik macOS"
     }()
 
     if hasOfficial && hasEngine && hasBarbel {
-        return "Klient + Silnik + BarbelMods"
+        return "Pliki gry + Silnik + BarbelMods"
     }
     if hasOfficial && hasBarbel {
-        return "Klient gry + \(barbelLabel)"
+        return "Pliki gry + \(barbelLabel)"
     }
     if hasOfficial && hasEngine {
-        return "Klient gry + \(engineShortLabel)"
+        return "Pliki gry + \(engineShortLabel)"
     }
     if hasEngine && hasBarbel {
         return "\(engineShortLabel) + \(barbelLabel)"
@@ -134,12 +201,13 @@ func barbelModsUpdateScopeSummary(state: ServerRuntimeState, enableBarbelMods: B
         return engineSoloLabel
     }
     if hasOfficial {
-        return "Klient gry"
+        return "Pliki gry"
     }
     return nil
 }
 
 func updateChangelogTabs(state: ServerRuntimeState, enableBarbelMods: Bool) -> [ChangelogTabItem] {
+    guard state.hasClientFiles else { return [] }
     var tabs: [ChangelogTabItem] = []
     let hasBarbel = enableBarbelMods && (state.barbelModsDeltaFilesCount > 0 || state.barbelModsStaleCount > 0)
     if hasBarbel {
@@ -171,6 +239,18 @@ struct BarbelModsDisplayState: Equatable {
 }
 
 func resolveBarbelModsDisplay(state: ServerRuntimeState, enableBarbelMods: Bool) -> BarbelModsDisplayState {
+    // Przed zainstalowaniem podstawki nie pokazujemy statusu ani wiersza BarbelMods.
+    guard state.hasClientFiles else {
+        return BarbelModsDisplayState(
+            visible: false,
+            versionText: "brak",
+            lastUpdatedText: "—",
+            statusText: nil,
+            tone: .neutral,
+            tooltip: ""
+        )
+    }
+
     let installedVer = state.barbelModsInstalledVersion?.trimmingCharacters(in: .whitespacesAndNewlines)
     let cleanInstalled = (installedVer?.isEmpty == false) ? installedVer : nil
     let hasInstalled = (cleanInstalled != nil) || state.barbelModsHasFiles
@@ -361,7 +441,7 @@ func resolveMacGameAppDisplay(
     autoUpdateGameApp: Bool,
     gameAppUpdateStage: GameAppUpdateStage
 ) -> MacGameAppDisplayState {
-    guard state.hasAppBundle else {
+    guard state.hasClientFiles && state.hasAppBundle else {
         return MacGameAppDisplayState(
             visible: false,
             versionText: "brak",
@@ -483,8 +563,8 @@ func sanitizeRelativePath(_ raw: String) -> String? {
 }
 
 func isInside(_ child: URL, root: URL) -> Bool {
-    let rootPath = root.standardizedFileURL.path
-    let childPath = child.standardizedFileURL.path
+    let rootPath = root.resolvingSymlinksInPath().standardizedFileURL.path
+    let childPath = child.resolvingSymlinksInPath().standardizedFileURL.path
     let prefix = rootPath.hasSuffix("/") ? rootPath : rootPath + "/"
     return childPath.hasPrefix(prefix)
 }

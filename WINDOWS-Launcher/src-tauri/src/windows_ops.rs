@@ -6,6 +6,9 @@ use std::process::Command;
 use sysinfo::{Pid, ProcessRefreshKind, ProcessesToUpdate, System, UpdateKind};
 use uuid::Uuid;
 
+#[cfg(any(target_os = "windows", test))]
+use sha2::{Digest, Sha256};
+
 #[cfg(target_os = "windows")]
 use std::os::windows::process::CommandExt;
 
@@ -13,6 +16,16 @@ use std::os::windows::process::CommandExt;
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 #[cfg(target_os = "windows")]
 const DETACHED_PROCESS: u32 = 0x0000_0008;
+
+/// Exclusively XXXOTS-owned directory names under `%APPDATA%` / `%LOCALAPPDATA%`.
+/// Never includes generic `"OTClient"` / `"otclient"` directories that may belong to other OTS servers.
+const USER_DATA_DIR_NAMES: [&str; 5] = [
+    "XXXOTS",
+    "XXXOTS-OTClient",
+    "XXXOTSULTRA-OTClient",
+    "com.xxxots.launcher.win",
+    "XXXOTS Launcher",
+];
 
 /// Portable root is strictly the folder containing the launcher `.exe` (e.g. `C:\Games\XXXOTS`).
 pub fn resolve_portable_root() -> PathBuf {
@@ -43,15 +56,91 @@ fn normalize_cmp_path(p: &Path) -> String {
     s.trim_start_matches(r"\\?\").to_ascii_lowercase()
 }
 
-#[cfg(target_os = "windows")]
+#[cfg(any(target_os = "windows", test))]
 fn ps_single_quote_str(raw: &str) -> String {
     let clean = raw.trim_start_matches(r"\\?\").replace('\'', "''");
     format!("'{}'", clean)
 }
 
-#[cfg(target_os = "windows")]
+#[cfg(any(target_os = "windows", test))]
 fn ps_single_quote(path: &Path) -> String {
     ps_single_quote_str(&path.to_string_lossy())
+}
+
+#[cfg(any(target_os = "windows", test))]
+fn build_relaunch_watcher_mutex_name(portable_root: &Path) -> String {
+    let canonical = portable_root
+        .canonicalize()
+        .unwrap_or_else(|_| portable_root.to_path_buf());
+    let norm = normalize_windows_style_path(&canonical.to_string_lossy());
+    let mut hasher = Sha256::new();
+    hasher.update(norm.as_bytes());
+    let digest = hex::encode(hasher.finalize());
+    format!(r"Local\XXXOTS_RelaunchWatcher_{}", &digest[..16])
+}
+
+#[cfg(any(target_os = "windows", test))]
+fn build_relaunch_watcher_script(
+    portable_root: &Path,
+    launcher_exe: &Path,
+    client_exe_paths: &[PathBuf],
+) -> String {
+    let root_canonical = portable_root
+        .canonicalize()
+        .unwrap_or_else(|_| portable_root.to_path_buf());
+    let launcher_canonical = launcher_exe
+        .canonicalize()
+        .unwrap_or_else(|_| launcher_exe.to_path_buf());
+    let mutex_name = build_relaunch_watcher_mutex_name(&root_canonical);
+
+    let targets_ps = client_exe_paths
+        .iter()
+        .map(|p| {
+            let canonical = p.canonicalize().unwrap_or_else(|_| p.to_path_buf());
+            let norm = canonical
+                .to_string_lossy()
+                .trim_start_matches(r"\\?\")
+                .to_lowercase();
+            ps_single_quote_str(&norm)
+        })
+        .collect::<Vec<_>>()
+        .join(", ");
+
+    format!(
+        "\u{FEFF}$ErrorActionPreference = 'SilentlyContinue'\r\n\
+$mutexName = {mutex}\r\n\
+$createdNew = $false\r\n\
+$mutex = $null\r\n\
+try {{\r\n\
+  $mutex = New-Object System.Threading.Mutex($true, $mutexName, [ref]$createdNew)\r\n\
+  if (-not $createdNew) {{ exit 0 }}\r\n\
+  $targets = @({targets})\r\n\
+  $launcher = {launcher}\r\n\
+  $root = {root}\r\n\
+  Start-Sleep -Milliseconds 1200\r\n\
+  while ($true) {{\r\n\
+    $alive = $false\r\n\
+    Get-CimInstance Win32_Process | ForEach-Object {{\r\n\
+      if ($_.ExecutablePath -and ($targets -contains $_.ExecutablePath.ToLower())) {{ $alive = $true }}\r\n\
+    }}\r\n\
+    if (-not $alive) {{ break }}\r\n\
+    Start-Sleep -Seconds 2\r\n\
+  }}\r\n\
+  if (Test-Path -LiteralPath $launcher) {{\r\n\
+    Start-Process -FilePath $launcher -ArgumentList '--from-game-exit' -WorkingDirectory $root\r\n\
+  }}\r\n\
+}} finally {{\r\n\
+  if ($mutex -ne $null) {{\r\n\
+    if ($createdNew) {{ try {{ $mutex.ReleaseMutex() }} catch {{}} }}\r\n\
+    try {{ $mutex.Dispose() }} catch {{}}\r\n\
+  }}\r\n\
+  Remove-Item -LiteralPath $PSCommandPath -Force -ErrorAction SilentlyContinue\r\n\
+}}\r\n",
+        mutex = ps_single_quote_str(&mutex_name),
+        targets = targets_ps,
+        launcher = ps_single_quote(&launcher_canonical),
+        root = ps_single_quote(&root_canonical),
+    )
 }
 
 /// Counts running Windows OTClient instances for both `long` and `ultra` by exact executable path,
@@ -173,8 +262,9 @@ pub fn spawn_windows_client(
     Ok(child.id())
 }
 
-/// Spawns a detached hidden Windows background watcher that waits until all tracked client `.exe`
-/// processes inside `portable_root` exit, then relaunches the launcher `.exe`.
+/// Spawns a detached hidden Windows background watcher (UTF-8 BOM `.ps1` + named single-instance
+/// OS mutex) that waits until all tracked client `.exe` processes inside `portable_root` exit,
+/// then relaunches the launcher `.exe`.
 pub fn spawn_relaunch_watcher_windows(
     portable_root: &Path,
     client_exe_paths: &[PathBuf],
@@ -183,35 +273,13 @@ pub fn spawn_relaunch_watcher_windows(
     {
         let launcher_exe = std::env::current_exe()
             .map_err(|e| format!("Nie można ustalić ścieżki launchera: {}", e))?;
-        let launcher_q = ps_single_quote(&launcher_exe);
-        let root_q = ps_single_quote(portable_root);
-        let targets_ps = client_exe_paths
-            .iter()
-            .map(|p| {
-                let norm = p
-                    .to_string_lossy()
-                    .trim_start_matches(r"\\?\")
-                    .to_lowercase();
-                ps_single_quote_str(&norm)
-            })
-            .collect::<Vec<_>>()
-            .join(", ");
+        let ps_body =
+            build_relaunch_watcher_script(portable_root, &launcher_exe, client_exe_paths);
 
-        let ps_script = format!(
-            "$targets = @({targets}); Start-Sleep -Milliseconds 1200; \
-             while ($true) {{ \
-               $alive = $false; \
-               Get-CimInstance Win32_Process | ForEach-Object {{ \
-                 if ($_.ExecutablePath -and ($targets -contains $_.ExecutablePath.ToLower())) {{ $alive = $true }} \
-               }}; \
-               if (-not $alive) {{ break }}; \
-               Start-Sleep -Seconds 2 \
-             }}; \
-             if (Test-Path -LiteralPath {launcher}) {{ Start-Process -FilePath {launcher} -ArgumentList '--from-game-exit' -WorkingDirectory {root} }}",
-            targets = targets_ps,
-            launcher = launcher_q,
-            root = root_q
-        );
+        let script_path =
+            std::env::temp_dir().join(format!("xxxots_relaunch_{}.ps1", Uuid::new_v4()));
+        fs::write(&script_path, ps_body.as_bytes())
+            .map_err(|e| format!("Nie można zapisać skryptu obserwatora w TEMP: {}", e))?;
 
         let mut cmd = Command::new("powershell.exe");
         cmd.args([
@@ -219,12 +287,17 @@ pub fn spawn_relaunch_watcher_windows(
             "-NonInteractive",
             "-WindowStyle",
             "Hidden",
-            "-Command",
-            &ps_script,
+            "-ExecutionPolicy",
+            "Bypass",
+            "-File",
         ]);
+        cmd.arg(&script_path);
+        cmd.current_dir(std::env::temp_dir());
         cmd.creation_flags(CREATE_NO_WINDOW | DETACHED_PROCESS);
-        cmd.spawn()
-            .map_err(|e| format!("Nie udało się uruchomić obserwatora relaunch: {}", e))?;
+        if let Err(e) = cmd.spawn() {
+            let _ = fs::remove_file(&script_path);
+            return Err(format!("Nie udało się uruchomić obserwatora relaunch: {}", e));
+        }
         Ok(())
     }
 
@@ -384,21 +457,11 @@ pub fn execute_full_uninstall_windows(
         ));
     }
 
-    // 1. Delete OTClient & launcher OS user data directories in %APPDATA% and %LOCALAPPDATA%
-    let user_data_names = [
-        "OTClient",
-        "otclient",
-        "XXXOTS",
-        "XXXOTS-OTClient",
-        "XXXOTSULTRA-OTClient",
-        "com.xxxots.launcher.win",
-        "XXXOTS Launcher",
-    ];
-
+    // 1. Delete exclusively XXXOTS-owned user data directories in %APPDATA% and %LOCALAPPDATA%
     for env_key in ["APPDATA", "LOCALAPPDATA"] {
         if let Ok(base) = std::env::var(env_key) {
             let base_path = PathBuf::from(base);
-            for folder in &user_data_names {
+            for folder in &USER_DATA_DIR_NAMES {
                 let candidate = base_path.join(folder);
                 if candidate.is_dir() {
                     let _ = fs::remove_dir_all(&candidate);
@@ -577,5 +640,30 @@ mod tests {
         assert!(
             validate_safe_portable_uninstall_target(Path::new(r"D:\Tibia\XXXOTS-Launcher")).is_ok()
         );
+    }
+
+    #[test]
+    fn full_uninstall_never_targets_generic_otclient_dirs() {
+        for dir in USER_DATA_DIR_NAMES {
+            assert!(
+                !dir.eq_ignore_ascii_case("otclient"),
+                "Generic OTClient directory must never be deleted by XXXOTS full uninstall"
+            );
+        }
+    }
+
+    #[test]
+    fn relaunch_watcher_script_uses_utf8_bom_and_single_instance_mutex() {
+        let root = Path::new(r"C:\Users\Łukasz\Gry\XXXOTS");
+        let exe = Path::new(r"C:\Users\Łukasz\Gry\XXXOTS\XXXOTS-Launcher.exe");
+        let clients = vec![PathBuf::from(
+            r"C:\Users\Łukasz\Gry\XXXOTS\XXXOTS-OTClient\XXXOTS-OTClient.exe",
+        )];
+        let script = build_relaunch_watcher_script(root, exe, &clients);
+        assert!(script.starts_with('\u{FEFF}'));
+        assert!(script.contains("System.Threading.Mutex"));
+        assert!(script.contains(r"Local\XXXOTS_RelaunchWatcher_"));
+        assert!(script.contains("łukasz"));
+        assert!(script.contains("$PSCommandPath"));
     }
 }

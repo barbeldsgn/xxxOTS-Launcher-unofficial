@@ -1,8 +1,8 @@
 diff --git a/src/client/game.cpp b/src/client/game.cpp
-index 506fd70..0078c57 100644
+index cbda993..43483b2 100644
 --- a/src/client/game.cpp
 +++ b/src/client/game.cpp
-@@ -2011,6 +2011,14 @@ void Game::soulsealFightAction(const uint16_t raceId)
+@@ -2068,6 +2068,14 @@ void Game::soulsealFightAction(const uint16_t raceId)
      m_protocolGame->sendSoulSealsAction(raceId);
  }
  
@@ -17,7 +17,7 @@ index 506fd70..0078c57 100644
  void Game::sendStartOfflineTraining(const uint8_t skillType)
  {
      if (!canPerformGameAction())
-@@ -2319,6 +2327,18 @@ void Game::requestGetRewardDaily(const uint8_t bonusShrine, const std::map<uint1
+@@ -2376,6 +2384,18 @@ void Game::requestGetRewardDaily(const uint8_t bonusShrine, const std::map<uint1
      m_protocolGame->sendGetRewardDaily(bonusShrine, items);
  }
  
@@ -347,32 +347,43 @@ index 3ff34dc..ce3c19f 100644
      g_lua.bindSingletonFunction("g_window", "hide", &PlatformWindow::hide, &g_window);
      g_lua.bindSingletonFunction("g_window", "poll", &PlatformWindow::poll, &g_window);
 diff --git a/src/framework/net/httplogin.cpp b/src/framework/net/httplogin.cpp
-index d4ce90c..4d1c413 100644
+index d4ce90c..49e6bdc 100644
 --- a/src/framework/net/httplogin.cpp
 +++ b/src/framework/net/httplogin.cpp
-@@ -30,6 +30,8 @@
+@@ -30,6 +30,13 @@
  #include <httplib.h>
  
  #include "httplogin.h"
++#include <filesystem>
++#ifdef FRAMEWORK_GRAPHICS
++#include <framework/core/graphicalapplication.h>
++#else
++#include <framework/core/application.h>
++#endif
 +#include <framework/luaengine/luainterface.h>
-+#include <thread>
  #include <framework/core/asyncdispatcher.h>
  #include <framework/core/eventdispatcher.h>
  #include <framework/core/logger.h>
-@@ -496,3 +498,60 @@ bool LoginHttp::parseJsonResponse(const std::string& body) {
+@@ -496,3 +503,81 @@ bool LoginHttp::parseJsonResponse(const std::string& body) {
  
      return true;
  }
 +
 +void LoginHttp::statusRequest(const std::string& host, const std::string& path, uint16_t port, const std::string& requestType)
 +{
-+    std::thread([host, path, port, requestType]() {
++    if (!g_asyncDispatcher || g_app.isTerminated() || g_app.isStopping())
++        return;
++
++    g_asyncDispatcher->detach_task([host, path, port, requestType]() {
++        if (g_app.isTerminated() || g_app.isStopping())
++            return;
++
 +        std::string body;
 +        std::string err;
 +
 +        try {
 +            const std::string cleanPath = path.empty() ? "/" : path;
-+            const std::string payload = std::string("{\"type\":\"") + requestType + "\"}";
++            const std::string payload = json({ { "type", requestType } }).dump();
 +            httplib::Headers headers = {
 +                { "User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36" },
 +                { "Accept", "application/json, text/plain, */*" }
@@ -384,7 +395,15 @@ index d4ce90c..4d1c413 100644
 +                cli.set_connection_timeout(10, 0);
 +                cli.set_read_timeout(10, 0);
 +                cli.set_follow_location(true);
-+                cli.enable_server_certificate_verification(false);
++                std::error_code ec;
++                if (std::filesystem::is_regular_file("./cacert.pem", ec)) {
++                    cli.set_ca_cert_path("./cacert.pem");
++                }
++#ifdef __APPLE__
++                else if (std::filesystem::is_regular_file("/etc/ssl/cert.pem", ec)) {
++                    cli.set_ca_cert_path("/etc/ssl/cert.pem");
++                }
++#endif
 +                if (auto res = cli.Post(cleanPath.c_str(), headers, payload, "application/json")) {
 +                    if (res->status >= 200 && res->status < 300) {
 +                        body = res->body;
@@ -413,12 +432,19 @@ index d4ce90c..4d1c413 100644
 +            }
 +        } catch (const std::exception& e) {
 +            err = e.what();
++        } catch (...) {
++            err = "Unknown error";
 +        }
 +
++        if (g_app.isTerminated() || g_app.isStopping())
++            return;
++
 +        g_dispatcher.addEvent([requestType, body = std::move(body), err = std::move(err)]() {
++            if (g_app.isTerminated() || g_app.isStopping())
++                return;
 +            g_lua.callGlobalField("EnterGame", "onStatusResponse", requestType, body, err);
 +        });
-+    }).detach();
++    });
 +}
 diff --git a/src/framework/net/httplogin.h b/src/framework/net/httplogin.h
 index 04bd683..b590cf8 100644

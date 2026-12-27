@@ -7,42 +7,11 @@ import {
   formatBytes,
   formatWindowsCount,
 } from '../types/launcher';
-import { BarbelModsDisplayTone, resolveBarbelModsDisplay } from '../utils/barbelMods';
+import { resolveBarbelModsDisplay } from '../utils/barbelMods';
+import { BARBEL_TONE_COLORS, DateTimeValue } from './DateTimeValue';
 import { MainActionButton } from './MainActionButton';
 import { OnlineBadge } from './OnlineBadge';
 import { RadarDot } from './RadarDot';
-
-const BARBEL_TONE_COLORS: Record<BarbelModsDisplayTone, string> = {
-  neutral: 'rgba(255, 255, 255, 0.75)',
-  info: '#61AFFF',
-  warning: '#F59E0B',
-  danger: '#F87171',
-  muted: 'rgba(251, 191, 36, 0.8)',
-};
-
-function splitDateTimeParts(raw: string): { date: string; time: string } | null {
-  const trimmed = raw.trim();
-  const match = trimmed.match(/^(\d{4}-\d{2}-\d{2})\s+(\d{2}:\d{2}(?::\d{2})?)$/);
-  if (!match) return null;
-  return { date: match[1], time: match[2] };
-}
-
-const DateTimeValue: React.FC<{ value: string; className?: string }> = ({
-  value,
-  className = '',
-}) => {
-  const parts = splitDateTimeParts(value);
-  if (!parts) {
-    return <span className={className}>{value}</span>;
-  }
-  return (
-    <span className={`inline-flex items-center whitespace-nowrap ${className}`}>
-      <span>{parts.date}</span>
-      <span className="mx-[4px] text-white/40 font-normal select-none">·</span>
-      <span>{parts.time}</span>
-    </span>
-  );
-};
 
 interface SingleServerViewProps {
   profile: ServerProfile;
@@ -323,7 +292,7 @@ export const SingleServerView: React.FC<SingleServerViewProps> = ({
         {/* 3. Rozmiar klienta (+ Patch size when update available) */}
         <div className="flex flex-col items-center justify-center gap-[2px] flex-[1.08] min-w-0 px-[6px]">
           <span className="text-[11px] font-semibold text-white/60 leading-none whitespace-nowrap">
-            {showPatchDelta ? 'Rozmiar / Patch' : 'Rozmiar klienta'}
+            {showPatchDelta ? 'Rozmiar / Patch' : 'Rozmiar gry'}
           </span>
           <div className="flex items-center justify-center gap-[5px] min-w-0">
             <span className="font-mono-tabular text-[12.5px] font-bold text-white whitespace-nowrap">

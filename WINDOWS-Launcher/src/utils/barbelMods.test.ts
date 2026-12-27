@@ -13,6 +13,7 @@ import {
   getUpdateScopeSummary,
   hasBarbelModsProtectionRules,
   isAllowedBarbelModsUrl,
+  mergeMonotonicProgress,
   migrateProtectionRulesV4,
   normalizeBarbelModsRelPath,
   removeBarbelModsProtectionRules,
@@ -170,34 +171,83 @@ describe('Protection rules v4 migration & BarbelMods rule management', () => {
 });
 
 describe('Update scope labels, running lock, and explicit Repair labels', () => {
-  it('distinguishes BarbelMods-only updates even when Naroxx client is up to date', () => {
-    const scope = getUpdateScopeSummary(
+  it('distinguishes BarbelMods-only download vs update CTA labels when official game files are up to date', () => {
+    const freshBarbel = getUpdateScopeSummary(
       {
         hasClientFiles: true,
         hasExecutable: true,
         localVersion: '2026.12.19',
         remoteVersion: '2026.12.19',
         officialDeltaFilesCount: 0,
-        barbelModsDeltaFilesCount: 5,
+        barbelModsInstalledVersion: null,
+        barbelModsHasFiles: false,
+        barbelModsDeltaFilesCount: 74,
         barbelModsStaleCount: 0,
         barbelModsRemoteVersion: '0.0.1',
+        deltaFilesCount: 74,
+      },
+      true
+    );
+    assert.equal(freshBarbel.hasOfficialUpdate, false);
+    assert.equal(freshBarbel.hasBarbelModsUpdate, true);
+    assert.equal(freshBarbel.actionLabel, 'Pobierz BarbelMods');
+    assert.equal(freshBarbel.scopeLabel, 'BarbelMods v0.0.1');
+
+    const updateBarbel = getUpdateScopeSummary(
+      {
+        hasClientFiles: true,
+        hasExecutable: true,
+        localVersion: '2026.12.19',
+        remoteVersion: '2026.12.19',
+        officialDeltaFilesCount: 0,
+        barbelModsInstalledVersion: '0.0.1',
+        barbelModsHasFiles: true,
+        barbelModsDeltaFilesCount: 5,
+        barbelModsStaleCount: 0,
+        barbelModsRemoteVersion: '0.0.2',
         deltaFilesCount: 5,
       },
       true
     );
-    assert.equal(scope.hasOfficialUpdate, false);
-    assert.equal(scope.hasBarbelModsUpdate, true);
-    assert.equal(scope.scopeLabel, 'BarbelMods v0.0.1');
+    assert.equal(updateBarbel.hasOfficialUpdate, false);
+    assert.equal(updateBarbel.hasBarbelModsUpdate, true);
+    assert.equal(updateBarbel.actionLabel, 'Aktualizuj BarbelMods');
+    assert.equal(updateBarbel.scopeLabel, 'BarbelMods v0.0.2');
   });
 
-  it('reports combined scope when both official client and BarbelMods have updates', () => {
-    const scope = getUpdateScopeSummary(
+  it('hides add-on scope and uses only Pobierz grę before base game is installed', () => {
+    const fresh = getUpdateScopeSummary(
+      {
+        hasClientFiles: false,
+        hasExecutable: false,
+        localVersion: 'brak',
+        remoteVersion: '2026.12.19',
+        officialDeltaFilesCount: 842,
+        barbelModsInstalledVersion: null,
+        barbelModsHasFiles: false,
+        barbelModsDeltaFilesCount: 74,
+        barbelModsStaleCount: 0,
+        barbelModsRemoteVersion: '0.0.1',
+        deltaFilesCount: 842,
+      },
+      true
+    );
+    assert.equal(fresh.hasOfficialUpdate, true);
+    assert.equal(fresh.hasBarbelModsUpdate, false);
+    assert.equal(fresh.actionLabel, 'Pobierz grę');
+    assert.equal(fresh.scopeLabel, null);
+  });
+
+  it('reports combined and official-only scopes with clearer Pliki gry wording', () => {
+    const combined = getUpdateScopeSummary(
       {
         hasClientFiles: true,
         hasExecutable: true,
         localVersion: '2026.12.18',
         remoteVersion: '2026.12.19',
         officialDeltaFilesCount: 14,
+        barbelModsInstalledVersion: '0.0.1',
+        barbelModsHasFiles: true,
         barbelModsDeltaFilesCount: 3,
         barbelModsStaleCount: 0,
         barbelModsRemoteVersion: '0.0.2',
@@ -205,9 +255,31 @@ describe('Update scope labels, running lock, and explicit Repair labels', () => 
       },
       true
     );
-    assert.equal(scope.hasOfficialUpdate, true);
-    assert.equal(scope.hasBarbelModsUpdate, true);
-    assert.equal(scope.scopeLabel, 'Klient gry + BarbelMods v0.0.2');
+    assert.equal(combined.hasOfficialUpdate, true);
+    assert.equal(combined.hasBarbelModsUpdate, true);
+    assert.equal(combined.actionLabel, 'Aktualizuj grę');
+    assert.equal(combined.scopeLabel, 'Pliki gry + BarbelMods v0.0.2');
+
+    const officialOnly = getUpdateScopeSummary(
+      {
+        hasClientFiles: true,
+        hasExecutable: true,
+        localVersion: '2026.12.18',
+        remoteVersion: '2026.12.19',
+        officialDeltaFilesCount: 14,
+        barbelModsInstalledVersion: '0.0.2',
+        barbelModsHasFiles: true,
+        barbelModsDeltaFilesCount: 0,
+        barbelModsStaleCount: 0,
+        barbelModsRemoteVersion: '0.0.2',
+        deltaFilesCount: 14,
+      },
+      true
+    );
+    assert.equal(officialOnly.hasOfficialUpdate, true);
+    assert.equal(officialOnly.hasBarbelModsUpdate, false);
+    assert.equal(officialOnly.actionLabel, 'Aktualizuj grę');
+    assert.equal(officialOnly.scopeLabel, 'Pliki gry');
   });
 
   it('blocks updates when a client window is running', () => {
@@ -287,10 +359,15 @@ describe('Per-server BarbelMods settings (Long ON, ULTRA OFF) & cleanup policy',
 });
 
 describe('BarbelMods & Launcher main-screen status display resolvers', () => {
-  it('compares semantic versions with or without v-prefix', () => {
+  it('compares semantic versions with v-prefix, prereleases, and build metadata', () => {
     assert.equal(compareSemver('v1.2.0', '1.1.9'), 1);
     assert.equal(compareSemver('1.1.0', 'v1.1.0'), 0);
     assert.equal(compareSemver('0.0.1', '0.0.2'), -1);
+    assert.equal(compareSemver('1.0.0-rc.1', '1.0.0'), -1);
+    assert.equal(compareSemver('1.0.0', '1.0.0-rc.1'), 1);
+    assert.equal(compareSemver('1.0.0-alpha.2', '1.0.0-alpha.10'), -1);
+    assert.equal(compareSemver('1.0.0-alpha.1', '1.0.0-beta.1'), -1);
+    assert.equal(compareSemver('v1.2.3+build.5', '1.2.3'), 0);
   });
 
   it('hides BarbelMods section completely when disabled and not installed on disk', () => {
@@ -401,6 +478,24 @@ describe('BarbelMods & Launcher main-screen status display resolvers', () => {
     assert.equal(missing.statusText, 'Do pobrania');
   });
 
+  it('hides BarbelMods display completely when base game is not installed yet', () => {
+    const uninstalled = resolveBarbelModsDisplay(
+      {
+        hasClientFiles: false,
+        barbelModsInstalledVersion: null,
+        barbelModsLastUpdatedText: '—',
+        barbelModsHasFiles: false,
+        barbelModsRemoteVersion: '0.0.1',
+        barbelModsDeltaFilesCount: 74,
+        barbelModsStaleCount: 0,
+        barbelModsError: null,
+        isChecking: false,
+      },
+      true
+    );
+    assert.equal(uninstalled.visible, false);
+  });
+
   it('resolves Launcher bottom-bar status: Aktualny, Pominięto, Zatrzymano, Pominięto i zatrzymano', () => {
     const ok = resolveLauncherStatusDisplay({
       autoCheckLauncherUpdates: true,
@@ -441,5 +536,49 @@ describe('BarbelMods & Launcher main-screen status display resolvers', () => {
     assert.equal(skippedStopped.kind, 'skippedAndStopped');
     assert.equal(skippedStopped.label, 'Pominięto i zatrzymano');
     assert.equal(skippedStopped.showUpdateButton, false);
+  });
+});
+
+describe('Monotonic download progress guard', () => {
+  it('suppresses backward percentage & byte regressions within the same active server download', () => {
+    const p1 = {
+      serverId: 'long' as const,
+      isBusy: true,
+      progressValue: 0.33,
+      downloadedBytes: 33_000_000,
+      totalBytes: 100_000_000,
+      speedMBps: 25,
+      label: 'Pobieranie...',
+    };
+    const regressed = mergeMonotonicProgress(p1, {
+      ...p1,
+      progressValue: 0.30,
+      downloadedBytes: 30_000_000,
+    });
+    assert.equal(regressed.progressValue, 0.33);
+    assert.equal(regressed.downloadedBytes, 33_000_000);
+
+    const phaseHandoffZeroTotal = mergeMonotonicProgress(regressed, {
+      ...regressed,
+      progressValue: 0.35,
+      downloadedBytes: 0,
+      totalBytes: 0,
+      label: 'Sprawdzanie BarbelMods...',
+    });
+    assert.equal(phaseHandoffZeroTotal.progressValue, 0.35);
+    assert.equal(phaseHandoffZeroTotal.totalBytes, 100_000_000);
+    assert.equal(phaseHandoffZeroTotal.downloadedBytes, 33_000_000);
+
+    const finished = mergeMonotonicProgress(phaseHandoffZeroTotal, {
+      serverId: 'long',
+      isBusy: false,
+      progressValue: 0,
+      downloadedBytes: 0,
+      totalBytes: 0,
+      speedMBps: 0,
+      label: '',
+    });
+    assert.equal(finished.isBusy, false);
+    assert.equal(finished.progressValue, 0);
   });
 });

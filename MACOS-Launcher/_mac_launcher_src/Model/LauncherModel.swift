@@ -79,13 +79,7 @@ final class LauncherModel: ObservableObject {
     }
     @Published var runningCounts: [String: Int] = [:]
     @Published var runningBreakdowns: [String: RunningClientBreakdown] = [:]
-    @Published var isBusy = false {
-        didSet {
-            busyLock.lock()
-            isBusyMirror = isBusy
-            busyLock.unlock()
-        }
-    }
+    @Published var isBusy = false
     @Published var activeBusyProfileId: String? = nil
     @Published var recentlyCompletedId: String? = nil
     @Published var progressValue: Double = 0
@@ -130,6 +124,7 @@ final class LauncherModel: ObservableObject {
     @Published var gameAppUpdateBytesDone: Int64 = 0
     @Published var gameAppUpdateBytesTotal: Int64 = 0
     @Published var remoteGameAppManifest: MacClientManifestJSON? = nil
+    @Published var hasRemoteGameAppUpdateAvailable: Bool = false
     @Published var localGameAppVersion: String? = nil
     @Published var localGameAppBuildDate: String? = nil
     @Published var showAccessibilityReminder: Bool = false
@@ -157,6 +152,7 @@ final class LauncherModel: ObservableObject {
 
     private let busyLock = NSLock()
     private var isBusyMirror = false
+    private var busyProfileIdMirror: String? = nil
 
     let buildLock = NSRecursiveLock()
     private let metaLock = NSLock()
@@ -182,7 +178,7 @@ final class LauncherModel: ObservableObject {
     private var cancelRequested = false
 
     private let processLock = NSLock()
-    private var activeProcess: Process? = nil
+    private var activeProcesses: [ObjectIdentifier: Process] = [:]
 
     let generationLock = NSLock()
     var refreshGeneration: [String: UInt64] = [:]
@@ -274,6 +270,7 @@ final class LauncherModel: ObservableObject {
     }
 
     deinit {
+        httpClient.invalidate()
         runningFallbackTimer?.invalidate()
         offlineRetryTimer?.invalidate()
         pendingRunningWorkItem?.cancel()
@@ -346,6 +343,54 @@ final class LauncherModel: ObservableObject {
         busyLock.lock()
         defer { busyLock.unlock() }
         return isBusyMirror
+    }
+
+    /// Atomowo rezerwuje stan zajętości (bez wyścigu między wątkami roboczymi a głównym).
+    func tryAcquireBusy(profileId: String? = nil) -> Bool {
+        busyLock.lock()
+        if isBusyMirror {
+            busyLock.unlock()
+            return false
+        }
+        isBusyMirror = true
+        busyProfileIdMirror = profileId
+        busyLock.unlock()
+
+        let apply = {
+            self.busyLock.lock()
+            let currentBusy = self.isBusyMirror
+            let currentProfile = self.busyProfileIdMirror
+            self.busyLock.unlock()
+            self.isBusy = currentBusy
+            self.activeBusyProfileId = currentBusy ? currentProfile : nil
+        }
+        if Thread.isMainThread {
+            apply()
+        } else {
+            DispatchQueue.main.async(execute: apply)
+        }
+        return true
+    }
+
+    func releaseBusy() {
+        busyLock.lock()
+        isBusyMirror = false
+        busyProfileIdMirror = nil
+        busyLock.unlock()
+
+        let apply = {
+            self.busyLock.lock()
+            let currentBusy = self.isBusyMirror
+            let currentProfile = self.busyProfileIdMirror
+            self.busyLock.unlock()
+            self.isBusy = currentBusy
+            self.activeBusyProfileId = currentBusy ? currentProfile : nil
+        }
+        if Thread.isMainThread {
+            apply()
+        } else {
+            DispatchQueue.main.async(execute: apply)
+        }
     }
 
     func sanitizeFolderName(_ raw: String?, fallback: String) -> String {
@@ -632,7 +677,7 @@ final class LauncherModel: ObservableObject {
         do {
             let data = try enc.encode(optsSnapshot)
             try data.write(to: optionsMetaURL, options: .atomic)
-            log("Zapisano ustawienia (mysz=\(optsSnapshot.fixMouseScaling ? "ON" : "OFF"), MC/XLog=\(optsSnapshot.customMcForceExit ? "ON" : "OFF"), Ctrl↔Cmd=\(optsSnapshot.swapCtrlCmd ? "ON" : "OFF"), rotCtrl=\(optsSnapshot.rotateCtrlOnly ? "ON" : "OFF"), sepHK=\(optsSnapshot.separateHotkeyMods ? "ON" : "OFF"), ⌘Text=\(optsSnapshot.keepCmdTextShortcuts ? "ON" : "OFF"), ⌃Text=\(optsSnapshot.allowCtrlTextShortcuts ? "ON" : "OFF"), Ctrl+Strzałki=\(optsSnapshot.blockCtrlArrows ? "ON" : "OFF"), okno=\(optsSnapshot.windowResolutionPreset)/\(optsSnapshot.windowMonitorMode)/\(optsSnapshot.windowPositionMode), preload=\(optsSnapshot.preloadMapSprites)/\(optsSnapshot.preloadRamLimitGb)GB/mcRed=\(optsSnapshot.preloadMcReduceRam ? "\(optsSnapshot.preloadMcRamLimitGb)GB" : "OFF"), autoClose=\(optsSnapshot.autoCloseOnPlay ? "ON" : "OFF"), relaunch=\(optsSnapshot.relaunchOnClientsClosed ? "ON" : "OFF"), reactivate=\(optsSnapshot.reactivateOnClientsClosed ? "ON" : "OFF"), autoUpd=\(optsSnapshot.autoCheckLauncherUpdates ? "ON" : "OFF"), autoInstallUpd=\(optsSnapshot.autoInstallLauncherUpdates ? "ON" : "OFF"), autoGameApp=\(optsSnapshot.autoUpdateGameApp ? "ON" : "OFF"), barbelLong=\(optsSnapshot.enableBarbelModsLong ? "ON" : "OFF"), barbelUltra=\(optsSnapshot.enableBarbelModsUltra ? "ON" : "OFF"), def=\(optsSnapshot.defaultServerId), single=\(optsSnapshot.singleServerMode ? "ON" : "OFF"))")
+            log("Zapisano ustawienia (mysz=\(optsSnapshot.fixMouseScaling ? "ON" : "OFF"), MC/XLog=\(optsSnapshot.customMcForceExit ? "ON" : "OFF"), dynTitle=\(optsSnapshot.dynamicWindowTitle ? "ON" : "OFF"), Ctrl↔Cmd=\(optsSnapshot.swapCtrlCmd ? "ON" : "OFF"), rotCtrl=\(optsSnapshot.rotateCtrlOnly ? "ON" : "OFF"), sepHK=\(optsSnapshot.separateHotkeyMods ? "ON" : "OFF"), ⌘Text=\(optsSnapshot.keepCmdTextShortcuts ? "ON" : "OFF"), ⌃Text=\(optsSnapshot.allowCtrlTextShortcuts ? "ON" : "OFF"), Ctrl+Strzałki=\(optsSnapshot.blockCtrlArrows ? "ON" : "OFF"), okno=\(optsSnapshot.windowResolutionPreset)/\(optsSnapshot.windowMonitorMode)/\(optsSnapshot.windowPositionMode), preload=\(optsSnapshot.preloadMapSprites)/\(optsSnapshot.preloadRamLimitGb)GB/mcRed=\(optsSnapshot.preloadMcReduceRam ? "\(optsSnapshot.preloadMcRamLimitGb)GB" : "OFF"), autoClose=\(optsSnapshot.autoCloseOnPlay ? "ON" : "OFF"), relaunch=\(optsSnapshot.relaunchOnClientsClosed ? "ON" : "OFF"), reactivate=\(optsSnapshot.reactivateOnClientsClosed ? "ON" : "OFF"), autoUpd=\(optsSnapshot.autoCheckLauncherUpdates ? "ON" : "OFF"), autoInstallUpd=\(optsSnapshot.autoInstallLauncherUpdates ? "ON" : "OFF"), autoGameApp=\(optsSnapshot.autoUpdateGameApp ? "ON" : "OFF"), barbelLong=\(optsSnapshot.enableBarbelModsLong ? "ON" : "OFF"), barbelUltra=\(optsSnapshot.enableBarbelModsUltra ? "ON" : "OFF"), def=\(optsSnapshot.defaultServerId), single=\(optsSnapshot.singleServerMode ? "ON" : "OFF"))")
         } catch {
             log("BŁĄD zapisu launcher_mac_options.json: \(error.localizedDescription)")
         }
@@ -648,6 +693,7 @@ final class LauncherModel: ObservableObject {
             gameAppUpdateLock.unlock()
             invalidateRemoteGameAppManifestCache()
             remoteGameAppManifest = nil
+            hasRemoteGameAppUpdateAvailable = false
             if !gameAppUpdateStage.isActive {
                 gameAppUpdateStage = .idle
                 gameAppUpdateStatusText = ""
@@ -662,6 +708,8 @@ final class LauncherModel: ObservableObject {
                     states[p.id] = st
                 }
             }
+        } else {
+            refreshRemoteGameAppUpdateAvailability()
         }
 
         for p in profiles {
@@ -687,6 +735,7 @@ final class LauncherModel: ObservableObject {
         let cfg = """
 fix_mouse_scaling=\(opts.fixMouseScaling ? 1 : 0)
 custom_mc_force_exit=\(opts.customMcForceExit ? 1 : 0)
+dynamic_window_title=\(opts.dynamicWindowTitle ? 1 : 0)
 swap_ctrl_cmd=\(opts.swapCtrlCmd ? 1 : 0)
 rotate_ctrl_only=\(opts.rotateCtrlOnly ? 1 : 0)
 separate_hotkey_mods=\(opts.separateHotkeyMods ? 1 : 0)
@@ -748,9 +797,9 @@ preload_mc_ram_limit_gb=\(preloadMcGb)
         cancelLock.unlock()
         httpClient.cancelAll()
         processLock.lock()
-        let proc = activeProcess
+        let procs = Array(activeProcesses.values)
         processLock.unlock()
-        if let proc = proc, proc.isRunning {
+        for proc in procs where proc.isRunning {
             proc.terminate()
         }
         log("Przerywanie aktualizacji...")
@@ -909,33 +958,38 @@ preload_mc_ram_limit_gb=\(preloadMcGb)
             exitSem.signal()
         }
 
+        let taskId = ObjectIdentifier(task)
         processLock.lock()
-                if isCancelled() {
-                    processLock.unlock()
-                    return (-3, "Anulowano")
-                }
-                do {
-                    try task.run()
-                    activeProcess = task
-                    processLock.unlock()
-                } catch {
-                    processLock.unlock()
-                    return (-1, error.localizedDescription)
-                }
+        if isCancelled() {
+            processLock.unlock()
+            return (-3, "Anulowano")
+        }
+        do {
+            try task.run()
+            activeProcesses[taskId] = task
+            processLock.unlock()
+        } catch {
+            processLock.unlock()
+            return (-1, error.localizedDescription)
+        }
 
         defer {
             processLock.lock()
-            if activeProcess === task { activeProcess = nil }
+            activeProcesses.removeValue(forKey: taskId)
             processLock.unlock()
         }
 
         try? writeHandle.close()
 
+        let outputLock = NSLock()
         var outputData = Data()
         let readGroup = DispatchGroup()
         readGroup.enter()
         DispatchQueue.global(qos: .utility).async {
-            outputData = (try? readHandle.readToEnd()) ?? Data()
+            let data = (try? readHandle.readToEnd()) ?? Data()
+            outputLock.lock()
+            outputData = data
+            outputLock.unlock()
             readGroup.leave()
         }
 
@@ -952,7 +1006,13 @@ preload_mc_ram_limit_gb=\(preloadMcGb)
             return (-2, "Przekroczono limit czasu")
         }
 
-        _ = readGroup.wait(timeout: .now() + 5.0)
-        return (task.terminationStatus, String(data: outputData, encoding: .utf8) ?? "")
+        let readResult = readGroup.wait(timeout: .now() + 5.0)
+        if readResult == .timedOut {
+            return (task.terminationStatus, "")
+        }
+        outputLock.lock()
+        let finalData = outputData
+        outputLock.unlock()
+        return (task.terminationStatus, String(data: finalData, encoding: .utf8) ?? "")
     }
 }

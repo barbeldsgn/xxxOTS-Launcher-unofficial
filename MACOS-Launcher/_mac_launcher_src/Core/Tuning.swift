@@ -76,6 +76,7 @@ enum Tuning {
         "https://raw.githubusercontent.com/barbeldsgn/xxxOTS-Client-unofficial/"
     ]
     static let maxChangelogBytes: Int64 = 524_288
+    static let maxOnlineStatusBytes: Int64 = 524_288
     static let changelogTimeout: TimeInterval = 8.0
     static let allowedBarbelModsURLPrefixes: [String] = [
         "https://raw.githubusercontent.com/barbeldsgn/xxxOTS-Client-unofficial/",

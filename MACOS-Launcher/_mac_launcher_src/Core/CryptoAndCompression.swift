@@ -1,6 +1,7 @@
 import Foundation
 import CryptoKit
 import Compression
+import Darwin
 
 // MARK: - SHA-256, raw DEFLATE i gunzip
 
@@ -103,16 +104,61 @@ func gunzipInMemory(_ gz: Data) throws -> Data {
         return idx..<endOfPayload
     }
 
-    let deflatePayload = gz.subdata(in: payloadRange)
-    do {
-        let out = try (deflatePayload as NSData).decompressed(using: .zlib) as Data
-        guard out.count <= Tuning.maxGunzipSize else {
-            throw makeErr("Rozpakowany manifest przekracza limit \(Tuning.maxGunzipSize) B")
-        }
-        return out
-    } catch let err as NSError where err.domain == "GZIP" {
-        throw err
-    } catch {
-        throw makeErr("Blad dekompresji .files.gz: \(error.localizedDescription)")
+    guard !payloadRange.isEmpty else {
+        throw makeErr("Pusty strumien DEFLATE w GZIP")
     }
+
+    let streamPtr = UnsafeMutablePointer<compression_stream>.allocate(capacity: 1)
+    memset(streamPtr, 0, MemoryLayout<compression_stream>.stride)
+    defer { streamPtr.deallocate() }
+
+    guard compression_stream_init(streamPtr, COMPRESSION_STREAM_DECODE, COMPRESSION_ZLIB) == COMPRESSION_STATUS_OK else {
+        throw makeErr("Nie udalo sie zainicjowac dekompresora GZIP")
+    }
+    defer { compression_stream_destroy(streamPtr) }
+
+    let outBufSize = 65_536
+    let outBuf = UnsafeMutablePointer<UInt8>.allocate(capacity: outBufSize)
+    defer { outBuf.deallocate() }
+
+    var out = Data()
+    out.reserveCapacity(min(gz.count * 4, Tuning.maxGunzipSize))
+    var reachedEnd = false
+
+    try gz.withUnsafeBytes { rawBuf in
+        guard let base = rawBuf.bindMemory(to: UInt8.self).baseAddress else {
+            throw makeErr("Brak bufora GZIP")
+        }
+        streamPtr.pointee.src_ptr = base.advanced(by: payloadRange.lowerBound)
+        streamPtr.pointee.src_size = payloadRange.count
+        let flags = Int32(COMPRESSION_STREAM_FINALIZE.rawValue)
+
+        while true {
+            streamPtr.pointee.dst_ptr = outBuf
+            streamPtr.pointee.dst_size = outBufSize
+            let status = compression_stream_process(streamPtr, flags)
+            let produced = outBufSize - streamPtr.pointee.dst_size
+            if produced > 0 {
+                if out.count + produced > Tuning.maxGunzipSize {
+                    throw makeErr("Rozpakowany manifest przekracza limit \(Tuning.maxGunzipSize) B")
+                }
+                out.append(outBuf, count: produced)
+            }
+            if status == COMPRESSION_STATUS_ERROR {
+                throw makeErr("Blad dekompresji .files.gz")
+            }
+            if status == COMPRESSION_STATUS_END {
+                reachedEnd = true
+                break
+            }
+            if streamPtr.pointee.src_size == 0 && produced == 0 {
+                throw makeErr("Niekompletny strumien GZIP")
+            }
+        }
+    }
+
+    guard reachedEnd else {
+        throw makeErr("Niekompletny strumien GZIP")
+    }
+    return out
 }

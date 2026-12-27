@@ -231,7 +231,7 @@ export const MainActionButton: React.FC<MainActionButtonProps> = ({
       case 'download':
         return 'Pobierz grę';
       case 'update':
-        return isUpdateBlockedByRunning ? 'Zamknij grę' : 'Aktualizuj grę';
+        return isUpdateBlockedByRunning ? 'Zamknij grę' : updateScope.actionLabel;
       case 'play':
         return runningCount > 0 ? 'Graj (+ MC)' : 'Graj';
     }
@@ -247,7 +247,7 @@ export const MainActionButton: React.FC<MainActionButtonProps> = ({
     mode === 'update' && isUpdateBlockedByRunning
       ? 'GRA JEST URUCHOMIONA'
       : mode === 'completed'
-        ? 'KLIENT GOTOWY DO GRY'
+        ? 'WSZYSTKO AKTUALNE'
         : null;
 
   const drawerScopeText = (() => {
@@ -255,9 +255,6 @@ export const MainActionButton: React.FC<MainActionButtonProps> = ({
       return isUpdateBlockedByRunning
         ? 'Zamknij okno gry, aby zaktualizować'
         : updateScope.scopeLabel;
-    }
-    if (mode === 'download') {
-      return updateScope.scopeLabel;
     }
     return null;
   })();
@@ -829,7 +826,7 @@ export const MainActionButton: React.FC<MainActionButtonProps> = ({
 
       {/* Caption under button */}
       <div
-        className="relative z-10 flex items-center justify-center w-[184px] h-[20px] mt-[8px] font-bold whitespace-nowrap truncate"
+        className="relative z-10 flex items-center justify-center w-[212px] -mx-[14px] h-[20px] mt-[8px] font-bold whitespace-nowrap truncate"
         style={{
           fontSize: mode === 'working' && totalBytes === 0 ? '11.5px' : '13.5px',
           color: isCleanVisual

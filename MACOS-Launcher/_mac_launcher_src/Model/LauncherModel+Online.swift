@@ -13,15 +13,6 @@ extension LauncherModel {
         let ultra: LandingStatusEntryJSON?
     }
 
-    private static let onlineCountSession: URLSession = {
-        let cfg = URLSessionConfiguration.ephemeral
-        cfg.timeoutIntervalForRequest = 4.0
-        cfg.timeoutIntervalForResource = 5.0
-        cfg.requestCachePolicy = .reloadIgnoringLocalCacheData
-        cfg.urlCache = nil
-        return URLSession(configuration: cfg)
-    }()
-
     private static func mapLandingEntry(_ entry: LandingStatusEntryJSON?) -> Int? {
         guard let e = entry else { return nil }
         if e.online == false { return 0 }
@@ -30,25 +21,20 @@ extension LauncherModel {
     }
 
     private static func syncFetchText(urlString: String) -> String? {
-        guard let url = URL(string: urlString) else { return nil }
-        var req = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 4.0)
-        req.setValue("Mozilla/5.0 (Macintosh; Intel Mac OS X 14_0) XXXOTS-Launcher/\(Tuning.currentLauncherVersion)", forHTTPHeaderField: "User-Agent")
-        req.setValue("no-cache", forHTTPHeaderField: "Cache-Control")
-        let sem = DispatchSemaphore(value: 0)
-        var result: String? = nil
-        let task = onlineCountSession.dataTask(with: req) { data, response, _ in
-            defer { sem.signal() }
-            if let http = response as? HTTPURLResponse, (200...299).contains(http.statusCode),
-               let data = data, let text = String(data: data, encoding: .utf8) {
-                result = text
-            }
-        }
-        task.resume()
-        if sem.wait(timeout: .now() + 4.5) == .timedOut {
-            task.cancel()
+        guard let url = URL(string: urlString),
+              url.scheme?.lowercased() == "https",
+              url.host != nil else { return nil }
+        guard let res = try? RangeHTTPClient.fetchBounded(
+            url: url,
+            maxBytes: Tuning.maxOnlineStatusBytes,
+            timeout: 4.0,
+            userAgent: "Mozilla/5.0 (Macintosh; Intel Mac OS X 14_0) XXXOTS-Launcher/\(Tuning.currentLauncherVersion)",
+            extraHeaders: ["Cache-Control": "no-cache"],
+            acceptAnyHTTPStatus: false
+        ) else {
             return nil
         }
-        return result
+        return String(data: res.data, encoding: .utf8)
     }
 
     static func parseOnlinePlayersHTML(_ html: String) -> Int? {

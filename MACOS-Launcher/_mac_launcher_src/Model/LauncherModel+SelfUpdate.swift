@@ -36,7 +36,7 @@ extension LauncherModel {
     }
 
     func reopenLauncherUpdateScreen() {
-        guard availableLauncherUpdate != nil, !isBusy, !isApplyingLauncherUpdate else { return }
+        guard availableLauncherUpdate != nil, !isBusyNow(), !isApplyingLauncherUpdate else { return }
         showAppOptions = false
         launcherUpdateError = nil
         startupPhase = .updateAvailable
@@ -71,51 +71,12 @@ extension LauncherModel {
     }
 
     private func fetchShortTimeout(url: URL, maxBytes: Int64, timeout: TimeInterval = Tuning.startupCheckTimeout) throws -> (data: Data, statusCode: Int) {
-        let cfg = URLSessionConfiguration.ephemeral
-        cfg.timeoutIntervalForRequest = timeout
-        cfg.timeoutIntervalForResource = timeout + 1.0
-        cfg.waitsForConnectivity = false
-        cfg.requestCachePolicy = .reloadIgnoringLocalCacheData
-        let session = URLSession(configuration: cfg)
-        defer { session.finishTasksAndInvalidate() }
-
-        var req = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: timeout)
-        req.setValue(Tuning.userAgent, forHTTPHeaderField: "User-Agent")
-
-        let sem = DispatchSemaphore(value: 0)
-        var outData: Data?
-        var outResp: URLResponse?
-        var outErr: Error?
-
-        let task = session.dataTask(with: req) { data, resp, err in
-            outData = data
-            outResp = resp
-            outErr = err
-            sem.signal()
-        }
-        task.resume()
-        if sem.wait(timeout: .now() + timeout + 1.5) == .timedOut {
-            task.cancel()
-            throw NSError(domain: NSURLErrorDomain, code: NSURLErrorTimedOut, userInfo: [
-                NSLocalizedDescriptionKey: "Przekroczono czas oczekiwania na połączenie"
-            ])
-        }
-
-        if let err = outErr {
-            throw err
-        }
-        guard let http = outResp as? HTTPURLResponse else {
-            throw NSError(domain: NSURLErrorDomain, code: NSURLErrorBadServerResponse, userInfo: [
-                NSLocalizedDescriptionKey: "Nieprawidłowa odpowiedź serwera"
-            ])
-        }
-        let payload = outData ?? Data()
-        if Int64(payload.count) > maxBytes {
-            throw NSError(domain: "HTTP", code: -2, userInfo: [
-                NSLocalizedDescriptionKey: "Odpowiedź przekracza dozwolony limit"
-            ])
-        }
-        return (payload, http.statusCode)
+        try RangeHTTPClient.fetchBounded(
+            url: url,
+            maxBytes: maxBytes,
+            timeout: timeout,
+            acceptAnyHTTPStatus: true
+        )
     }
 
     private func isOfflineNetworkError(_ error: Error) -> Bool {
@@ -294,7 +255,7 @@ extension LauncherModel {
                             self.launcherUpdateDismissedVersion = info.version
                             self.startupPhase = .ready
                             self.startInitialServerRefreshIfNeeded(includeLauncherUpdate: false)
-                        } else if self.currentOptions().autoInstallLauncherUpdates && self.isBaseDirWritable() && !self.isBusy && !self.isApplyingLauncherUpdate {
+                        } else if self.currentOptions().autoInstallLauncherUpdates && self.isBaseDirWritable() && !self.isBusyNow() && !self.isApplyingLauncherUpdate {
                             self.startupPhase = .updating
                             self.applyLauncherUpdate()
                         } else {
@@ -406,7 +367,7 @@ extension LauncherModel {
                             let sizeHint = info.downloadBytes > 0 ? " (do pobrania: \(formatBytes(info.downloadBytes)))" : ""
                             self.log("Dostępna aktualizacja launchera: v\(info.version) (obecna v\(info.currentVersion))\(sizeHint).")
                         }
-                        if showOverlayIfAvailable && !self.isBusy && !self.isApplyingLauncherUpdate {
+                        if showOverlayIfAvailable && !self.isBusyNow() && !self.isApplyingLauncherUpdate {
                             self.launcherUpdateDismissedVersion = nil
                             self.showAppOptions = false
                             if self.currentOptions().autoInstallLauncherUpdates && self.isBaseDirWritable() {
@@ -608,7 +569,7 @@ extension LauncherModel {
                         sem.signal()
                         group.leave()
                     }
-                    if accumulator.hasError() { return }
+                    if accumulator.hasError() || self.isCancelled() { return }
                     do {
                         let expectedLen64 = batch.end - batch.start + 1
                         let batchData = try self.fetchWithRetry(
@@ -622,6 +583,7 @@ extension LauncherModel {
                             throw NSError(domain: "RANGE", code: -3, userInfo: [NSLocalizedDescriptionKey: "Niezgodny rozmiar odpowiedzi HTTP Range"])
                         }
                         for entry in batch.entries {
+                            if self.isCancelled() { return }
                             let relStart = Int(entry.o - batch.start)
                             let relEnd = relStart + entry.c
                             guard relStart >= 0 && relEnd >= relStart && relEnd <= batchData.count else {
@@ -662,7 +624,7 @@ extension LauncherModel {
             }
 
             for largeEntry in largeEntries {
-                if accumulator.hasError() { break }
+                if accumulator.hasError() || isCancelled() { break }
                 sem.wait()
                 group.enter()
                 DispatchQueue.global(qos: .userInitiated).async {
@@ -670,7 +632,7 @@ extension LauncherModel {
                         sem.signal()
                         group.leave()
                     }
-                    if accumulator.hasError() { return }
+                    if accumulator.hasError() || self.isCancelled() { return }
                     do {
                         try self.downloadLargeEntry(
                             largeEntry,
@@ -686,6 +648,9 @@ extension LauncherModel {
             }
 
             group.wait()
+            if isCancelled() {
+                throw NSError(domain: "CANCEL", code: -999, userInfo: [NSLocalizedDescriptionKey: "Anulowano przez użytkownika"])
+            }
             if let err = accumulator.getError() {
                 throw err
             }
@@ -821,6 +786,7 @@ extension LauncherModel {
             /usr/bin/open -a "$TARGET_APP" >/dev/null 2>&1 || true
             exit 0
           else
+            rm -rf "$TARGET_APP" 2>/dev/null || true
             mv "$BACKUP_APP" "$TARGET_APP" 2>/dev/null || true
           fi
         fi
@@ -848,22 +814,21 @@ extension LauncherModel {
     func applyLauncherUpdate() {
         guard let info = availableLauncherUpdate else { return }
         guard !isApplyingLauncherUpdate else { return }
-        guard !isBusy else {
-            let msg = "Nie można zaktualizować launchera podczas aktywnej aktualizacji gry — poczekaj na zakończenie."
-            log(msg)
-            launcherUpdateError = msg
-            return
-        }
         guard isBaseDirWritable() else {
             let msg = "Brak praw zapisu w katalogu launchera (\(baseDir)). Przenieś aplikację lub pobierz wydanie ręcznie z GitHub."
             log("BŁĄD self-update: \(msg)")
             launcherUpdateError = msg
             return
         }
+        guard tryAcquireBusy(profileId: nil) else {
+            let msg = "Nie można zaktualizować launchera podczas aktywnej aktualizacji gry — poczekaj na zakończenie."
+            log(msg)
+            launcherUpdateError = msg
+            return
+        }
 
         resetCancelState()
         stopOfflineRetryTimer()
-        isBusy = true
         isApplyingLauncherUpdate = true
         startupPhase = .updating
         launcherUpdateError = nil
@@ -876,11 +841,18 @@ extension LauncherModel {
 
         DispatchQueue.global(qos: .userInitiated).async {
             let fm = FileManager.default
-            let stagingDir = fm.temporaryDirectory.appendingPathComponent(
-                "xxxots_launcher_update_\(UUID().uuidString)",
+            let targetAppURL = Bundle.main.bundleURL
+            // Staging na tym samym wolumenie co docelowy .app gwarantuje szybkie klonowanie APFS i atomowe mv
+            let stagingParentDir = targetAppURL.deletingLastPathComponent()
+            if let staleItems = try? fm.contentsOfDirectory(atPath: stagingParentDir.path) {
+                for item in staleItems where item.hasPrefix(".xxxots_launcher_update_") {
+                    try? fm.removeItem(at: stagingParentDir.appendingPathComponent(item))
+                }
+            }
+            let stagingDir = stagingParentDir.appendingPathComponent(
+                ".xxxots_launcher_update_\(UUID().uuidString)",
                 isDirectory: true
             )
-            let targetAppURL = Bundle.main.bundleURL
             let stagedAppURL = stagingDir.appendingPathComponent(targetAppURL.lastPathComponent, isDirectory: true)
             var handoffStarted = false
             var wasCancelled = false
@@ -895,9 +867,10 @@ extension LauncherModel {
             defer {
                 if !handoffStarted {
                     try? fm.removeItem(at: stagingDir)
+                    self.resetCancelState()
+                    self.releaseBusy()
                     DispatchQueue.main.async {
                         self.isApplyingLauncherUpdate = false
-                        self.isBusy = false
                         self.launcherUpdateProgress = 0
                         self.launcherUpdateStatus = ""
                         self.launcherUpdateBytesDone = 0
@@ -1003,6 +976,13 @@ extension LauncherModel {
                     Thread.sleep(forTimeInterval: 1.0)
                 }
 
+                try self.spawnDetachedLauncherSwap(
+                    targetAppURL: targetAppURL,
+                    stagedAppURL: stagedAppURL,
+                    stagingDir: stagingDir
+                )
+                handoffStarted = true
+
                 self.updateMeta { meta in
                     meta.pendingUpdateCelebration = PendingUpdateCelebration(
                         fromVersion: info.currentVersion,
@@ -1010,14 +990,7 @@ extension LauncherModel {
                     )
                     meta.skippedLauncherVersion = nil
                 }
-
                 self.appendUpdateLog("SELF-UPDATE MAC \(info.currentVersion) -> \(info.version)")
-                try self.spawnDetachedLauncherSwap(
-                    targetAppURL: targetAppURL,
-                    stagedAppURL: stagedAppURL,
-                    stagingDir: stagingDir
-                )
-                handoffStarted = true
 
                 DispatchQueue.main.async {
                     NSApp.terminate(nil)

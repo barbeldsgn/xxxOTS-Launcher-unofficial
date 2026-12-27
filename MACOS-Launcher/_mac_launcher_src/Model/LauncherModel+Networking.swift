@@ -430,7 +430,7 @@ extension LauncherModel {
                 var barbelWikiDate: String? = localBarbel?.wikiGenerated
                 var barbelErr: String? = nil
 
-                if barbelEnabled {
+                if barbelEnabled && hasFiles {
                     do {
                         let bm = try self.fetchBarbelModsManifest(forceRefresh: false, allowWhenCancelled: true)
                         barbelRemoteVer = bm.version
@@ -448,7 +448,7 @@ extension LauncherModel {
                         barbelErr = error.localizedDescription
                         self.log("OSTRZEŻENIE BarbelMods (\(p.title)): \(error.localizedDescription)")
                     }
-                } else if hasBarbelFiles || localBarbel != nil {
+                } else if hasFiles && (hasBarbelFiles || localBarbel != nil) {
                     // Pasywny odczyt manifestu tylko do wyświetlenia statusu (Pominięty · wyłączony) — bez modyfikowania delty
                     if let bm = try? self.fetchBarbelModsManifest(forceRefresh: false, allowWhenCancelled: true) {
                         barbelRemoteVer = bm.version
@@ -464,7 +464,7 @@ extension LauncherModel {
                 var gameAppDeltaBytes: Int64 = 0
                 var gameAppRemoteVer: String? = nil
 
-                if self.currentOptions().autoUpdateGameApp, (hasFiles || hasBundle) {
+                if self.currentOptions().autoUpdateGameApp, hasFiles {
                     if let gm = self.fetchRemoteClientManifest(forceRefresh: false, allowWhenCancelled: true) {
                         gameAppRemoteVer = gm.version
                         let expectedSha = gm.templateSha256.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
@@ -484,7 +484,7 @@ extension LauncherModel {
                             gameAppDeltaBytes = alreadyCachedZip ? 0 : max(0, gm.templateSize ?? 0)
                         }
                     }
-                } else if !self.currentOptions().autoUpdateGameApp, hasBundle {
+                } else if !self.currentOptions().autoUpdateGameApp, hasFiles && hasBundle {
                     // Pasywne sprawdzenie wersji .app gdy auto-aktualizacja jest zatrzymana (bez wywoływania aktualizacji)
                     if let gm = self.fetchRemoteClientManifest(forceRefresh: false, allowWhenCancelled: true, ignoreAutoUpdateToggle: true) {
                         gameAppRemoteVer = gm.version
@@ -534,8 +534,8 @@ extension LauncherModel {
                 }
 
                 var summaryParts: [String] = []
-                if officialDeltaCount > 0 { summaryParts.append("\(officialDeltaCount) plików klienta") }
-                if gameAppNeedsUpdate { summaryParts.append("Silnik game.app v\(gameAppRemoteVer ?? "?")") }
+                if officialDeltaCount > 0 { summaryParts.append("\(officialDeltaCount) plików gry") }
+                if gameAppNeedsUpdate { summaryParts.append("Silnik macOS v\(gameAppRemoteVer ?? "?")") }
                 if barbelDeltaCount > 0 || barbelStaleCount > 0 { summaryParts.append("BarbelMods v\(barbelRemoteVer ?? "?") (\(barbelDeltaCount) plików)") }
 
                 if !summaryParts.isEmpty {

@@ -2,9 +2,64 @@
 
 | System | Najnowsza wersja | Data | Link |
 | :--- | :---: | :---: | :--- |
-| 🍎 **macOS** | `v1.2.5` | 2026-12-26 | [Przejdź do zmian](#v1-2-5) |
-| 🪟 **Windows** | `v1.2.4` | 2026-12-26 | [Przejdź do zmian](#v1-2-4) |
-| 🧩 **macOS `game.app`** *(custom OTClient)* | `v1.2.5` *(kanał `game-release`, dynamicznie z `CHANGELOG.md`)* | 2026-12-26 | [Ostatnie zmiany silnika](#v1-2-5-game-app) |
+| 🍎 **macOS** | `v1.2.6` | 2026-12-27 | [Przejdź do zmian](#v1-2-6) |
+| 🪟 **Windows** | `v1.2.6` | 2026-12-27 | [Przejdź do zmian](#v1-2-6) |
+| 🧩 **macOS `game.app`** *(custom OTClient)* | `v1.2.6` *(kanał `game-release`, dynamicznie z `CHANGELOG.md`)* | 2026-12-27 | [Ostatnie zmiany silnika](#v1-2-6-game-app) |
+
+---
+
+<a id="v1-2-6"></a>
+## 🌐 macOS & Windows — `v1.2.6` [2026-12-27]
+
+**Dynamiczny tytuł okna gry na macOS (`<Świat> • <Nick> <Level> <Profesja>`), płynny pasek postępu pobierania na Windows, ukrywanie dodatków przed instalacją podstawki z dopasowanymi nazwami przycisków oraz duży pakiet poprawek stabilności i bezpieczeństwa (`game.app` + Launcher)**
+
+### 🌐 Wspólne zmiany (macOS & Windows)
+
+#### ✨ Dodano i poprawiono
+
+* **Czystszy ekran przed instalacją gry i dopasowane podpisy głównego przycisku:**
+  * Przed zainstalowaniem podstawowej gry przycisk wyświetla wyłącznie **`Pobierz grę`** — bez pokazywania aktualizacji, zakresu ani statusu dodatków (**BarbelMods** / silnik macOS).
+  * Po zainstalowaniu podstawki etykieta przycisku dopasowuje się bezpośrednio do wykrytego wariantu: **`Pobierz BarbelMods`** (pierwsza instalacja) lub **`Aktualizuj BarbelMods`** (aktualizacja nakładki) oraz **`Aktualizuj grę`** dla plików gry.
+* **Utwardzenie bezpieczeństwa i stabilności launchera (audyt kodu):**
+  * Twarde limity rozmiaru pobieranych plików i strumieniowej dekompresji, ścisła walidacja adresów URL oraz ścieżek manifestów, atomowe zapisy z bezpiecznym rollbackiem oraz dodatkowe zabezpieczenia przy pełnym odinstalowaniu (ochrona katalogu nadrzędnego).
+* **Dokumentacja i media:**
+  * Zwolniono i poprawiono czytelność animacji przejść trybów w `docs/media/anim-modes-transitions.webp`.
+
+### 🍎 Tylko macOS
+
+#### ✨ Dodano i zmieniono
+
+* **Przełącznik `Dynamiczny tytuł okna` w `Ustawienia → Ogólne`:**
+  * Dodano opcję `dynamic_window_title` (domyślnie włączoną) w sekcji **`KLIENT GRY (.app)`** (`mac_options.cfg` rozszerzone do **19 kluczy**) z natychmiastową obsługą **Live-Reload** przez Darwin Notification (`com.xxxots.launcher.macOptionsChanged`) bez restartowania gry.
+* **Czytelniejsze etykiety aktualizacji silnika macOS:**
+  * Zastąpiono mylącą nazwę „klient gry” konkretnymi podpisami na głównym przycisku: **`Pobierz silnik macOS`** / **`Aktualizuj silnik macOS`** (gdy do aktualizacji jest sam silnik `.app`) oraz **`Aktualizuj pakiet`** (gdy aktualizowany jest razem z **BarbelMods**).
+* Zaktualizowano `Core/Models.swift`, `Core/Utilities.swift`, `Core/Protection.swift`, `Core/Tuning.swift`, `Core/CryptoAndCompression.swift`, `Networking/RangeHTTPClient.swift`, `Model/LauncherModel*.swift`, `UI/MainActionButtonView.swift`, `UI/Settings/SettingsGeneralTab.swift`, `UI/ServerViews.swift`, `UI/ContentView.swift` oraz `MACOS-Launcher/ARCHITEKTURA_macos.md`.
+
+### 🧩 Tylko macOS — `game.app` (custom OTClient) <a id="v1-2-6-game-app"></a>
+
+#### ✨ Dodano (`01-cocoa-window-and-options.patch`, `03-client-titlebar-hooks.patch`)
+
+* **Natywny dynamiczny tytuł okna gry (`<Świat> • <Nick> <Level> <Profesja>`):**
+  * Po zalogowaniu pasek okna automatycznie ustawia tytuł w formacie UTF-8, np. `XXXOTS Long • Barbel 450 EK` (skróty profesji: `EK`/`K`, `RP`/`P`, `ED`/`D`, `MS`/`S`, `EM`/`M`, z obsługą braku profesji / Rookgaardu bez wiszącej spacji i fallbackiem nazwy świata).
+  * Ochrona przed nadpisywaniem przez wbudowane skrypty Lua klienta (`OTClient - Nick`), automatyczne odświeżanie przy starcie gry (natychmiast + opóźnione 200 ms i 700 ms na wypadek późniejszego pakietu profesji/świata), przy zmianie poziomu (`LocalPlayer::setLevel`) i profesji (`Player::setVocation`) oraz czysty powrót do bazowego tytułu okna po wylogowaniu (`processGameEnd` / `resetGameStates`).
+  * Sterowanie w locie przez `dynamic_window_title=1` w `mac_options.cfg` (Live-Reload bez restartu gry).
+
+#### 🔧 Poprawiono i utwardzono (`patches/01..05`, `build_macos_template.sh`, `build-macos-game-engine.yml`)
+
+* **Łatka `01` (`cocoawindow.mm`):** atomowe (`std::atomic<bool>`) przełączniki współdzielone między wątkami, standardowe `Quit (⌘Q)` w menu aplikacji (blokowane wyłącznie online przy `custom_mc_force_exit=ON`), izolowana per-użytkownikowa maska SkyLight w `NSTemporaryDirectory()` (`xxxots_hk_mask_<uid>.bin`), czystsze zamykanie wątku `CGEventTap` i zwalnianie zasobów w `terminate()`, hook wątku Lua dla Live-Reloadu etykiet klawiszy oraz ochrona ikony `.icns` w Docku.
+* **Łatka `02` (`uitextedit.h/.cpp`):** dwukierunkowa synchronizacja etykiet **`Control` ↔ `Ctrl`** na żywo przez Darwin Notification (bez narzutu w `drawSelf()`), bezpieczne czyszczenie wskaźników w `~UITextEdit()` i poprawa zaznaczania pola logowania bez kradzieży fokusu z pola hasła.
+* **Łatka `04` (`httplogin.cpp`):** `LoginHttp::statusRequest` przez `g_asyncDispatcher` z serializacją `nlohmann::json`, pełną weryfikacją TLS (`./cacert.pem` / `/etc/ssl/cert.pem`) i ochroną przed wyścigiem przy zamykaniu klienta.
+* **Łatka `05` (`spriteappearances.cpp`):** per-wątkowy bufor `scratch`, bariera wyjątków `try/catch` + `WorkerFinishGuard` na granicy GCD, rozszerzony zakres limitów RAM preloadu (`2–32 GB`) i dokładniejsze zliczanie otwartych okien MC.
+* **Pipeline budowania i CI:** kontrola `otool -l` (brak `LC_RPATH` wskazujących na `/opt/homebrew` lub `/usr/local`), przypięty runner `macos-15`, odizolowany nieprzerywalny job publikacji `publish-game-release` na `ubuntu-latest` oraz ulepszony cache `vcpkg` + `ccache` kluczowany hashem łatek.
+
+### 🪟 Tylko Windows
+
+#### 🐛 Naprawiono i ulepszono
+
+* **Naprawiony, płynny pasek postępu pobierania (0 → 100%):**
+  * Wyeliminowano cofanie się i skakanie procentów podczas wielowątkowego pobierania plików gry — postęp jest teraz agregowany monotonicznie zarówno po stronie backendu Rust (`updater.rs`), jak i po stronie frontendu (`mergeMonotonicProgress` w `src/utils/barbelMods.ts`).
+* **Wyrównanie numeracji wydania i utwardzenie backendu:**
+  * Wyrównano numerację Windows z `v1.2.4` do wspólnego tagu wydania **`v1.2.6`** (wersja `v1.2.5` była wyłącznie dla macOS), zaktualizowano `src-tauri/src/{updater,lib,barbel_mods,self_update,online,windows_ops,models}.rs`, `src/utils/barbelMods.ts` (oraz testy jednostkowe `barbelMods.test.ts`), `src/components/{ServerTile,SingleServerView,InlineSettingsView}.tsx` i `src/App.tsx`.
 
 ---
 

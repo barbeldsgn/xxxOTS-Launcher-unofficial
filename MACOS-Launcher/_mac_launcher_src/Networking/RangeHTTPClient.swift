@@ -61,6 +61,18 @@ final class RangeHTTPClient: NSObject, URLSessionDataDelegate {
         session?.invalidateAndCancel()
     }
 
+    /// Zrywa silną referencję URLSession -> delegate i anuluje aktywne zadania.
+    func invalidate() {
+        lock.lock()
+        cancelled = true
+        let active = tasks.values.map { $0.task }
+        lock.unlock()
+        for t in active {
+            t.cancel()
+        }
+        session?.invalidateAndCancel()
+    }
+
     func resetCancellation() {
         lock.lock()
         cancelled = false
@@ -202,6 +214,12 @@ final class RangeHTTPClient: NSObject, URLSessionDataDelegate {
             }
         }
 
+        if response.expectedContentLength > 0 && response.expectedContentLength > state.maxBytes {
+            state.customError = NSError(domain: "RANGE", code: -4, userInfo: [NSLocalizedDescriptionKey: "Przekroczono maksymalny rozmiar odpowiedzi (\(state.maxBytes) B)"])
+            completionHandler(.cancel)
+            return
+        }
+
         completionHandler(.allow)
     }
 
@@ -241,5 +259,162 @@ final class RangeHTTPClient: NSObject, URLSessionDataDelegate {
             state.error = err
         }
         state.semaphore.signal()
+    }
+
+    // MARK: - Strumieniowe pobieranie z twardym limitem maxBytes w locie
+
+    private final class BoundedHTTPFetchDelegate: NSObject, URLSessionDataDelegate {
+        private let lock = NSLock()
+        private let semaphore = DispatchSemaphore(value: 0)
+        private let maxBytes: Int64
+        private let acceptAnyHTTPStatus: Bool
+        private var buffer = Data()
+        private var statusCode: Int? = nil
+        private var customError: Error? = nil
+        private var completionError: Error? = nil
+        private var completed = false
+
+        init(maxBytes: Int64, acceptAnyHTTPStatus: Bool) {
+            self.maxBytes = maxBytes
+            self.acceptAnyHTTPStatus = acceptAnyHTTPStatus
+            super.init()
+        }
+
+        func wait(timeout: TimeInterval) -> DispatchTimeoutResult {
+            semaphore.wait(timeout: .now() + timeout)
+        }
+
+        func snapshotResult() throws -> (data: Data, statusCode: Int) {
+            lock.lock()
+            defer { lock.unlock() }
+            if let err = customError ?? completionError {
+                throw err
+            }
+            guard let code = statusCode else {
+                throw NSError(
+                    domain: NSURLErrorDomain,
+                    code: NSURLErrorBadServerResponse,
+                    userInfo: [NSLocalizedDescriptionKey: "Nieprawidłowa odpowiedź serwera"]
+                )
+            }
+            return (buffer, code)
+        }
+
+        func urlSession(
+            _ session: URLSession,
+            dataTask: URLSessionDataTask,
+            didReceive response: URLResponse,
+            completionHandler: @escaping (URLSession.ResponseDisposition) -> Void
+        ) {
+            guard let http = response as? HTTPURLResponse else {
+                lock.lock()
+                customError = NSError(
+                    domain: NSURLErrorDomain,
+                    code: NSURLErrorBadServerResponse,
+                    userInfo: [NSLocalizedDescriptionKey: "Nieprawidłowa odpowiedź serwera"]
+                )
+                lock.unlock()
+                completionHandler(.cancel)
+                return
+            }
+
+            lock.lock()
+            statusCode = http.statusCode
+            if !acceptAnyHTTPStatus && !(200...299).contains(http.statusCode) {
+                customError = NSError(
+                    domain: "HTTP",
+                    code: http.statusCode,
+                    userInfo: [NSLocalizedDescriptionKey: "HTTP \(http.statusCode)"]
+                )
+                lock.unlock()
+                completionHandler(.cancel)
+                return
+            }
+            if response.expectedContentLength > 0 && response.expectedContentLength > maxBytes {
+                customError = NSError(
+                    domain: "HTTP",
+                    code: -2,
+                    userInfo: [NSLocalizedDescriptionKey: "Odpowiedź przekracza dozwolony limit (\(maxBytes) B)"]
+                )
+                lock.unlock()
+                completionHandler(.cancel)
+                return
+            }
+            lock.unlock()
+            completionHandler(.allow)
+        }
+
+        func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive data: Data) {
+            lock.lock()
+            let nextCount = Int64(buffer.count) + Int64(data.count)
+            if nextCount > maxBytes {
+                customError = NSError(
+                    domain: "HTTP",
+                    code: -2,
+                    userInfo: [NSLocalizedDescriptionKey: "Odpowiedź przekracza dozwolony limit (\(maxBytes) B)"]
+                )
+                lock.unlock()
+                dataTask.cancel()
+                return
+            }
+            buffer.append(data)
+            lock.unlock()
+        }
+
+        func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
+            lock.lock()
+            if !completed {
+                completed = true
+                completionError = error
+                lock.unlock()
+                semaphore.signal()
+            } else {
+                lock.unlock()
+            }
+        }
+    }
+
+    static func fetchBounded(
+        url: URL,
+        maxBytes: Int64,
+        timeout: TimeInterval,
+        userAgent: String = Tuning.userAgent,
+        extraHeaders: [String: String] = [:],
+        acceptAnyHTTPStatus: Bool = false
+    ) throws -> (data: Data, statusCode: Int) {
+        let delegate = BoundedHTTPFetchDelegate(maxBytes: maxBytes, acceptAnyHTTPStatus: acceptAnyHTTPStatus)
+        let queue = OperationQueue()
+        queue.maxConcurrentOperationCount = 1
+        queue.name = "com.xxxots.launcher.http.bounded"
+
+        let cfg = URLSessionConfiguration.ephemeral
+        cfg.timeoutIntervalForRequest = timeout
+        cfg.timeoutIntervalForResource = timeout + 1.5
+        cfg.waitsForConnectivity = false
+        cfg.urlCache = nil
+        cfg.requestCachePolicy = .reloadIgnoringLocalCacheData
+
+        let session = URLSession(configuration: cfg, delegate: delegate, delegateQueue: queue)
+        defer { session.invalidateAndCancel() }
+
+        var req = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: timeout)
+        req.setValue(userAgent, forHTTPHeaderField: "User-Agent")
+        for (field, value) in extraHeaders {
+            req.setValue(value, forHTTPHeaderField: field)
+        }
+
+        let task = session.dataTask(with: req)
+        task.resume()
+
+        if delegate.wait(timeout: timeout + 2.0) == .timedOut {
+            task.cancel()
+            throw NSError(
+                domain: NSURLErrorDomain,
+                code: NSURLErrorTimedOut,
+                userInfo: [NSLocalizedDescriptionKey: "Przekroczono czas oczekiwania na połączenie"]
+            )
+        }
+
+        return try delegate.snapshotResult()
     }
 }

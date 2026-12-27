@@ -48,10 +48,10 @@ index d84d768..ccc160b 100644
       * Creates the native NSWindow and initializes all UI components.
       */
 diff --git a/src/framework/platform/cocoawindow.mm b/src/framework/platform/cocoawindow.mm
-index c9ef1a0..cb18f3c 100644
+index c9ef1a0..d34ed03 100644
 --- a/src/framework/platform/cocoawindow.mm
 +++ b/src/framework/platform/cocoawindow.mm
-@@ -41,9 +41,780 @@
+@@ -41,9 +41,998 @@
  #undef Rect
  
  #include "cocoawindow.h"
@@ -91,6 +91,7 @@ index c9ef1a0..cb18f3c 100644
 +#include <array>
 +#include <mutex>
 +#include <thread>
++#include <cerrno>
 +#include <cstdint>
 +#include <cmath>
 +#include <cctype>
@@ -101,6 +102,7 @@ index c9ef1a0..cb18f3c 100644
 +struct OTMacOptions {
 +    bool fixMouseScaling = true;
 +    bool customMcForceExit = true;
++    bool dynamicWindowTitle = true;
 +    bool swapCtrlCmd = true;
 +    bool rotateCtrlOnly = true;
 +    bool separateHotkeyMods = true;
@@ -112,11 +114,14 @@ index c9ef1a0..cb18f3c 100644
 +    uint32_t windowMonitorId = 0;
 +    std::string windowMonitorName;
 +    std::string windowPosition = "auto";
-+    bool windowPositionMultiMonitor = true;
 +};
 +
 +static OTMacOptions g_macOptions;
 +static std::atomic<bool> g_otBlockCtrlArrows{true};
++static std::atomic<bool> g_otDynamicWindowTitle{true};
++static std::atomic<bool> g_otSwapCtrlCmd{true};
++static std::atomic<bool> g_otSeparateHotkeyMods{true};
++static std::atomic<void(*)()> g_otMacOptionsReloadLuaHook{nullptr};
 +static OTModMode g_otModMode = OTModMode::Normal;
 +static std::atomic<bool> g_otGameOnline{false};
 +static std::atomic<bool> g_otWindowFocused{false};
@@ -126,6 +131,7 @@ index c9ef1a0..cb18f3c 100644
 +static NSWindow* g_otMainWindow = nil;
 +static NSMenuItem* g_otMcMenuItem = nil;
 +static NSMenuItem* g_otForceExitMenuItem = nil;
++static id g_otKeyMonitor = nil;
 +static id g_otLatencyActivity = nil;
 +static id g_otWillStartLiveResizeObserver = nil;
 +static id g_otEndLiveResizeObserver = nil;
@@ -135,6 +141,11 @@ index c9ef1a0..cb18f3c 100644
 +static uint64_t g_otFrameSaveGeneration = 0;
 +static std::string g_otMacOptionsPath;
 +static bool g_otMacOptionsLoadedFromFile = false;
++static std::mutex g_otTitleMutex;
++static std::string g_otBaseWindowTitle;
++static std::string g_otLastOnlineLuaTitle;
++static std::string g_otDynamicTitleText;
++static std::string g_otAppliedWindowTitle;
 +static const CFStringRef kOTMacOptionsChangedNotification = CFSTR("com.xxxots.launcher.macOptionsChanged");
 +static const CFStringRef kOTMacWindowGeometryApplyNotification = CFSTR("com.xxxots.launcher.macWindowGeometryApply");
 +
@@ -148,14 +159,28 @@ index c9ef1a0..cb18f3c 100644
 +static OTAXTrustedFn g_otAxIsTrusted = nullptr;
 +static dispatch_queue_t g_otHotkeyQueue = nullptr;
 +static std::mutex g_otEventTapMutex;
++static std::thread g_otEventTapThread;
 +static CFMachPortRef g_otEventTapPort = nullptr;
 +static CFRunLoopRef g_otEventTapRunLoop = nullptr;
-+static bool g_otEventTapWantRunning = false;
++static std::atomic<bool> g_otEventTapWantRunning{false};
 +static bool g_otEventTapThreadRunning = false;
 +static std::atomic<bool> g_otHotkeysCurrentlyOff{false};
 +static uint32_t g_otCachedOrigMask = 0;
 +static const int32_t kOTArrowHotkeyIds[10] = {32, 33, 34, 35, 36, 37, 79, 80, 81, 82};
-+static const char* kOTHotkeyMaskPath = "/tmp/xxxots_hk_mask.bin";
++
++static const std::string& otclientHotkeyMaskPath() {
++    static const std::string path = []() {
++        @autoreleasepool {
++            NSString* tmpDir = NSTemporaryDirectory();
++            std::string dir = (tmpDir && [tmpDir length] > 0) ? std::string([tmpDir UTF8String]) : std::string("/tmp/");
++            if (!dir.empty() && dir.back() != '/') {
++                dir.push_back('/');
++            }
++            return dir + "xxxots_hk_mask_" + std::to_string(static_cast<unsigned long>(getuid())) + ".bin";
++        }
++    }();
++    return path;
++}
 +
 +static bool otclientIsAnyGameFrontmost() {
 +    NSRunningApplication* front = [[NSWorkspace sharedWorkspace] frontmostApplication];
@@ -205,7 +230,7 @@ index c9ef1a0..cb18f3c 100644
 +
 +static uint32_t otclientReadSharedMask() {
 +    uint32_t mask = 0;
-+    std::ifstream in(kOTHotkeyMaskPath, std::ios::binary);
++    std::ifstream in(otclientHotkeyMaskPath(), std::ios::binary);
 +    if (in.is_open()) {
 +        in.read(reinterpret_cast<char*>(&mask), sizeof(mask));
 +    }
@@ -213,7 +238,7 @@ index c9ef1a0..cb18f3c 100644
 +}
 +
 +static void otclientWriteSharedMask(uint32_t mask) {
-+    std::ofstream out(kOTHotkeyMaskPath, std::ios::binary | std::ios::trunc);
++    std::ofstream out(otclientHotkeyMaskPath(), std::ios::binary | std::ios::trunc);
 +    if (out.is_open()) {
 +        out.write(reinterpret_cast<const char*>(&mask), sizeof(mask));
 +    }
@@ -253,34 +278,46 @@ index c9ef1a0..cb18f3c 100644
 +                g_otCgsSetEnabled(kOTArrowHotkeyIds[i], 1);
 +            }
 +        }
-+        unlink(kOTHotkeyMaskPath);
++        unlink(otclientHotkeyMaskPath().c_str());
 +    }
 +    g_otCachedOrigMask = 0;
 +    g_otHotkeysCurrentlyOff.store(false, std::memory_order_relaxed);
 +}
 +
 +static void otclientStartEventTapThread() {
++    std::thread prevThread;
++    {
++        std::lock_guard<std::mutex> lk(g_otEventTapMutex);
++        g_otEventTapWantRunning.store(true, std::memory_order_release);
++        if (g_otEventTapThreadRunning) return;
++        if (g_otEventTapThread.joinable() && g_otEventTapThread.get_id() != std::this_thread::get_id()) {
++            prevThread = std::move(g_otEventTapThread);
++        }
++    }
++    if (prevThread.joinable()) {
++        prevThread.join();
++    }
++
 +    std::lock_guard<std::mutex> lk(g_otEventTapMutex);
-+    g_otEventTapWantRunning = true;
-+    if (g_otEventTapThreadRunning) return;
++    if (!g_otEventTapWantRunning.load(std::memory_order_acquire) || g_otEventTapThreadRunning) {
++        return;
++    }
 +    g_otEventTapThreadRunning = true;
 +
-+    std::thread([]() {
++    g_otEventTapThread = std::thread([]() {
 +        pthread_set_qos_class_self_np(QOS_CLASS_USER_INTERACTIVE, 0);
 +        for (;;) {
-+            {
++            if (!g_otEventTapWantRunning.load(std::memory_order_acquire)) {
 +                std::lock_guard<std::mutex> lk(g_otEventTapMutex);
-+                if (!g_otEventTapWantRunning) {
-+                    g_otEventTapThreadRunning = false;
-+                    return;
-+                }
++                g_otEventTapThreadRunning = false;
++                return;
 +            }
 +
 +            CGEventMask mask = CGEventMaskBit(kCGEventKeyDown) | CGEventMaskBit(kCGEventKeyUp);
 +            CFMachPortRef tap = CGEventTapCreate(kCGHIDEventTap, kCGHeadInsertEventTap, kCGEventTapOptionDefault, mask, otclientEventTapCallback, nullptr);
 +            if (!tap) {
 +                std::lock_guard<std::mutex> lk(g_otEventTapMutex);
-+                g_otEventTapWantRunning = false;
++                g_otEventTapWantRunning.store(false, std::memory_order_release);
 +                g_otEventTapThreadRunning = false;
 +                return;
 +            }
@@ -290,17 +327,17 @@ index c9ef1a0..cb18f3c 100644
 +            CFRunLoopAddSource(rl, src, kCFRunLoopCommonModes);
 +            CGEventTapEnable(tap, true);
 +
-+            bool shouldRun = false;
 +            {
 +                std::lock_guard<std::mutex> lk(g_otEventTapMutex);
 +                g_otEventTapPort = tap;
 +                g_otEventTapRunLoop = rl;
-+                shouldRun = g_otEventTapWantRunning;
 +            }
 +
-+            if (shouldRun) {
++            if (g_otEventTapWantRunning.load(std::memory_order_acquire)) {
 +                g_otUsingEventTap.store(true, std::memory_order_relaxed);
-+                CFRunLoopRun();
++                while (g_otEventTapWantRunning.load(std::memory_order_acquire)) {
++                    CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.25, true);
++                }
 +            }
 +
 +            g_otUsingEventTap.store(false, std::memory_order_relaxed);
@@ -315,20 +352,30 @@ index c9ef1a0..cb18f3c 100644
 +            CFRelease(tap);
 +
 +            std::lock_guard<std::mutex> lk(g_otEventTapMutex);
-+            if (!g_otEventTapWantRunning) {
++            if (!g_otEventTapWantRunning.load(std::memory_order_acquire)) {
 +                g_otEventTapThreadRunning = false;
 +                return;
 +            }
 +        }
-+    }).detach();
++    });
 +}
 +
 +static void otclientStopEventTapThread() {
-+    std::lock_guard<std::mutex> lk(g_otEventTapMutex);
-+    g_otEventTapWantRunning = false;
-+    g_otUsingEventTap.store(false, std::memory_order_relaxed);
-+    if (g_otEventTapRunLoop) {
-+        CFRunLoopStop(g_otEventTapRunLoop);
++    std::thread threadToJoin;
++    {
++        std::lock_guard<std::mutex> lk(g_otEventTapMutex);
++        g_otEventTapWantRunning.store(false, std::memory_order_release);
++        g_otUsingEventTap.store(false, std::memory_order_relaxed);
++        if (g_otEventTapRunLoop) {
++            CFRunLoopStop(g_otEventTapRunLoop);
++            CFRunLoopWakeUp(g_otEventTapRunLoop);
++        }
++        if (g_otEventTapThread.joinable() && g_otEventTapThread.get_id() != std::this_thread::get_id()) {
++            threadToJoin = std::move(g_otEventTapThread);
++        }
++    }
++    if (threadToJoin.joinable()) {
++        threadToJoin.join();
 +    }
 +}
 +
@@ -400,14 +447,6 @@ index c9ef1a0..cb18f3c 100644
 +    g_otAxIsTrusted = reinterpret_cast<OTAXTrustedFn>(dlsym(axLib ? axLib : RTLD_DEFAULT, "AXIsProcessTrusted"));
 +
 +    otclientHotkeyGuardSyncWithOptions();
-+
-+    [[NSNotificationCenter defaultCenter] addObserverForName:NSApplicationWillTerminateNotification
-+                                                      object:nil
-+                                                       queue:nil
-+                                                  usingBlock:^(NSNotification* note) {
-+        (void)note;
-+        otclientHotkeyGuardRestoreOnExit();
-+    }];
 +}
 +
 +static void otclientHotkeyGuardOnFocusChange(bool focused) {
@@ -433,25 +472,176 @@ index c9ef1a0..cb18f3c 100644
 +    }
 +}
 +
-+// --- Domyslna nazwa aplikacji z Info.plist + stan online (blokada Cmd+Q) ---
-+static NSString* otclientServerDisplayName() {
-+    NSString* name = [[NSBundle mainBundle] objectForInfoDictionaryKey:@"CFBundleDisplayName"];
-+    if (!name || name.length == 0)
-+        name = [[NSBundle mainBundle] objectForInfoDictionaryKey:@"CFBundleName"];
-+    if (!name || name.length == 0)
-+        name = @"XXXOTS";
-+    return name;
-+}
-+
-+extern "C" void otclientSetGameOnline(bool online) {
-+    g_otGameOnline.store(online, std::memory_order_relaxed);
-+}
-+
 +static std::string otclientTrimAscii(std::string s) {
 +    auto isSpace = [](unsigned char c) { return c == ' ' || c == '\t' || c == '\r' || c == '\n'; };
 +    while (!s.empty() && isSpace(static_cast<unsigned char>(s.front()))) s.erase(s.begin());
 +    while (!s.empty() && isSpace(static_cast<unsigned char>(s.back()))) s.pop_back();
 +    return s;
++}
++
++// --- Domyslna nazwa aplikacji z Info.plist + stan online (blokada Cmd+Q + dynamiczny tytul okna) ---
++static NSString* otclientServerDisplayName() {
++    NSString* name = [[NSBundle mainBundle] objectForInfoDictionaryKey:@"CFBundleDisplayName"];
++    if (!name || name.length == 0)
++        name = [[NSBundle mainBundle] objectForInfoDictionaryKey:@"CFBundleName"];
++    if (!name || name.length == 0)
++        name = @"XXXOTS Long";
++    return name;
++}
++
++static std::string otclientDefaultBaseTitleUtf8() {
++    @autoreleasepool {
++        NSString* name = otclientServerDisplayName();
++        const char* utf8 = name ? [name UTF8String] : nullptr;
++        return (utf8 && utf8[0] != '\0') ? std::string(utf8) : std::string("XXXOTS Long");
++    }
++}
++
++static const char* otclientVocationShortName(uint8_t vocationId) {
++    switch (vocationId) {
++        case 0:  return "";    // None / Rookgaard (bez wiszacej spacji)
++        case 1:  return "K";   // Knight
++        case 2:  return "P";   // Paladin
++        case 3:  return "S";   // Sorcerer
++        case 4:  return "D";   // Druid
++        case 5:  return "M";   // Monk
++        case 11: return "EK";  // Elite Knight
++        case 12: return "RP";  // Royal Paladin
++        case 13: return "MS";  // Master Sorcerer
++        case 14: return "ED";  // Elder Druid
++        case 15: return "EM";  // Exalted Monk
++        default: return "";    // Bezpieczny fallback dla nieznanego ID profesji
++    }
++}
++
++static std::string otclientFormatDynamicTitle(const char* worldName,
++                                              const char* playerName,
++                                              uint16_t level,
++                                              uint8_t vocationId) {
++    std::string world = otclientTrimAscii(worldName ? std::string(worldName) : std::string());
++    if (world.empty()) {
++        world = otclientDefaultBaseTitleUtf8();
++    }
++
++    std::string nick = otclientTrimAscii(playerName ? std::string(playerName) : std::string());
++    if (nick.empty()) {
++        return world;
++    }
++
++    // U+2022 MIDDLE DOT / BULLET (UTF-8: 0xE2 0x80 0xA2)
++    std::string title = world + " \xE2\x80\xA2 " + nick;
++    if (level > 0) {
++        title += " " + std::to_string(level);
++    }
++    const char* voc = otclientVocationShortName(vocationId);
++    if (voc && voc[0] != '\0') {
++        title += " ";
++        title += voc;
++    }
++    return title;
++}
++
++static void otclientSetNSWindowTitleMainThread(const std::string& targetTitle) {
++    @autoreleasepool {
++        NSWindow* win = g_otMainWindow;
++        if (!win) return;
++        NSString* nsTitle = [[NSString alloc] initWithBytes:targetTitle.data()
++                                                     length:targetTitle.size()
++                                                   encoding:NSUTF8StringEncoding];
++        if (nsTitle) {
++            [win setTitle:nsTitle];
++        }
++    }
++}
++
++static void otclientApplyNativeWindowTitle(const std::string& utf8Title) {
++    if ([NSThread isMainThread]) {
++        otclientSetNSWindowTitleMainThread(utf8Title);
++    } else {
++        std::string copy = utf8Title;
++        dispatch_async(dispatch_get_main_queue(), ^{
++            otclientSetNSWindowTitleMainThread(copy);
++        });
++    }
++}
++
++static void otclientSyncDynamicTitleWithOptions() {
++    std::string targetTitle;
++    bool shouldApply = false;
++    const bool online = g_otGameOnline.load(std::memory_order_acquire);
++    const bool enabled = g_otDynamicWindowTitle.load(std::memory_order_acquire);
++
++    {
++        std::lock_guard<std::mutex> lk(g_otTitleMutex);
++        if (online) {
++            if (enabled && !g_otDynamicTitleText.empty()) {
++                targetTitle = g_otDynamicTitleText;
++                shouldApply = (targetTitle != g_otAppliedWindowTitle);
++            } else if (!enabled) {
++                if (!g_otLastOnlineLuaTitle.empty()) {
++                    targetTitle = g_otLastOnlineLuaTitle;
++                } else if (!g_otBaseWindowTitle.empty()) {
++                    targetTitle = g_otBaseWindowTitle;
++                } else {
++                    targetTitle = otclientDefaultBaseTitleUtf8();
++                }
++                shouldApply = (targetTitle != g_otAppliedWindowTitle);
++            }
++        }
++        if (shouldApply) {
++            g_otAppliedWindowTitle = targetTitle;
++        }
++    }
++
++    if (shouldApply) {
++        otclientApplyNativeWindowTitle(targetTitle);
++    }
++}
++
++extern "C" void otclientUpdateDynamicWindowTitle(const char* worldName,
++                                                 const char* playerName,
++                                                 uint16_t level,
++                                                 uint8_t vocationId) {
++    if (!g_otGameOnline.load(std::memory_order_relaxed)) {
++        return;
++    }
++
++    const std::string formatted = otclientFormatDynamicTitle(worldName, playerName, level, vocationId);
++    bool shouldApply = false;
++    {
++        std::lock_guard<std::mutex> lk(g_otTitleMutex);
++        g_otDynamicTitleText = formatted;
++        if (g_otDynamicWindowTitle.load(std::memory_order_acquire) && formatted != g_otAppliedWindowTitle) {
++            g_otAppliedWindowTitle = formatted;
++            shouldApply = true;
++        }
++    }
++
++    if (shouldApply) {
++        otclientApplyNativeWindowTitle(formatted);
++    }
++}
++
++extern "C" void otclientSetGameOnline(bool online) {
++    const bool wasOnline = g_otGameOnline.exchange(online, std::memory_order_acq_rel);
++    if (!online) {
++        std::string restoreTitle;
++        bool shouldApply = false;
++        {
++            std::lock_guard<std::mutex> lk(g_otTitleMutex);
++            const bool hadOnlineTitle = !g_otDynamicTitleText.empty() || !g_otLastOnlineLuaTitle.empty();
++            g_otDynamicTitleText.clear();
++            g_otLastOnlineLuaTitle.clear();
++            if (wasOnline || hadOnlineTitle) {
++                restoreTitle = !g_otBaseWindowTitle.empty() ? g_otBaseWindowTitle : otclientDefaultBaseTitleUtf8();
++                g_otAppliedWindowTitle = restoreTitle;
++                shouldApply = true;
++            }
++        }
++        if (shouldApply) {
++            otclientApplyNativeWindowTitle(restoreTitle);
++        }
++    }
 +}
 +
 +static std::string otclientToLowerAscii(std::string s) {
@@ -653,7 +843,27 @@ index c9ef1a0..cb18f3c 100644
 +    return primaryScreen;
 +}
 +
-+static bool otclientEnsureMacOptionsPath() {
++static bool otclientParseBoolOption(const std::string& raw) {
++    const std::string v = otclientToLowerAscii(otclientTrimAscii(raw));
++    return v == "1" || v == "true" || v == "on";
++}
++
++static bool otclientParseUint32Strict(const std::string& raw, uint32_t& out) {
++    if (raw.empty()) return false;
++    for (unsigned char ch : raw) {
++        if (!std::isdigit(ch)) return false;
++    }
++    errno = 0;
++    char* endPtr = nullptr;
++    unsigned long long parsed = std::strtoull(raw.c_str(), &endPtr, 10);
++    if (errno == ERANGE || !endPtr || *endPtr != '\0' || parsed > UINT32_MAX) {
++        return false;
++    }
++    out = static_cast<uint32_t>(parsed);
++    return true;
++}
++
++static bool otclientEnsureMacOptionsPath(bool allowChdir) {
 +    if (!g_otMacOptionsPath.empty() && access(g_otMacOptionsPath.c_str(), R_OK) == 0) {
 +        return true;
 +    }
@@ -664,14 +874,14 @@ index c9ef1a0..cb18f3c 100644
 +        snprintf(tmp, sizeof(tmp), "%s", realExe);
 +        char *macosDir = dirname(tmp);
 +        if (macosDir) {
-+            const char* suffixes[] = { "/../../..", "/../../../XXXOTS-OTClient" };
++            const char* suffixes[] = { "/../../..", "/../../../XXXOTS-OTClient", "/../../../XXXOTSULTRA-OTClient" };
 +            for (const char* suffix : suffixes) {
 +                snprintf(dir, sizeof(dir), "%s%s", macosDir, suffix);
 +                snprintf(checkInit, sizeof(checkInit), "%s/init.lua", dir);
 +                snprintf(checkCfg, sizeof(checkCfg), "%s/mac_options.cfg", dir);
 +                const bool hasInit = (access(checkInit, R_OK) == 0);
 +                const bool hasCfg = (access(checkCfg, R_OK) == 0);
-+                if (hasInit) {
++                if (allowChdir && hasInit) {
 +                    (void)chdir(dir);
 +                }
 +                if (hasInit || hasCfg) {
@@ -690,7 +900,7 @@ index c9ef1a0..cb18f3c 100644
 +}
 +
 +static void otclientLoadMacOptions() {
-+    (void)otclientEnsureMacOptionsPath();
++    (void)otclientEnsureMacOptionsPath(false);
 +    OTMacOptions next;
 +    const std::string cfgPath = g_otMacOptionsPath.empty() ? std::string("mac_options.cfg") : g_otMacOptionsPath;
 +    std::ifstream in(cfgPath);
@@ -702,9 +912,10 @@ index c9ef1a0..cb18f3c 100644
 +            if (eq == std::string::npos) continue;
 +            std::string k = otclientTrimAscii(line.substr(0, eq));
 +            std::string v = otclientTrimAscii(line.substr(eq + 1));
-+            bool on = (v == "1" || v == "true");
++            bool on = otclientParseBoolOption(v);
 +            if (k == "fix_mouse_scaling") next.fixMouseScaling = on;
 +            else if (k == "custom_mc_force_exit") next.customMcForceExit = on;
++            else if (k == "dynamic_window_title") next.dynamicWindowTitle = on;
 +            else if (k == "swap_ctrl_cmd") next.swapCtrlCmd = on;
 +            else if (k == "rotate_ctrl_only") next.rotateCtrlOnly = on;
 +            else if (k == "separate_hotkey_mods") next.separateHotkeyMods = on;
@@ -714,21 +925,23 @@ index c9ef1a0..cb18f3c 100644
 +            else if (k == "window_resolution") next.windowResolution = otclientNormalizeWindowResolution(v);
 +            else if (k == "window_monitor_mode") next.windowMonitorMode = otclientNormalizeWindowMonitorMode(v);
 +            else if (k == "window_monitor_id") {
-+                if (!v.empty()) {
-+                    char* endPtr = nullptr;
-+                    unsigned long parsed = std::strtoul(v.c_str(), &endPtr, 10);
-+                    if (endPtr && *endPtr == '\0') {
-+                        next.windowMonitorId = static_cast<uint32_t>(parsed);
-+                    }
++                uint32_t parsed = 0;
++                if (otclientParseUint32Strict(v, parsed)) {
++                    next.windowMonitorId = parsed;
 +                }
 +            }
 +            else if (k == "window_monitor_name") next.windowMonitorName = v;
 +            else if (k == "window_position") next.windowPosition = otclientNormalizeWindowPosition(v);
-+            else if (k == "window_position_multi_monitor") next.windowPositionMultiMonitor = on;
++            else if (k == "window_position_multi_monitor") {
++                // Przestarzaly klucz (no-op dla kompatybilnosci wstecznej — wyrownanie dziala zawsze).
++            }
 +        }
 +    }
 +    g_macOptions = next;
-+    g_otBlockCtrlArrows.store(g_macOptions.blockCtrlArrows, std::memory_order_relaxed);
++    g_otBlockCtrlArrows.store(g_macOptions.blockCtrlArrows, std::memory_order_release);
++    g_otDynamicWindowTitle.store(g_macOptions.dynamicWindowTitle, std::memory_order_release);
++    g_otSwapCtrlCmd.store(g_macOptions.swapCtrlCmd, std::memory_order_release);
++    g_otSeparateHotkeyMods.store(g_macOptions.separateHotkeyMods, std::memory_order_release);
 +}
 +
 +static void otclientDarwinMacOptionsCallback(
@@ -826,13 +1039,18 @@ index c9ef1a0..cb18f3c 100644
 +}
 +
 +extern "C" bool otclientShouldSeparateHotkeyMods() {
-+    return g_macOptions.swapCtrlCmd && g_macOptions.separateHotkeyMods;
++    return g_otSwapCtrlCmd.load(std::memory_order_acquire) &&
++           g_otSeparateHotkeyMods.load(std::memory_order_acquire);
++}
++
++extern "C" void otclientRegisterMacOptionsReloadLuaHook(void (*fn)()) {
++    g_otMacOptionsReloadLuaHook.store(fn, std::memory_order_release);
 +}
 +// OT_MAC_OPTIONS_V4_END
  
  CocoaWindow::CocoaWindow()
  {
-@@ -59,6 +830,7 @@ CocoaWindow::CocoaWindow()
+@@ -59,6 +1048,7 @@ CocoaWindow::CocoaWindow()
      m_minimumSize = Size(600, 480);
      m_size = Size(600, 480);
  
@@ -840,7 +1058,7 @@ index c9ef1a0..cb18f3c 100644
      internalInitKeyMap();
  }
  
-@@ -88,14 +860,15 @@ void CocoaWindow::internalInitKeyMap()
+@@ -88,14 +1078,15 @@ void CocoaWindow::internalInitKeyMap()
  
      m_keyMap[kVK_CapsLock] = Fw::KeyCapsLock;
  
@@ -860,14 +1078,14 @@ index c9ef1a0..cb18f3c 100644
  
      m_keyMap[kVK_ANSI_A] = Fw::KeyA;
      m_keyMap[kVK_ANSI_B] = Fw::KeyB;
-@@ -190,22 +963,148 @@ bool CocoaWindow::isSpecialKey(Fw::Key key)
+@@ -190,13 +1181,157 @@ bool CocoaWindow::isSpecialKey(Fw::Key key)
             (key >= Fw::KeyF1 && key <= Fw::KeyF12);
  }
  
 +__attribute__((constructor(101)))
 +static void otclientFixMacOSWorkDir()
 +{
-+    (void)otclientEnsureMacOptionsPath();
++    (void)otclientEnsureMacOptionsPath(true);
 +}
 +
 +@interface OTMultiClientTarget : NSObject
@@ -933,6 +1151,7 @@ index c9ef1a0..cb18f3c 100644
 +                        usingBlock:^(NSNotification* note) {
 +                            (void)note;
 +                            otclientFlushWindowFrameBeforeExit();
++                            otclientHotkeyGuardRestoreOnExit();
 +                        }];
 +        }
 +        otclientHotkeyGuardInit();
@@ -941,7 +1160,7 @@ index c9ef1a0..cb18f3c 100644
 +        if (!g_otLatencyActivity) {
 +            g_otLatencyActivity = [[NSProcessInfo processInfo] beginActivityWithOptions:(NSActivityUserInitiated | NSActivityLatencyCritical) reason:@"XXXOTS Gameplay"];
 +        }
-+        g_logger.info("OT_MAC_OPTS_V4_ACTIVE (cfgLoaded={}, mouse={}, mc={}, swap={}, rotCtrl={}, sepHk={}, cmdText={}, ctrlText={}, blockArrows={}, res={}, mon={}, monId={}, pos={})", g_otMacOptionsLoadedFromFile, g_macOptions.fixMouseScaling, g_macOptions.customMcForceExit, g_macOptions.swapCtrlCmd, g_macOptions.rotateCtrlOnly, g_macOptions.separateHotkeyMods, g_macOptions.keepCmdTextShortcuts, g_macOptions.allowCtrlTextShortcuts, g_macOptions.blockCtrlArrows, g_macOptions.windowResolution, g_macOptions.windowMonitorMode, g_macOptions.windowMonitorId, g_macOptions.windowPosition);
++        g_logger.info("OT_MAC_OPTS_V4_ACTIVE (cfgLoaded={}, mouse={}, mc={}, dynTitle={}, swap={}, rotCtrl={}, sepHk={}, cmdText={}, ctrlText={}, blockArrows={}, res={}, mon={}, monId={}, pos={})", g_otMacOptionsLoadedFromFile, g_macOptions.fixMouseScaling, g_macOptions.customMcForceExit, g_macOptions.dynamicWindowTitle, g_macOptions.swapCtrlCmd, g_macOptions.rotateCtrlOnly, g_macOptions.separateHotkeyMods, g_macOptions.keepCmdTextShortcuts, g_macOptions.allowCtrlTextShortcuts, g_macOptions.blockCtrlArrows, g_macOptions.windowResolution, g_macOptions.windowMonitorMode, g_macOptions.windowMonitorId, g_macOptions.windowPosition);
 +        {
 +            static OTForceExitTarget *forceExitTarget = [[OTForceExitTarget alloc] init];
 +            static OTMultiClientTarget *mcTarget = [[OTMultiClientTarget alloc] init];
@@ -971,12 +1190,22 @@ index c9ef1a0..cb18f3c 100644
 +            g_otForceExitMenuItem = quitItem;
 +            [appMenu addItem:quitItem];
 +
++            [appMenu addItem:[NSMenuItem separatorItem]];
++
++            NSString *stdQuitTitle = [NSString stringWithFormat:@"Quit %@", otclientServerDisplayName()];
++            NSMenuItem *stdQuitItem = [[NSMenuItem alloc] initWithTitle:stdQuitTitle
++                                                                 action:@selector(terminate:)
++                                                          keyEquivalent:@"q"];
++            [stdQuitItem setKeyEquivalentModifierMask:NSEventModifierFlagCommand];
++            [stdQuitItem setEnabled:YES];
++            [stdQuitItem setTarget:NSApp];
++            [appMenu addItem:stdQuitItem];
++
 +            [appMenuItem setSubmenu:appMenu];
 +            [NSApp setMainMenu:mainMenu];
 +
-+            static id otKeyMonitor = nil;
-+            if (!otKeyMonitor) {
-+                otKeyMonitor = [NSEvent addLocalMonitorForEventsMatchingMask:NSEventMaskKeyDown handler:^NSEvent *(NSEvent *event) {
++            if (!g_otKeyMonitor) {
++                g_otKeyMonitor = [NSEvent addLocalMonitorForEventsMatchingMask:NSEventMaskKeyDown handler:^NSEvent *(NSEvent *event) {
 +                    const NSEventModifierFlags mask = (NSEventModifierFlagCommand | NSEventModifierFlagShift | NSEventModifierFlagControl | NSEventModifierFlagOption);
 +                    const NSEventModifierFlags flags = [event modifierFlags] & mask;
 +                    NSString *chars = [[event charactersIgnoringModifiers] lowercaseString];
@@ -984,7 +1213,7 @@ index c9ef1a0..cb18f3c 100644
 +
 +                    // Cmd+Q: na ekranie logowania zamyka normalnie; po zalogowaniu na postac blokuje (gdy opcja 2 ON)
 +                    if (flags == NSEventModifierFlagCommand && ([chars isEqualToString:@"q"] || kc == 12)) {
-+                        if (g_macOptions.customMcForceExit && g_otGameOnline.load()) {
++                        if (g_macOptions.customMcForceExit && g_otGameOnline.load(std::memory_order_acquire)) {
 +                            return nil;
 +                        }
 +                        return event;
@@ -1007,17 +1236,8 @@ index c9ef1a0..cb18f3c 100644
 +        }
          internalCreateWindow();
          internalCreateGLContext();
--
--        glewExperimental = GL_TRUE;
--
--        m_defaultCursor = [NSCursor arrowCursor];
--        m_currentCursor = m_defaultCursor;
--
--        m_created = true;
-     }
- }
  
-@@ -222,7 +1121,10 @@ void CocoaWindow::internalCreateWindow()
+@@ -222,7 +1357,20 @@ void CocoaWindow::internalCreateWindow()
                                               backing:NSBackingStoreBuffered
                                                 defer:NO];
  
@@ -1025,11 +1245,21 @@ index c9ef1a0..cb18f3c 100644
 +    g_otMainWindow = m_window;
 +    [m_window setRestorable:NO];
 +    [m_window setCollectionBehavior:(NSWindowCollectionBehaviorFullScreenPrimary | NSWindowCollectionBehaviorManaged)];
-+    [m_window setTitle:otclientServerDisplayName()];
++    NSString* initialTitle = otclientServerDisplayName();
++    [m_window setTitle:initialTitle];
++    {
++        std::lock_guard<std::mutex> lk(g_otTitleMutex);
++        const char* utf8 = initialTitle ? [initialTitle UTF8String] : nullptr;
++        std::string initStr = (utf8 && utf8[0] != '\0') ? std::string(utf8) : std::string("XXXOTS Long");
++        if (g_otBaseWindowTitle.empty()) {
++            g_otBaseWindowTitle = initStr;
++        }
++        g_otAppliedWindowTitle = initStr;
++    }
      [m_window center];
      [m_window setMinSize:NSMakeSize(m_minimumSize.width(), m_minimumSize.height())];
  
-@@ -230,6 +1132,70 @@ void CocoaWindow::internalCreateWindow()
+@@ -230,6 +1378,70 @@ void CocoaWindow::internalCreateWindow()
      [m_delegate setPlatformWindow:this];
      [m_window setDelegate:m_delegate];
  
@@ -1100,7 +1330,7 @@ index c9ef1a0..cb18f3c 100644
      NSRect contentRect = [[m_window contentView] frame];
      m_size = Size(static_cast<int>(contentRect.size.width),
                    static_cast<int>(contentRect.size.height));
-@@ -306,7 +1272,56 @@ void CocoaWindow::terminate()
+@@ -306,7 +1518,64 @@ void CocoaWindow::terminate()
              m_delegate = nil;
          }
  
@@ -1142,6 +1372,14 @@ index c9ef1a0..cb18f3c 100644
 +            [[NSNotificationCenter defaultCenter] removeObserver:g_otAppWillTerminateObserver];
 +            g_otAppWillTerminateObserver = nil;
 +        }
++        if (g_otKeyMonitor) {
++            [NSEvent removeMonitor:g_otKeyMonitor];
++            g_otKeyMonitor = nil;
++        }
++        if (g_otLatencyActivity) {
++            [[NSProcessInfo processInfo] endActivity:g_otLatencyActivity];
++            g_otLatencyActivity = nil;
++        }
 +        if (g_otActiveCocoaWindow == this) {
 +            g_otActiveCocoaWindow = nullptr;
 +        }
@@ -1157,7 +1395,7 @@ index c9ef1a0..cb18f3c 100644
              [m_window close];
              m_window = nil;
          }
-@@ -320,6 +1335,16 @@ void CocoaWindow::move(const Point& pos)
+@@ -320,6 +1589,16 @@ void CocoaWindow::move(const Point& pos)
  {
      @autoreleasepool {
          if (!m_window) return;
@@ -1174,7 +1412,7 @@ index c9ef1a0..cb18f3c 100644
  
          NSScreen* screen = [m_window screen];
          if (!screen) screen = [NSScreen mainScreen];
-@@ -337,6 +1362,16 @@ void CocoaWindow::resize(const Size& size)
+@@ -337,6 +1616,16 @@ void CocoaWindow::resize(const Size& size)
  {
      @autoreleasepool {
          if (!m_window) return;
@@ -1191,7 +1429,7 @@ index c9ef1a0..cb18f3c 100644
  
          NSRect frame = [m_window frame];
          NSRect contentRect = [m_window contentRectForFrameRect:frame];
-@@ -358,9 +1393,18 @@ void CocoaWindow::show()
+@@ -358,9 +1647,18 @@ void CocoaWindow::show()
          }
  
          g_logger.info("CocoaWindow::show() - making window visible");
@@ -1211,7 +1449,7 @@ index c9ef1a0..cb18f3c 100644
          [NSApp activateIgnoringOtherApps:YES];
  
          [m_glView setNeedsDisplay:YES];
-@@ -374,6 +1418,65 @@ void CocoaWindow::show()
+@@ -374,6 +1672,65 @@ void CocoaWindow::show()
              [NSApp sendEvent:event];
          }
  
@@ -1277,7 +1515,7 @@ index c9ef1a0..cb18f3c 100644
          m_visible = true;
          g_logger.info("CocoaWindow::show() - done, visible={}", m_visible);
      }
-@@ -392,6 +1495,16 @@ void CocoaWindow::maximize()
+@@ -392,6 +1749,16 @@ void CocoaWindow::maximize()
  {
      @autoreleasepool {
          if (!m_window) return;
@@ -1294,7 +1532,26 @@ index c9ef1a0..cb18f3c 100644
  
          if (!m_maximized) {
              updateUnmaximizedCoords();
-@@ -470,7 +1583,9 @@ void CocoaWindow::setTitle(std::string_view title)
+@@ -467,10 +1834,28 @@ void CocoaWindow::setTitle(std::string_view title)
+ {
+     @autoreleasepool {
+         if (!m_window) return;
++        const bool online = g_otGameOnline.load(std::memory_order_relaxed);
++        {
++            std::lock_guard<std::mutex> lk(g_otTitleMutex);
++            if (!online) {
++                if (!title.empty() && (g_otBaseWindowTitle.empty() || title.find(" - ") == std::string_view::npos)) {
++                    g_otBaseWindowTitle.assign(title.data(), title.size());
++                }
++            } else {
++                g_otLastOnlineLuaTitle.assign(title.data(), title.size());
++                if (g_otDynamicWindowTitle.load(std::memory_order_acquire) && !g_otDynamicTitleText.empty()) {
++                    // Chron dynamiczny tytul okna przed nadpisaniem przez wbudowane moduly klienta (np. "OTClient - Nick")
++                    return;
++                }
++            }
++            g_otAppliedWindowTitle.assign(title.data(), title.size());
++        }
          NSString* nsTitle = [[NSString alloc] initWithBytes:title.data()
                                                       length:title.size()
                                                     encoding:NSUTF8StringEncoding];
@@ -1305,7 +1562,7 @@ index c9ef1a0..cb18f3c 100644
      }
  }
  
-@@ -512,39 +1627,7 @@ void CocoaWindow::setVerticalSync(bool enable)
+@@ -512,39 +1897,7 @@ void CocoaWindow::setVerticalSync(bool enable)
  
  void CocoaWindow::setIcon(const std::string& file)
  {
@@ -1346,7 +1603,7 @@ index c9ef1a0..cb18f3c 100644
  }
  
  void CocoaWindow::setClipboardText(std::string_view text)
-@@ -620,76 +1703,168 @@ int CocoaWindow::internalLoadMouseCursor(const ImagePtr& image, const Point& hot
+@@ -620,76 +1973,168 @@ int CocoaWindow::internalLoadMouseCursor(const ImagePtr& image, const Point& hot
  void CocoaWindow::handleKeyDown(unsigned short keyCode, unsigned int modifiers, const std::string& characters)
  {
      (void)characters;
@@ -1546,7 +1803,7 @@ index c9ef1a0..cb18f3c 100644
      }
  
      m_lastModifiers = modifiers;
-@@ -697,7 +1872,43 @@ void CocoaWindow::handleFlagsChanged(unsigned int modifiers)
+@@ -697,7 +2142,43 @@ void CocoaWindow::handleFlagsChanged(unsigned int modifiers)
  
  void CocoaWindow::updateModifiers(unsigned int modifiers)
  {
@@ -1591,7 +1848,7 @@ index c9ef1a0..cb18f3c 100644
          m_inputEvent.keyboardModifiers |= Fw::KeyboardPrimaryModifier;
      else
          m_inputEvent.keyboardModifiers &= ~Fw::KeyboardPrimaryModifier;
-@@ -707,7 +1918,7 @@ void CocoaWindow::updateModifiers(unsigned int modifiers)
+@@ -707,7 +2188,7 @@ void CocoaWindow::updateModifiers(unsigned int modifiers)
      else
          m_inputEvent.keyboardModifiers &= ~Fw::KeyboardAltModifier;
  
@@ -1600,7 +1857,7 @@ index c9ef1a0..cb18f3c 100644
          m_inputEvent.keyboardModifiers |= Fw::KeyboardCtrlModifier;
      else
          m_inputEvent.keyboardModifiers &= ~Fw::KeyboardCtrlModifier;
-@@ -720,7 +1931,12 @@ void CocoaWindow::updateModifiers(unsigned int modifiers)
+@@ -720,7 +2201,12 @@ void CocoaWindow::updateModifiers(unsigned int modifiers)
  
  void CocoaWindow::handleMouseButton(Fw::MouseButton button, bool pressed, const Point& position)
  {
@@ -1609,12 +1866,12 @@ index c9ef1a0..cb18f3c 100644
 +    updateModifiers(static_cast<unsigned int>([NSEvent modifierFlags]));
 +    g_otModMode = OTModMode::Normal;
 +
-+    Point scaledPos = g_macOptions.fixMouseScaling ? (position / m_displayDensity) : position;
++    Point scaledPos = (g_macOptions.fixMouseScaling && m_displayDensity > 0.0f) ? (position / m_displayDensity) : position;
 +    m_inputEvent.mousePos = scaledPos;
  
      if (pressed) {
          m_mouseButtonStates |= (1u << button);
-@@ -738,9 +1954,14 @@ void CocoaWindow::handleMouseButton(Fw::MouseButton button, bool pressed, const
+@@ -738,9 +2224,14 @@ void CocoaWindow::handleMouseButton(Fw::MouseButton button, bool pressed, const
  
  void CocoaWindow::handleMouseMove(const Point& position)
  {
@@ -1622,7 +1879,7 @@ index c9ef1a0..cb18f3c 100644
 +    updateModifiers(static_cast<unsigned int>([NSEvent modifierFlags]));
 +    g_otModMode = OTModMode::Normal;
 +
-+    Point scaledPos = g_macOptions.fixMouseScaling ? (position / m_displayDensity) : position;
++    Point scaledPos = (g_macOptions.fixMouseScaling && m_displayDensity > 0.0f) ? (position / m_displayDensity) : position;
      m_inputEvent.reset(Fw::MouseMoveInputEvent);
 -    m_inputEvent.mouseMoved = position - m_inputEvent.mousePos;
 -    m_inputEvent.mousePos = position;
@@ -1631,7 +1888,7 @@ index c9ef1a0..cb18f3c 100644
  
      if (m_onInputEvent)
          m_onInputEvent(m_inputEvent);
-@@ -749,6 +1970,10 @@ void CocoaWindow::handleMouseMove(const Point& position)
+@@ -749,6 +2240,10 @@ void CocoaWindow::handleMouseMove(const Point& position)
  void CocoaWindow::handleMouseScroll(int deltaX, int deltaY)
  {
      (void)deltaX;
@@ -1642,7 +1899,7 @@ index c9ef1a0..cb18f3c 100644
      m_inputEvent.reset(Fw::MouseWheelInputEvent);
  
      if (deltaY != 0) {
-@@ -758,6 +1983,253 @@ void CocoaWindow::handleMouseScroll(int deltaX, int deltaY)
+@@ -758,6 +2253,253 @@ void CocoaWindow::handleMouseScroll(int deltaX, int deltaY)
      }
  }
  
@@ -1896,7 +2153,7 @@ index c9ef1a0..cb18f3c 100644
  void CocoaWindow::handleResize(int width, int height)
  {
      m_size = Size(width, height);
-@@ -768,24 +2240,94 @@ void CocoaWindow::handleResize(int width, int height)
+@@ -768,24 +2510,99 @@ void CocoaWindow::handleResize(int width, int height)
  
      if (m_onResize)
          m_onResize(m_size);
@@ -1972,9 +2229,14 @@ index c9ef1a0..cb18f3c 100644
 +    }
 +
 +    otclientHotkeyGuardSyncWithOptions();
-+    g_logger.info("OT_MAC_OPTS_V4_RELOADED (mouse={}, mc={}, swap={}, rotCtrl={}, sepHk={}, cmdText={}, ctrlText={}, blockArrows={})",
++    otclientSyncDynamicTitleWithOptions();
++    if (auto hook = g_otMacOptionsReloadLuaHook.load(std::memory_order_acquire)) {
++        g_dispatcher.addEvent([hook]() { hook(); });
++    }
++    g_logger.info("OT_MAC_OPTS_V4_RELOADED (mouse={}, mc={}, dynTitle={}, swap={}, rotCtrl={}, sepHk={}, cmdText={}, ctrlText={}, blockArrows={})",
 +                  g_macOptions.fixMouseScaling,
 +                  g_macOptions.customMcForceExit,
++                  g_macOptions.dynamicWindowTitle,
 +                  g_macOptions.swapCtrlCmd,
 +                  g_macOptions.rotateCtrlOnly,
 +                  g_macOptions.separateHotkeyMods,

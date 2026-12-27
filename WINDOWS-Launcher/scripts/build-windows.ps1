@@ -9,12 +9,23 @@ $ErrorActionPreference = "Stop"
 
 $windowsRoot = Resolve-Path (Join-Path $PSScriptRoot "..")
 $iconSource = Join-Path $windowsRoot "..\assets\icon_launcher.png"
-$iconTarget = Join-Path $windowsRoot "src-tauri\icons\icon.ico"
+$iconsDir = Join-Path $windowsRoot "src-tauri\icons"
+$requiredIcons = @(
+  "32x32.png",
+  "128x128.png",
+  "128x128@2x.png",
+  "icon.ico",
+  "icon.png"
+)
 
 Push-Location $windowsRoot
 try {
-  if (-not (Test-Path $iconTarget) -and (Test-Path $iconSource)) {
-    Write-Host "==> Generating Tauri Windows icon bundle from assets\icon_launcher.png..." -ForegroundColor Cyan
+  $missingIcons = $requiredIcons | Where-Object { -not (Test-Path (Join-Path $iconsDir $_)) }
+  if ($missingIcons.Count -gt 0) {
+    if (-not (Test-Path $iconSource)) {
+      throw "Missing required Tauri icons ($($missingIcons -join ', ')) and icon source not found at $iconSource"
+    }
+    Write-Host "==> Generating Tauri Windows icon bundle from assets\icon_launcher.png (missing: $($missingIcons -join ', '))..." -ForegroundColor Cyan
     npx --yes @tauri-apps/cli@^2 icon "$iconSource"
   }
 

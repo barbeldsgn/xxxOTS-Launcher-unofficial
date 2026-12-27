@@ -163,7 +163,7 @@ struct TileInfoRow: View {
                 }
             }
             .id(shouldPulse)
-            .onAppear {
+            .task(id: shouldPulse) {
                 guard shouldPulse else {
                     glowOn = false
                     radarWave1 = false
@@ -179,11 +179,10 @@ struct TileInfoRow: View {
                 withAnimation(.timingCurve(0.15, 0.85, 0.35, 1.0, duration: 1.9).repeatForever(autoreverses: false)) {
                     radarWave1 = true
                 }
-                DispatchQueue.main.asyncAfter(deadline: .now() + 0.42) {
-                    guard shouldPulse else { return }
-                    withAnimation(.timingCurve(0.15, 0.85, 0.35, 1.0, duration: 1.9).repeatForever(autoreverses: false)) {
-                        radarWave2 = true
-                    }
+                try? await Task.sleep(for: .milliseconds(420))
+                guard !Task.isCancelled, shouldPulse else { return }
+                withAnimation(.timingCurve(0.15, 0.85, 0.35, 1.0, duration: 1.9).repeatForever(autoreverses: false)) {
+                    radarWave2 = true
                 }
             }
         }
@@ -495,9 +494,9 @@ struct SingleServerTelemetryDockView: View {
 
             dockDivider(height: showTier2 ? 26 : 30)
 
-            // 3. Rozmiar klienta / Patch
+            // 3. Rozmiar gry / Patch
             VStack(spacing: 2) {
-                Text(showPatchDelta ? "Rozmiar / Patch" : "Rozmiar klienta")
+                Text(showPatchDelta ? "Rozmiar / Patch" : "Rozmiar gry")
                     .font(.system(size: 11, weight: .semibold))
                     .foregroundColor(.white.opacity(0.60))
                 HStack(spacing: 5) {
@@ -1021,7 +1020,7 @@ struct ServerTileView: View {
                     )
 
                     TileInfoRow(
-                        label: showPatchDelta ? "Rozmiar / Patch" : "Rozmiar klienta",
+                        label: showPatchDelta ? "Rozmiar / Patch" : "Rozmiar gry",
                         value: clientSizeText,
                         badgeText: showPatchDelta ? formatBytes(state.deltaDownloadBytes) : nil
                     )
