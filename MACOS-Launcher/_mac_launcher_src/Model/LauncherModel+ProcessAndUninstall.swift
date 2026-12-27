@@ -111,7 +111,7 @@ extension LauncherModel {
             let healthy = autoGameApp ? self.verifyAppBundleHealth(for: p) : appExists
             DispatchQueue.main.async {
                 if !healthy {
-                    if self.isBusy {
+                    if self.isBusyNow() {
                         self.log("Inna operacja w toku — spróbuj ponownie za chwilę.")
                         return
                     }
@@ -221,10 +221,6 @@ fi
     }
 
     func uninstallClient(for p: ServerProfile) {
-        guard !isBusy else {
-            log("Inna operacja w toku — spróbuj ponownie za chwilę.")
-            return
-        }
         guard isBaseDirWritable() else {
             log("BŁĄD: Brak praw zapisu w katalogu launchera (\(baseDir)).")
             return
@@ -233,9 +229,11 @@ fi
             log("Nie można odinstalować \(p.title) — najpierw zamknij wszystkie otwarte okna gry.")
             return
         }
+        guard tryAcquireBusy(profileId: p.id) else {
+            log("Inna operacja w toku — spróbuj ponownie za chwilę.")
+            return
+        }
 
-        isBusy = true
-        activeBusyProfileId = p.id
         recentlyCompletedId = nil
         progressValue = 0.5
         downloadBytesDone = 0
@@ -248,9 +246,8 @@ fi
             self.buildLock.lock()
             defer {
                 self.buildLock.unlock()
+                self.releaseBusy()
                 DispatchQueue.main.async {
-                    self.isBusy = false
-                    self.activeBusyProfileId = nil
                     self.progressValue = 0
                     self.progressLabel = ""
                 }
@@ -350,15 +347,15 @@ fi
     }
 
     func fullUninstall() {
-        guard !isBusy else {
-            log("Inna operacja w toku — nie można rozpocząć pełnego odinstalowania.")
-            return
-        }
         for p in profiles {
             if !NSRunningApplication.runningApplications(withBundleIdentifier: p.bundleId).isEmpty {
                 log("Nie można odinstalować — najpierw zamknij wszystkie otwarte okna \(p.title).")
                 return
             }
+        }
+        guard tryAcquireBusy() else {
+            log("Inna operacja w toku — nie można rozpocząć pełnego odinstalowania.")
+            return
         }
 
         let fm = FileManager.default
@@ -377,54 +374,69 @@ fi
             homeURL.appendingPathComponent("Applications").path
         ]
 
+        // Usuwamy wyłącznie znane pliki i foldery launchera oraz klientów — nigdy rm -rf na całym baseURL.
         var targetsToRemove: [String] = []
-        let isDedicatedBaseDir = !forbiddenRoots.contains(baseURL.path) && baseURL.pathComponents.count >= 3
-
-        if isDedicatedBaseDir {
-            targetsToRemove.append(baseURL.path)
-            if bundleURL.pathExtension.lowercased() == "app" && !isInside(bundleURL, root: baseURL) {
-                targetsToRemove.append(bundleURL.path)
+        for p in profiles {
+            let dir = folderURL(for: p)
+            if isInside(dir, root: baseURL) && fm.fileExists(atPath: dir.path) {
+                targetsToRemove.append(dir.path)
             }
-        } else {
-            for p in profiles {
-                let dir = folderURL(for: p)
-                if fm.fileExists(atPath: dir.path) {
-                    targetsToRemove.append(dir.path)
-                }
-                let st = stateFileURL(for: p)
-                if fm.fileExists(atPath: st.path) {
-                    targetsToRemove.append(st.path)
-                }
-                let bmSt = barbelModsStateURL(for: p)
-                if fm.fileExists(atPath: bmSt.path) {
-                    targetsToRemove.append(bmSt.path)
-                }
+            let st = stateFileURL(for: p)
+            if fm.fileExists(atPath: st.path) {
+                targetsToRemove.append(st.path)
             }
-            for extra in [
-                "launcher_mac_options.json",
-                "protection_rules.local.json",
-                "launcher_mac_meta.json",
-                "launcher_update.log",
-                ".mac_template_cache"
-            ] {
-                let u = baseURL.appendingPathComponent(extra)
-                if fm.fileExists(atPath: u.path) {
+            let bmSt = barbelModsStateURL(for: p)
+            if fm.fileExists(atPath: bmSt.path) {
+                targetsToRemove.append(bmSt.path)
+            }
+        }
+        for extra in [
+            "launcher_mac_options.json",
+            "protection_rules.local.json",
+            "launcher_mac_meta.json",
+            "launcher_update.log",
+            ".mac_template_cache"
+        ] {
+            let u = baseURL.appendingPathComponent(extra)
+            if fm.fileExists(atPath: u.path) {
+                targetsToRemove.append(u.path)
+            }
+        }
+        if let items = try? fm.contentsOfDirectory(atPath: baseURL.path) {
+            for item in items where item.hasPrefix(".xxxots_launcher_update_") {
+                let u = baseURL.appendingPathComponent(item)
+                if isInside(u, root: baseURL) {
                     targetsToRemove.append(u.path)
                 }
             }
-            if bundleURL.pathExtension.lowercased() == "app" {
-                targetsToRemove.append(bundleURL.path)
-            }
+        }
+        if bundleURL.pathExtension.lowercased() == "app" {
+            targetsToRemove.append(bundleURL.path)
         }
 
         guard !targetsToRemove.isEmpty else {
+            releaseBusy()
             log("Brak plików do usunięcia.")
             return
         }
 
+        let canRemoveEmptyBaseDir = !forbiddenRoots.contains(baseURL.path) && baseURL.pathComponents.count >= 3
+        let optionalEmptyBaseDir = canRemoveEmptyBaseDir ? baseURL.path : ""
+        let script = """
+        sleep 2
+        BASE_DIR="$1"
+        shift 1
+        for p in "$@"; do
+          rm -rf "$p"
+        done
+        if [ -n "$BASE_DIR" ]; then
+          rmdir "$BASE_DIR" 2>/dev/null || true
+        fi
+        """
+
         let task = Process()
         task.executableURL = URL(fileURLWithPath: "/bin/sh")
-        task.arguments = ["-c", "sleep 2; for p in \"$@\"; do rm -rf \"$p\"; done", "_"] + targetsToRemove
+        task.arguments = ["-c", script, "_", optionalEmptyBaseDir] + targetsToRemove
         task.standardOutput = FileHandle.nullDevice
         task.standardError = FileHandle.nullDevice
         do {
@@ -434,6 +446,7 @@ fi
                 NSApp.terminate(nil)
             }
         } catch {
+            releaseBusy()
             log("BŁĄD pełnego odinstalowania: \(error.localizedDescription)")
         }
     }

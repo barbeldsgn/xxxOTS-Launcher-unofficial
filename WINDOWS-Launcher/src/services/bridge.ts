@@ -924,10 +924,13 @@ class PreviewBridgeState {
         const params =
           typeof window !== 'undefined' ? new URLSearchParams(window.location.search) : null;
         const scopeOverride = params?.get('previewUpdateScope');
-        const officialNeeds =
-          scopeOverride === 'barbel' && prof.id === 'long' && rec.installed
-            ? false
-            : !rec.installed || rec.version !== remoteVersion;
+        const isBarbelPreviewOnly =
+          (scopeOverride === 'barbel' || scopeOverride === 'barbelFresh') &&
+          prof.id === 'long' &&
+          rec.installed;
+        const officialNeeds = isBarbelPreviewOnly
+          ? false
+          : !rec.installed || rec.version !== remoteVersion;
         const officialDeltaFilesCount = !rec.installed ? 842 : officialNeeds ? 14 : 0;
         const officialDeltaDownloadBytes = !rec.installed
           ? remoteSizeMb * 1024 * 1024
@@ -936,22 +939,27 @@ class PreviewBridgeState {
             : 0;
 
         const bmEnabledForServer = isBarbelModsEnabledForServer(this.settings, prof.id);
-        const barbelHasInstalled = Boolean(rec.barbelModsVersion) || rec.hasBarbelModsFiles;
+        const effectiveBmVersion =
+          scopeOverride === 'barbelFresh' && prof.id === 'long' ? null : rec.barbelModsVersion;
+        const effectiveBmHasFiles =
+          scopeOverride === 'barbelFresh' && prof.id === 'long' ? false : rec.hasBarbelModsFiles;
+        const barbelHasInstalled = Boolean(effectiveBmVersion) || effectiveBmHasFiles;
         const bmErrorForServer =
-          previewBarbelTop === 'error' && prof.id === 'long' && bmEnabledForServer
+          previewBarbelTop === 'error' && prof.id === 'long' && bmEnabledForServer && rec.installed
             ? 'Nie udało się pobrać manifestu BarbelMods (podgląd błędu)'
             : null;
         const bmNeeds =
+          rec.installed &&
           bmEnabledForServer &&
           !bmErrorForServer &&
-          (!rec.installed || rec.barbelModsVersion !== this.remoteBarbelVersion);
+          effectiveBmVersion !== this.remoteBarbelVersion;
         const barbelModsDeltaFilesCount = bmNeeds
-          ? rec.barbelModsVersion
+          ? effectiveBmVersion
             ? 4
             : this.remoteBarbelFileCount
           : 0;
         const barbelModsDeltaDownloadBytes = bmNeeds
-          ? rec.barbelModsVersion
+          ? effectiveBmVersion
             ? 420_000
             : this.remoteBarbelTotalBytes
           : 0;
@@ -973,9 +981,9 @@ class PreviewBridgeState {
           deltaDownloadBytes,
           officialDeltaFilesCount,
           officialDeltaDownloadBytes,
-          barbelModsInstalledVersion: rec.barbelModsVersion,
+          barbelModsInstalledVersion: effectiveBmVersion,
           barbelModsLastUpdatedText: barbelHasInstalled ? rec.barbelModsUpdatedAt || '—' : '—',
-          barbelModsHasFiles: rec.hasBarbelModsFiles,
+          barbelModsHasFiles: effectiveBmHasFiles,
           barbelModsRemoteVersion:
             isAnyBarbelModsEnabled(this.settings) || anyBarbelInstalled
               ? this.remoteBarbelVersion
@@ -1028,49 +1036,57 @@ class PreviewBridgeState {
     const officialFiles = runOfficial ? Math.max(st.officialDeltaFilesCount || 14, 1) : 0;
     const bmBytes = runBarbel ? Math.max(st.barbelModsDeltaDownloadBytes || this.remoteBarbelTotalBytes, 240_000) : 0;
     const bmFiles = runBarbel ? Math.max(st.barbelModsDeltaFilesCount || this.remoteBarbelFileCount, 1) : 0;
+    const combinedTotalBytes = officialBytes + bmBytes;
+    const officialWeight =
+      runOfficial && runBarbel
+        ? Math.max(0.25, Math.min(0.94, officialBytes / Math.max(1, combinedTotalBytes)))
+        : 0.96;
 
     if (runOfficial) {
       this.pushLog(`${prof.title}: Analiza różnic (.files.gz) oraz reguł ochrony plików...`);
       this.handlers?.onProgress({
         serverId,
         isBusy: true,
-        progressValue: 0,
+        progressValue: 0.02,
         downloadedBytes: 0,
         totalBytes: 0,
         speedMBps: 0,
-        label: 'Sprawdzanie sum SHA-256 klienta gry...',
+        label: 'Sprawdzanie sum SHA-256 plików gry...',
       });
-      await new Promise((r) => setTimeout(r, 380));
+      await new Promise((r) => setTimeout(r, 320));
       if (this.activeCancel) {
         this.finishUpdate(serverId, false);
         return;
       }
 
-      const steps = 14;
-      const progCap = runBarbel ? 0.68 : 0.94;
+      const steps = 16;
+      const progStart = 0.02;
+      const progSpan = officialWeight - progStart;
       for (let i = 1; i <= steps; i++) {
         if (this.activeCancel) {
           this.pushLog(`Aktualizacja ${prof.title} została anulowana.`);
           this.finishUpdate(serverId, false);
           return;
         }
-        await new Promise((r) => setTimeout(r, 65));
+        await new Promise((r) => setTimeout(r, 55));
         const frac = i / steps;
         const done = Math.round(officialBytes * frac);
         this.handlers?.onProgress({
           serverId,
           isBusy: true,
-          progressValue: frac * progCap,
+          progressValue: progStart + frac * progSpan,
           downloadedBytes: done,
-          totalBytes: officialBytes,
+          totalBytes: runBarbel ? combinedTotalBytes : officialBytes,
           speedMBps: 24.1 + Math.sin(i * 0.7) * 4.5,
-          label: `Klient gry: (${Math.max(1, Math.round(officialFiles * frac))}/${officialFiles})`,
+          label: `Pliki gry: (${Math.max(1, Math.round(officialFiles * frac))}/${officialFiles})`,
         });
       }
     }
 
     if (runBarbel) {
-      const startVal = runOfficial ? 0.7 : 0.05;
+      const startVal = runOfficial ? officialWeight : 0.02;
+      const carryBytes = runOfficial ? officialBytes : 0;
+      const targetTotal = runOfficial ? combinedTotalBytes : bmBytes;
       this.pushLog(
         `[BarbelMods] Pobieranie nakładki v${this.remoteBarbelVersion} (${bmFiles} plików, ${formatBytes(bmBytes)}, max 6 równoległych)...`
       );
@@ -1081,15 +1097,15 @@ class PreviewBridgeState {
           this.finishUpdate(serverId, false);
           return;
         }
-        await new Promise((r) => setTimeout(r, 60));
+        await new Promise((r) => setTimeout(r, 55));
         const frac = i / bmSteps;
-        const done = Math.round(bmBytes * frac);
+        const done = carryBytes + Math.round(bmBytes * frac);
         this.handlers?.onProgress({
           serverId,
           isBusy: true,
-          progressValue: startVal + frac * (0.96 - startVal),
+          progressValue: startVal + frac * (0.98 - startVal),
           downloadedBytes: done,
-          totalBytes: bmBytes,
+          totalBytes: targetTotal,
           speedMBps: 18.4 + Math.cos(i * 0.8) * 3.1,
           label: `BarbelMods: (${Math.max(1, Math.round(bmFiles * frac))}/${bmFiles})`,
         });
@@ -1099,13 +1115,13 @@ class PreviewBridgeState {
     this.handlers?.onProgress({
       serverId,
       isBusy: true,
-      progressValue: 0.98,
-      downloadedBytes: 0,
-      totalBytes: 0,
+      progressValue: 0.99,
+      downloadedBytes: combinedTotalBytes,
+      totalBytes: combinedTotalBytes,
       speedMBps: 0,
       label: 'Weryfikacja SHA-256...',
     });
-    await new Promise((r) => setTimeout(r, 220));
+    await new Promise((r) => setTimeout(r, 200));
 
     const version = st.remoteVersion || '2026.12.19';
     const nowStr = nowStateDateStr();
@@ -1420,6 +1436,7 @@ class PreviewBridgeState {
       protection: this.getProtectionState(),
       removedItems,
       restoredBaselineFiles: 0,
+      warnings: [],
     };
   }
 

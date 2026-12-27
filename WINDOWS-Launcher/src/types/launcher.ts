@@ -147,6 +147,7 @@ export interface DisableBarbelModsResult {
   protection: ProtectionState;
   removedItems: string[];
   restoredBaselineFiles: number;
+  warnings?: string[];
 }
 
 export function normalizeProtectionPattern(raw: string): string {

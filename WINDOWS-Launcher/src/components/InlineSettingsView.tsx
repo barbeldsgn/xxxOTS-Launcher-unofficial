@@ -36,7 +36,10 @@ import {
   LogLine,
   ProtectionRuleSet,
   ProtectionState,
+  RunningCounts,
+  SERVER_PROFILES,
   ServerId,
+  ServerRuntimeState,
   getClientBinaryBadge,
   getProtectionRuleDescription,
   isDefaultProtectionPattern,
@@ -82,12 +85,10 @@ interface InlineSettingsViewProps {
   onBrowseProtectionPath: (pickFolder: boolean) => Promise<string | null>;
   onRequestFullUninstall: () => void;
   onRequestRestoreProtectionDefaults: () => void;
-  repairServerId: ServerId;
-  repairServerTitle: string;
-  repairExecutableName: string;
-  canRepairExe: boolean;
-  repairTooltip: string;
-  onRepairExe: () => void;
+  serverStates: Record<ServerId, ServerRuntimeState>;
+  runningCounts: RunningCounts;
+  anyOperationBusy: boolean;
+  onRepairExe: (serverId: ServerId) => void;
 }
 
 interface ToggleSwitchProps {
@@ -395,14 +396,13 @@ export const InlineSettingsView: React.FC<InlineSettingsViewProps> = ({
   onBrowseProtectionPath,
   onRequestFullUninstall,
   onRequestRestoreProtectionDefaults,
-  repairServerId,
-  repairServerTitle,
-  repairExecutableName,
-  canRepairExe,
-  repairTooltip,
+  serverStates,
+  runningCounts,
+  anyOperationBusy,
   onRepairExe,
 }) => {
   const [activeTab, setActiveTab] = useState<'general' | 'updates' | 'advanced' | 'log'>('general');
+  const [repairServerId, setRepairServerId] = useState<ServerId>(savedSettings.defaultServerId);
   const [newPattern, setNewPattern] = useState('');
   const [newMode, setNewMode] = useState<'doNotModify' | 'doNotDelete'>('doNotModify');
   const [browseNotice, setBrowseNotice] = useState<string | null>(null);
@@ -429,6 +429,7 @@ export const InlineSettingsView: React.FC<InlineSettingsViewProps> = ({
   useEffect(() => {
     if (isOpen) {
       setActiveTab('general');
+      setRepairServerId(savedSettings.defaultServerId);
       setBrowseNotice(null);
       setSavePhase('idle');
       setLogCopied(false);
@@ -445,7 +446,7 @@ export const InlineSettingsView: React.FC<InlineSettingsViewProps> = ({
         copiedTimerRef.current = null;
       }
     };
-  }, [isOpen]);
+  }, [isOpen, savedSettings.defaultServerId]);
 
   useEffect(() => {
     if (isOpen && activeTab === 'log') {
@@ -1208,45 +1209,90 @@ export const InlineSettingsView: React.FC<InlineSettingsViewProps> = ({
 
                 <div className="w-full h-[1px] bg-white/[0.08]" />
 
-                <div className="flex flex-col gap-[4.5px] p-[7.5px] rounded-[8px] bg-white/[0.03] border border-white/[0.09]">
-                  <div className="flex items-center justify-between gap-[6px]">
-                    <span className="text-[10.2px] font-bold text-white/90">
-                      Naprawa plików klienta ({repairServerTitle})
-                    </span>
-                    <span className="font-mono-tabular text-[8.6px] text-cyan-200/80 px-[5px] py-[0.5px] rounded-[4px] bg-cyan-500/12 border border-cyan-400/30 truncate max-w-[140px]">
-                      {repairExecutableName}
-                    </span>
-                  </div>
+                {(() => {
+                  const repairProfile =
+                    SERVER_PROFILES.find((p) => p.id === repairServerId) ?? SERVER_PROFILES[0];
+                  const repairState = serverStates[repairProfile.id];
+                  const repairRunCnt = runningCounts[repairProfile.id];
+                  const repairIsInstalled =
+                    repairState.hasClientFiles || repairState.hasExecutable;
+                  const canRepairExe =
+                    repairIsInstalled && !anyOperationBusy && repairRunCnt === 0;
+                  const repairTooltip = !repairIsInstalled
+                    ? `Najpierw pobierz klienta ${repairProfile.displayName}, aby móc go naprawić`
+                    : repairRunCnt > 0
+                      ? `Zamknij uruchomione okna ${repairProfile.title}, aby naprawić ${repairState.executableName}`
+                      : `Weryfikuje SHA-256 i naprawia ${repairState.executableName} oraz brakujące pliki gry`;
 
-                  <p className="text-[9px] text-white/58 leading-[1.3]">
-                    Weryfikuje sumy SHA-256 i pobiera uszkodzony plik{' '}
-                    <span className="font-mono-tabular text-white/80">.exe</span> oraz brakujące
-                    pliki gry bez kasowania Twoich ustawień ani nakładki BarbelMods.
-                  </p>
+                  return (
+                    <div className="flex flex-col gap-[4.5px] p-[7.5px] rounded-[8px] bg-white/[0.03] border border-white/[0.09]">
+                      <div className="flex items-center justify-between gap-[6px]">
+                        <span className="text-[10.2px] font-bold text-white/90 truncate">
+                          Naprawa plików klienta
+                        </span>
+                        <div
+                          role="group"
+                          aria-label="Wybór serwera do naprawy"
+                          className="flex items-center gap-[2px] p-[2px] rounded-[6px] bg-black/55 border border-white/12 shrink-0"
+                        >
+                          {(['long', 'ultra'] as const).map((sid) => {
+                            const active = repairServerId === sid;
+                            const pillAccent = sid === 'ultra' ? ultraColor : longColor;
+                            return (
+                              <button
+                                key={sid}
+                                type="button"
+                                onClick={() => setRepairServerId(sid)}
+                                aria-pressed={active}
+                                className="px-[7px] py-[1.5px] rounded-[4px] text-[9px] font-bold cursor-pointer focus:outline-none whitespace-nowrap transition-colors"
+                                style={{
+                                  backgroundColor: active ? `${pillAccent}33` : 'transparent',
+                                  color: active ? pillAccent : 'rgba(255, 255, 255, 0.56)',
+                                  border: `1px solid ${active ? `${pillAccent}b3` : 'transparent'}`,
+                                }}
+                              >
+                                {sid === 'ultra' ? 'ULTRA' : 'Long'}
+                              </button>
+                            );
+                          })}
+                        </div>
+                      </div>
 
-                  <button
-                    type="button"
-                    disabled={!canRepairExe}
-                    onClick={onRepairExe}
-                    title={repairTooltip}
-                    className="spring-btn mt-[1px] flex items-center justify-center gap-[6px] h-[28px] px-[12px] rounded-[6px] bg-cyan-500/16 hover:bg-cyan-400/24 border border-cyan-400/45 text-[10.6px] font-bold text-cyan-100 disabled:opacity-40 disabled:pointer-events-none cursor-pointer whitespace-nowrap"
-                  >
-                    <Wrench className="w-[11.5px] h-[11.5px] text-cyan-300 shrink-0" />
-                    <span>{getRepairButtonLabel(repairServerId, 'windows')}</span>
-                  </button>
+                      <div className="flex items-center justify-between gap-[6px]">
+                        <p className="text-[9px] text-white/58 leading-[1.3]">
+                          Weryfikuje sumy SHA-256 i pobiera uszkodzony plik{' '}
+                          <span className="font-mono-tabular text-white/80">
+                            {repairState.executableName}
+                          </span>{' '}
+                          oraz brakujące pliki gry bez kasowania Twoich ustawień ani BarbelMods.
+                        </p>
+                      </div>
 
-                  {!canRepairExe && (
-                    <span className="text-[8.6px] text-amber-300/80 leading-snug">
-                      {repairTooltip}
-                    </span>
-                  )}
-                </div>
+                      <button
+                        type="button"
+                        disabled={!canRepairExe}
+                        onClick={() => onRepairExe(repairProfile.id)}
+                        title={repairTooltip}
+                        className="spring-btn mt-[1px] flex items-center justify-center gap-[6px] h-[28px] px-[12px] rounded-[6px] bg-cyan-500/16 hover:bg-cyan-400/24 border border-cyan-400/45 text-[10.6px] font-bold text-cyan-100 disabled:opacity-40 disabled:pointer-events-none cursor-pointer whitespace-nowrap"
+                      >
+                        <Wrench className="w-[11.5px] h-[11.5px] text-cyan-300 shrink-0" />
+                        <span>{getRepairButtonLabel(repairProfile.id, 'windows')}</span>
+                      </button>
+
+                      {!canRepairExe && (
+                        <span className="text-[8.6px] text-amber-300/80 leading-snug">
+                          {repairTooltip}
+                        </span>
+                      )}
+                    </div>
+                  );
+                })()}
               </div>
 
               <div className="flex items-center gap-[6px] px-[8px] py-[4px] rounded-[6px] bg-white/[0.025] border border-white/[0.07] shrink-0">
                 <Info className="w-[10.5px] h-[10.5px] text-white/46 shrink-0" />
                 <span className="text-[8.6px] text-white/54 leading-snug">
-                  Zmień serwer w górnym selektorze „Domyślny serwer”, aby naprawić Long lub ULTRA.
+                  Wybierz Long lub ULTRA powyżej, aby naprawić pliki wybranego serwera bez zmiany domyślnego serwera.
                 </span>
               </div>
             </div>
@@ -1917,7 +1963,7 @@ export const InlineSettingsView: React.FC<InlineSettingsViewProps> = ({
                   activeTab === 'general'
                     ? 'Przywraca domyślne ustawienia ogólne klienta i launchera'
                     : activeTab === 'updates'
-                      ? 'Przywraca domyślne ustawienia aktualizacji (Launcher + BarbelMods włączone)'
+                      ? 'Przywraca domyślne ustawienia aktualizacji (Launcher + BarbelMods: Long ON, ULTRA OFF)'
                       : 'Przywraca domyślną listę wyjątków ochrony plików (z wyborem zachowania lub usunięcia własnych)'
                 }
                 className="spring-btn flex items-center gap-[4px] h-[26px] px-[8px] rounded-[6px] bg-white/[0.08] hover:bg-white/[0.13] border border-white/15 text-[10px] font-medium text-white/90 cursor-pointer whitespace-nowrap"

@@ -13,6 +13,7 @@ struct ContentView: View {
     @State private var protectionDraft = ProtectionRuleSet()
     @State private var settingsThemeId: String = "long"
     @State private var showDiscardOptionsAlert = false
+    @State private var pendingRepairProfileAfterDiscard: ServerProfile? = nil
     @State private var updatePillPulse = false
     @State private var renderedSingleMode: Bool = false
     @State private var renderedSingleServerId: String = "long"
@@ -243,6 +244,7 @@ struct ContentView: View {
     }
 
     private func attemptCloseOptions(animated: Bool) {
+        pendingRepairProfileAfterDiscard = nil
         if optionsDraft != model.appOptions || !protectionDraft.matchesSemantically(model.localProtection) {
             showDiscardOptionsAlert = true
         } else {
@@ -744,8 +746,13 @@ struct ContentView: View {
                                 canRepairApp: canRepairApp,
                                 repairHelpText: repairHelpText,
                                 onRepairApp: {
-                                    closeOptionsNow(animated: animOn)
-                                    model.syncBuild(for: repairProfile)
+                                    if optionsDraft != model.appOptions || !protectionDraft.matchesSemantically(model.localProtection) {
+                                        pendingRepairProfileAfterDiscard = repairProfile
+                                        showDiscardOptionsAlert = true
+                                    } else {
+                                        closeOptionsNow(animated: animOn)
+                                        model.syncBuild(for: repairProfile)
+                                    }
                                 },
                                 barbelModsLongInstalledVersion: model.states["long"]?.barbelModsInstalledVersion,
                                 barbelModsUltraInstalledVersion: model.states["ultra"]?.barbelModsInstalledVersion,
@@ -1177,6 +1184,11 @@ struct ContentView: View {
                 model.closeChangelogModal()
                 return
             }
+            if !pendingBarbelDisableServers.isEmpty {
+                pendingBarbelDisableServers = []
+                pendingForceGeometryApplyAfterBarbelModal = false
+                return
+            }
             guard model.showAppOptions else { return }
             attemptCloseOptions(animated: animOn)
         }
@@ -1238,9 +1250,16 @@ struct ContentView: View {
             Text("Usunie oba klienty (XXXOTS Long i XXXOTS ULTRA), zapisane ustawienia oraz aplikację launchera. Tej operacji nie można cofnąć.")
         }
         .alert("Niezapisane zmiany", isPresented: $showDiscardOptionsAlert) {
-            Button("Nie", role: .cancel) { }
+            Button("Nie", role: .cancel) {
+                pendingRepairProfileAfterDiscard = nil
+            }
             Button("Tak", role: .destructive) {
+                let repairTarget = pendingRepairProfileAfterDiscard
+                pendingRepairProfileAfterDiscard = nil
                 closeOptionsNow(animated: animOn)
+                if let repairTarget = repairTarget {
+                    model.syncBuild(for: repairTarget)
+                }
             }
         } message: {
             Text("Czy na pewno chcesz wyjść z ustawień bez zapisywania zmian?")

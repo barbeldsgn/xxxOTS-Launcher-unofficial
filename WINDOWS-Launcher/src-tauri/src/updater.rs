@@ -11,7 +11,7 @@ use std::fs::{self, File};
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use tokio::sync::Semaphore;
 use uuid::Uuid;
@@ -151,7 +151,7 @@ pub fn validate_remote_https_url(raw: &str) -> Result<(), String> {
     Ok(())
 }
 
-async fn read_response_bytes_bounded(
+pub(crate) async fn read_response_bytes_bounded(
     mut resp: reqwest::Response,
     max_bytes: u64,
     label: &str,
@@ -398,23 +398,33 @@ async fn resolve_redirect_url(client: &Client, zip_url: &str) -> String {
     }
 }
 
-async fn fetch_range_with_retry(
+async fn fetch_range_streaming<F>(
     client: &Client,
     cdn_url: &str,
     zip_url: &str,
     start: u64,
     end: u64,
     cancel: &AtomicBool,
-) -> Result<Vec<u8>, String> {
+    task_abort: &AtomicBool,
+    on_chunk: &F,
+) -> Result<Vec<u8>, String>
+where
+    F: Fn(u64) + Send + Sync,
+{
     let expected_len = (end - start + 1) as usize;
     let range_header = format!("bytes={}-{}", start, end);
     let mut current_url = cdn_url.to_string();
     let mut re_resolved = false;
     let backoffs = [600u64, 1800u64, 3000u64];
+    // High-water mark for this task so retries never double-count or move progress backwards.
+    let mut task_credited: u64 = 0;
 
     for attempt in 0..=backoffs.len() {
         if cancel.load(Ordering::Relaxed) {
             return Err("CANCELLED".to_string());
+        }
+        if task_abort.load(Ordering::Relaxed) {
+            return Err("ABORTED".to_string());
         }
 
         let res = client
@@ -425,22 +435,52 @@ async fn fetch_range_with_retry(
             .await;
 
         match res {
-            Ok(resp) => {
+            Ok(mut resp) => {
                 let status = resp.status();
                 if status.as_u16() == 206 {
-                    let bytes = resp
-                        .bytes()
-                        .await
-                        .map_err(|e| format!("Błąd odczytu fragmentu HTTP: {}", e))?;
-                    if bytes.len() == expected_len {
-                        return Ok(bytes.to_vec());
+                    let mut buf = Vec::with_capacity(expected_len.min(MAX_VEC_PREALLOC_BYTES));
+                    let mut read_err: Option<String> = None;
+
+                    loop {
+                        if cancel.load(Ordering::Relaxed) {
+                            return Err("CANCELLED".to_string());
+                        }
+                        if task_abort.load(Ordering::Relaxed) {
+                            return Err("ABORTED".to_string());
+                        }
+                        match resp.chunk().await {
+                            Ok(Some(chunk)) => {
+                                buf.extend_from_slice(&chunk);
+                                if buf.len() > expected_len {
+                                    read_err = Some(format!(
+                                        "Otrzymano {} B zamiast {} B",
+                                        buf.len(),
+                                        expected_len
+                                    ));
+                                    break;
+                                }
+                                let pos = (buf.len() as u64).min(expected_len as u64);
+                                if pos > task_credited {
+                                    let delta = pos - task_credited;
+                                    task_credited = pos;
+                                    on_chunk(delta);
+                                }
+                            }
+                            Ok(None) => break,
+                            Err(e) => {
+                                read_err = Some(format!("Błąd odczytu fragmentu HTTP: {}", e));
+                                break;
+                            }
+                        }
+                    }
+
+                    if read_err.is_none() && buf.len() == expected_len {
+                        return Ok(buf);
                     }
                     if attempt == backoffs.len() {
-                        return Err(format!(
-                            "Otrzymano {} B zamiast {} B",
-                            bytes.len(),
-                            expected_len
-                        ));
+                        return Err(read_err.unwrap_or_else(|| {
+                            format!("Otrzymano {} B zamiast {} B", buf.len(), expected_len)
+                        }));
                     }
                 } else if matches!(status.as_u16(), 401 | 403 | 410) && !re_resolved {
                     re_resolved = true;
@@ -458,11 +498,39 @@ async fn fetch_range_with_retry(
         }
 
         if attempt < backoffs.len() {
+            if cancel.load(Ordering::Relaxed) {
+                return Err("CANCELLED".to_string());
+            }
+            if task_abort.load(Ordering::Relaxed) {
+                return Err("ABORTED".to_string());
+            }
             tokio::time::sleep(Duration::from_millis(backoffs[attempt])).await;
         }
     }
 
     Err("Nie udało się pobrać fragmentu paczki".to_string())
+}
+
+async fn fetch_range_with_retry(
+    client: &Client,
+    cdn_url: &str,
+    zip_url: &str,
+    start: u64,
+    end: u64,
+    cancel: &AtomicBool,
+    task_abort: &AtomicBool,
+) -> Result<Vec<u8>, String> {
+    fetch_range_streaming(
+        client,
+        cdn_url,
+        zip_url,
+        start,
+        end,
+        cancel,
+        task_abort,
+        &|_| {},
+    )
+    .await
 }
 
 /// Lock-safe Windows atomic file replacement with retry backoff for antivirus/file locks.
@@ -635,10 +703,21 @@ where
             .checked_add(chunk_len)
             .and_then(|v| v.checked_sub(1))
             .ok_or_else(|| format!("Przepełnienie zakresu dla {}", entry.p))?;
-        let chunk = fetch_range_with_retry(client, cdn_url, zip_url, start, end, cancel).await?;
-        let new_total = downloaded_acc.fetch_add(chunk.len() as u64, Ordering::Relaxed)
-            + chunk.len() as u64;
-        on_progress(new_total, 0);
+        let on_chunk_cb = |delta: u64| {
+            let new_total = downloaded_acc.fetch_add(delta, Ordering::Relaxed) + delta;
+            on_progress(new_total, 0);
+        };
+        let chunk = fetch_range_streaming(
+            client,
+            cdn_url,
+            zip_url,
+            start,
+            end,
+            cancel,
+            task_abort,
+            &on_chunk_cb,
+        )
+        .await?;
         compressed.extend_from_slice(&chunk);
         offset += chunk_len;
     }
@@ -655,71 +734,94 @@ where
     Ok(())
 }
 
-/// Restores only the explicitly specified official manifest entries (e.g. baseline `mods/xxxotsrc.lua`)
-/// without touching or deleting any other files in `dest_root`.
-pub async fn restore_specific_manifest_entries(
+/// Downloads, decompresses, and SHA-256-verifies only the explicitly specified official
+/// manifest entries into memory without modifying or deleting any files on disk.
+pub async fn fetch_specific_manifest_entries_to_memory(
     client: &Client,
     otc: &OtClientConfigJson,
     entries: &[RemoteFileEntry],
-    dest_root: &Path,
     cancel: Arc<AtomicBool>,
-) -> Result<usize, String> {
+) -> Result<Vec<(String, Vec<u8>)>, String> {
     if entries.is_empty() {
-        return Ok(0);
+        return Ok(Vec::new());
     }
     validate_remote_https_url(&otc.url)?;
-    fs::create_dir_all(dest_root)
-        .map_err(|e| format!("Błąd tworzenia folderu {}: {}", dest_root.display(), e))?;
 
     let cdn_url = resolve_redirect_url(client, &otc.url).await;
     let task_abort = AtomicBool::new(false);
-    let downloaded_acc = AtomicU64::new(0);
-    let mut restored = 0usize;
+    let mut fetched = Vec::with_capacity(entries.len());
 
     for entry in entries {
         if cancel.load(Ordering::Relaxed) {
             return Err("CANCELLED".to_string());
         }
-        let target = join_safe_path(dest_root, &entry.p)?;
         if entry.s == 0 {
             if !entry.h.eq_ignore_ascii_case(EMPTY_SHA256) {
                 return Err(format!("Zły SHA-256 dla pustego pliku {}", entry.p));
             }
-            atomic_write_file_windows(&target, &[])?;
-            restored += 1;
+            fetched.push((entry.p.clone(), Vec::new()));
             continue;
         }
         if entry.c == 0 {
             return Err(format!("Nieprawidłowy rozmiar skompresowany dla {}", entry.p));
         }
-        if entry.c > BATCH_MAX_SIZE_BYTES {
-            download_large_entry(
+        if entry.c > MAX_SINGLE_ENTRY_BYTES || entry.s > MAX_SINGLE_ENTRY_BYTES {
+            return Err(format!(
+                "Plik {} przekracza dopuszczalny limit rozmiaru ({} B)",
+                entry.p, MAX_SINGLE_ENTRY_BYTES
+            ));
+        }
+
+        let compressed = if entry.c > BATCH_MAX_SIZE_BYTES {
+            let mut buf = Vec::with_capacity((entry.c as usize).min(MAX_VEC_PREALLOC_BYTES));
+            let mut offset = 0u64;
+            while offset < entry.c {
+                let chunk_len = BATCH_MAX_SIZE_BYTES.min(entry.c - offset);
+                let start = entry
+                    .o
+                    .checked_add(offset)
+                    .ok_or_else(|| format!("Przepełnienie offsetu dla {}", entry.p))?;
+                let end = start
+                    .checked_add(chunk_len)
+                    .and_then(|v| v.checked_sub(1))
+                    .ok_or_else(|| format!("Przepełnienie zakresu dla {}", entry.p))?;
+                let chunk = fetch_range_with_retry(
+                    client,
+                    &cdn_url,
+                    &otc.url,
+                    start,
+                    end,
+                    &cancel,
+                    &task_abort,
+                )
+                .await?;
+                buf.extend_from_slice(&chunk);
+                offset += chunk_len;
+            }
+            buf
+        } else {
+            let end = entry
+                .o
+                .checked_add(entry.c)
+                .and_then(|v| v.checked_sub(1))
+                .ok_or_else(|| format!("Nieprawidłowy zakres HTTP Range dla {}", entry.p))?;
+            fetch_range_with_retry(
                 client,
                 &cdn_url,
                 &otc.url,
-                entry,
-                dest_root,
+                entry.o,
+                end,
                 &cancel,
                 &task_abort,
-                &downloaded_acc,
-                &|_, _| {},
             )
-            .await?;
-            restored += 1;
-            continue;
-        }
-        let end = entry
-            .o
-            .checked_add(entry.c)
-            .and_then(|v| v.checked_sub(1))
-            .ok_or_else(|| format!("Nieprawidłowy zakres HTTP Range dla {}", entry.p))?;
-        let data = fetch_range_with_retry(client, &cdn_url, &otc.url, entry.o, end, &cancel).await?;
-        let raw = inflate_entry(&data, entry)?;
-        atomic_write_file_windows(&target, &raw)?;
-        restored += 1;
+            .await?
+        };
+
+        let raw = inflate_entry(&compressed, entry)?;
+        fetched.push((entry.p.clone(), raw));
     }
 
-    Ok(restored)
+    Ok(fetched)
 }
 
 /// Runs the full SHA-256 HTTP Range delta update for a server folder.
@@ -857,6 +959,75 @@ where
         let sem = Arc::new(Semaphore::new(MAX_CONCURRENT_DOWNLOADS));
         let task_abort = Arc::new(AtomicBool::new(false));
 
+        // Serialized, strictly monotonic progress gate (45ms throttle) so concurrent
+        // download/extract tasks never emit stale or out-of-order percentages.
+        struct DeltaProgressGate {
+            max_frac: f64,
+            max_bytes: u64,
+            last_emit: Instant,
+            emitted_any: bool,
+        }
+        let progress_gate = Arc::new(Mutex::new(DeltaProgressGate {
+            max_frac: 0.0,
+            max_bytes: 0,
+            last_emit: Instant::now(),
+            emitted_any: false,
+        }));
+
+        let emit_delta_progress = {
+            let dl_acc = downloaded_acc.clone();
+            let wr_acc = written_acc.clone();
+            let cb = progress_cb.clone();
+            let gate = progress_gate.clone();
+            Arc::new(move |force: bool| {
+                let Ok(mut g) = gate.lock() else {
+                    return;
+                };
+                let cur_bytes = dl_acc.load(Ordering::Relaxed).min(total_download_bytes);
+                let cur_written = wr_acc.load(Ordering::Relaxed).min(total_files);
+                let dl_frac = if total_download_bytes > 0 {
+                    (cur_bytes as f64 / total_download_bytes as f64).clamp(0.0, 1.0)
+                } else {
+                    1.0
+                };
+                let wr_frac = if total_files > 0 {
+                    (cur_written as f64 / total_files as f64).clamp(0.0, 1.0)
+                } else {
+                    1.0
+                };
+                // Smooth 88% network streaming + 12% disk decompression/write blend.
+                let raw_frac = if force && cur_written >= total_files {
+                    1.0
+                } else {
+                    (dl_frac * 0.88 + wr_frac * 0.12).clamp(0.0, 1.0)
+                };
+                let frac = raw_frac.max(g.max_frac);
+                let bytes = cur_bytes.max(g.max_bytes).min(total_download_bytes);
+                let now = Instant::now();
+                if !force
+                    && g.emitted_any
+                    && frac < 1.0
+                    && now.duration_since(g.last_emit) < Duration::from_millis(45)
+                {
+                    return;
+                }
+                g.max_frac = frac;
+                g.max_bytes = bytes;
+                g.last_emit = now;
+                g.emitted_any = true;
+
+                let elapsed = started_at.elapsed().as_secs_f64().max(0.05);
+                let speed = (bytes as f64 / 1_048_576.0) / elapsed;
+                cb(
+                    frac,
+                    bytes,
+                    total_download_bytes,
+                    speed,
+                    format!("Delta: ({}/{})", cur_written, total_files),
+                );
+            })
+        };
+
         let mut handles = Vec::new();
 
         for batch in batches {
@@ -868,6 +1039,10 @@ where
                 .acquire_owned()
                 .await
                 .map_err(|_| "Błąd semafora pobierania".to_string())?;
+            if cancel.load(Ordering::Relaxed) || task_abort.load(Ordering::Relaxed) {
+                drop(permit);
+                break;
+            }
             let client_c = client.clone();
             let cdn_c = cdn_url.clone();
             let zip_c = otc.url.clone();
@@ -876,70 +1051,67 @@ where
             let abort_c = task_abort.clone();
             let dl_acc = downloaded_acc.clone();
             let wr_acc = written_acc.clone();
-            let cb = progress_cb.clone();
+            let emit_c = emit_delta_progress.clone();
 
             handles.push(tokio::spawn(async move {
                 let _permit = permit;
-                if cancel_c.load(Ordering::Relaxed) {
-                    return Err("CANCELLED".to_string());
-                }
-                if abort_c.load(Ordering::Relaxed) {
-                    return Err("ABORTED".to_string());
-                }
-
-                let batch_data = fetch_range_with_retry(
-                    &client_c,
-                    &cdn_c,
-                    &zip_c,
-                    batch.start,
-                    batch.end,
-                    &cancel_c,
-                )
-                .await?;
-
-                let cur_bytes = dl_acc.fetch_add(batch_data.len() as u64, Ordering::Relaxed)
-                    + batch_data.len() as u64;
-
-                for entry in batch.entries {
+                let res: Result<(), String> = async {
                     if cancel_c.load(Ordering::Relaxed) {
                         return Err("CANCELLED".to_string());
                     }
                     if abort_c.load(Ordering::Relaxed) {
                         return Err("ABORTED".to_string());
                     }
-                    let rel_start = entry
-                        .o
-                        .checked_sub(batch.start)
-                        .ok_or_else(|| format!("Błędny offset w paczce dla {}", entry.p))?
-                        as usize;
-                    let rel_end = rel_start
-                        .checked_add(entry.c as usize)
-                        .ok_or_else(|| format!("Przepełnienie zakresu dla {}", entry.p))?;
-                    if rel_end > batch_data.len() {
-                        return Err(format!("Błędny offset w paczce dla {}", entry.p));
-                    }
-                    let slice = &batch_data[rel_start..rel_end];
-                    let raw = inflate_entry(slice, &entry)?;
-                    let target = join_safe_path(&dest_c, &entry.p)?;
-                    atomic_write_file_windows(&target, &raw)?;
-                    let cur_written = wr_acc.fetch_add(1, Ordering::Relaxed) + 1;
 
-                    let elapsed = started_at.elapsed().as_secs_f64().max(0.05);
-                    let speed = (cur_bytes as f64 / 1_048_576.0) / elapsed;
-                    let frac = if total_download_bytes > 0 {
-                        (cur_bytes as f64 / total_download_bytes as f64).clamp(0.0, 1.0)
-                    } else {
-                        1.0
+                    let on_chunk = |delta: u64| {
+                        dl_acc.fetch_add(delta, Ordering::Relaxed);
+                        emit_c(false);
                     };
-                    cb(
-                        frac,
-                        cur_bytes.min(total_download_bytes),
-                        total_download_bytes,
-                        speed,
-                        format!("Delta: ({}/{})", cur_written, total_files),
-                    );
+                    let batch_data = fetch_range_streaming(
+                        &client_c,
+                        &cdn_c,
+                        &zip_c,
+                        batch.start,
+                        batch.end,
+                        &cancel_c,
+                        &abort_c,
+                        &on_chunk,
+                    )
+                    .await?;
+
+                    for entry in batch.entries {
+                        if cancel_c.load(Ordering::Relaxed) {
+                            return Err("CANCELLED".to_string());
+                        }
+                        if abort_c.load(Ordering::Relaxed) {
+                            return Err("ABORTED".to_string());
+                        }
+                        let rel_start = entry
+                            .o
+                            .checked_sub(batch.start)
+                            .ok_or_else(|| format!("Błędny offset w paczce dla {}", entry.p))?
+                            as usize;
+                        let rel_end = rel_start
+                            .checked_add(entry.c as usize)
+                            .ok_or_else(|| format!("Przepełnienie zakresu dla {}", entry.p))?;
+                        if rel_end > batch_data.len() {
+                            return Err(format!("Błędny offset w paczce dla {}", entry.p));
+                        }
+                        let slice = &batch_data[rel_start..rel_end];
+                        let raw = inflate_entry(slice, &entry)?;
+                        let target = join_safe_path(&dest_c, &entry.p)?;
+                        atomic_write_file_windows(&target, &raw)?;
+                        wr_acc.fetch_add(1, Ordering::Relaxed);
+                        emit_c(false);
+                    }
+                    Ok(())
                 }
-                Ok::<(), String>(())
+                .await;
+
+                if res.is_err() {
+                    abort_c.store(true, Ordering::SeqCst);
+                }
+                res
             }));
         }
 
@@ -952,6 +1124,10 @@ where
                 .acquire_owned()
                 .await
                 .map_err(|_| "Błąd semafora pobierania".to_string())?;
+            if cancel.load(Ordering::Relaxed) || task_abort.load(Ordering::Relaxed) {
+                drop(permit);
+                break;
+            }
             let client_c = client.clone();
             let cdn_c = cdn_url.clone();
             let zip_c = otc.url.clone();
@@ -960,54 +1136,58 @@ where
             let abort_c = task_abort.clone();
             let dl_acc = downloaded_acc.clone();
             let wr_acc = written_acc.clone();
-            let cb = progress_cb.clone();
+            let emit_c = emit_delta_progress.clone();
 
             handles.push(tokio::spawn(async move {
                 let _permit = permit;
-                let cb_inner = |cur_b: u64, _: usize| {
-                    let elapsed = started_at.elapsed().as_secs_f64().max(0.05);
-                    let speed = (cur_b as f64 / 1_048_576.0) / elapsed;
-                    let frac = if total_download_bytes > 0 {
-                        (cur_b as f64 / total_download_bytes as f64).clamp(0.0, 1.0)
-                    } else {
-                        1.0
+                let res: Result<(), String> = async {
+                    if cancel_c.load(Ordering::Relaxed) {
+                        return Err("CANCELLED".to_string());
+                    }
+                    if abort_c.load(Ordering::Relaxed) {
+                        return Err("ABORTED".to_string());
+                    }
+                    let cb_inner = |_cur_b: u64, _: usize| {
+                        emit_c(false);
                     };
-                    let cur_w = wr_acc.load(Ordering::Relaxed);
-                    cb(
-                        frac,
-                        cur_b.min(total_download_bytes),
-                        total_download_bytes,
-                        speed,
-                        format!("Delta: ({}/{})", cur_w, total_files),
-                    );
-                };
-                download_large_entry(
-                    &client_c,
-                    &cdn_c,
-                    &zip_c,
-                    &large,
-                    &dest_c,
-                    &cancel_c,
-                    &abort_c,
-                    &dl_acc,
-                    &cb_inner,
-                )
-                .await?;
-                wr_acc.fetch_add(1, Ordering::Relaxed);
-                Ok::<(), String>(())
+                    download_large_entry(
+                        &client_c,
+                        &cdn_c,
+                        &zip_c,
+                        &large,
+                        &dest_c,
+                        &cancel_c,
+                        &abort_c,
+                        &dl_acc,
+                        &cb_inner,
+                    )
+                    .await?;
+                    wr_acc.fetch_add(1, Ordering::Relaxed);
+                    emit_c(false);
+                    Ok(())
+                }
+                .await;
+
+                if res.is_err() {
+                    abort_c.store(true, Ordering::SeqCst);
+                }
+                res
             }));
         }
 
         let mut first_err: Option<String> = None;
+        let mut saw_aborted = false;
         let mut iter = handles.into_iter();
         while let Some(h) = iter.next() {
             match h.await {
                 Ok(Ok(())) => {}
+                Ok(Err(e)) if e == "ABORTED" => {
+                    task_abort.store(true, Ordering::SeqCst);
+                    saw_aborted = true;
+                }
                 Ok(Err(e)) => {
                     task_abort.store(true, Ordering::SeqCst);
-                    if first_err.is_none() {
-                        first_err = Some(e);
-                    }
+                    first_err = Some(e);
                     for rem in iter {
                         rem.abort();
                         let _ = rem.await;
@@ -1016,9 +1196,7 @@ where
                 }
                 Err(e) => {
                     task_abort.store(true, Ordering::SeqCst);
-                    if first_err.is_none() {
-                        first_err = Some(format!("Błąd wątku pobierania: {}", e));
-                    }
+                    first_err = Some(format!("Błąd wątku pobierania: {}", e));
                     for rem in iter {
                         rem.abort();
                         let _ = rem.await;
@@ -1030,6 +1208,13 @@ where
         if let Some(err) = first_err {
             return Err(err);
         }
+        if saw_aborted {
+            if cancel.load(Ordering::Relaxed) {
+                return Err("CANCELLED".to_string());
+            }
+            return Err("Pobieranie przerwane z powodu błędu równoległego zadania.".to_string());
+        }
+        emit_delta_progress(true);
     }
 
     if cancel.load(Ordering::Relaxed) {
@@ -1095,6 +1280,9 @@ where
     let mut hasher = Sha256::new();
     let mut downloaded: u64 = 0;
     let started_at = Instant::now();
+    let mut last_emit = Instant::now();
+    let mut emitted_any = false;
+    let mut max_frac = 0.0f64;
 
     while let Some(chunk) = resp
         .chunk()
@@ -1122,14 +1310,22 @@ where
         }
         hasher.update(&chunk);
 
+        let now = Instant::now();
+        if emitted_any && now.duration_since(last_emit) < Duration::from_millis(45) {
+            continue;
+        }
+        last_emit = now;
+        emitted_any = true;
+
         let elapsed = started_at.elapsed().as_secs_f64().max(0.05);
         let speed = (downloaded as f64 / 1_048_576.0) / elapsed;
         let tot = expected_total.max(downloaded);
         let frac = if tot > 0 {
-            (downloaded as f64 / tot as f64).clamp(0.0, 1.0) * 0.85
+            ((downloaded as f64 / tot as f64).clamp(0.0, 1.0) * 0.85).max(max_frac)
         } else {
-            0.40
+            0.40f64.max(max_frac)
         };
+        max_frac = frac;
         on_progress(
             frac,
             downloaded,

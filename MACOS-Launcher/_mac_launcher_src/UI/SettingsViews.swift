@@ -50,15 +50,17 @@ struct SettingsOptionRow<ExtraContent: View>: View {
 
 struct PulsingUnsavedBadgeView: View {
     let color: Color
+    var isActive: Bool = true
     @Environment(\.launcherAnimationsEnabled) private var animOn
     @State private var glowOn = false
     @State private var radarWave1 = false
     @State private var radarWave2 = false
 
     var body: some View {
+        let shouldAnimate = animOn && isActive
         HStack(spacing: 7) {
             ZStack {
-                if animOn {
+                if shouldAnimate {
                     Circle()
                         .stroke(color, lineWidth: 1.5)
                         .frame(width: 7, height: 7)
@@ -81,8 +83,8 @@ struct PulsingUnsavedBadgeView: View {
                     .fill(color)
                     .frame(width: 6.5, height: 6.5)
                     .shadow(
-                        color: animOn ? color.opacity(glowOn ? 0.95 : 0.35) : .clear,
-                        radius: animOn ? (glowOn ? 5.5 : 2.0) : 0
+                        color: shouldAnimate ? color.opacity(glowOn ? 0.95 : 0.35) : .clear,
+                        radius: shouldAnimate ? (glowOn ? 5.5 : 2.0) : 0
                     )
             }
             .frame(width: 12, height: 12)
@@ -91,13 +93,13 @@ struct PulsingUnsavedBadgeView: View {
                 .font(.system(size: 11.5, weight: .bold))
                 .foregroundColor(color)
                 .shadow(
-                    color: animOn ? color.opacity(glowOn ? 0.80 : 0.18) : .clear,
-                    radius: animOn ? (glowOn ? 7.5 : 2.0) : 0
+                    color: shouldAnimate ? color.opacity(glowOn ? 0.80 : 0.18) : .clear,
+                    radius: shouldAnimate ? (glowOn ? 7.5 : 2.0) : 0
                 )
         }
-        .id(animOn)
-        .onAppear {
-            guard animOn else {
+        .id(shouldAnimate)
+        .task(id: shouldAnimate) {
+            guard shouldAnimate else {
                 glowOn = false
                 radarWave1 = false
                 radarWave2 = false
@@ -112,11 +114,10 @@ struct PulsingUnsavedBadgeView: View {
             withAnimation(.timingCurve(0.15, 0.85, 0.35, 1.0, duration: 1.9).repeatForever(autoreverses: false)) {
                 radarWave1 = true
             }
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.42) {
-                guard animOn else { return }
-                withAnimation(.timingCurve(0.15, 0.85, 0.35, 1.0, duration: 1.9).repeatForever(autoreverses: false)) {
-                    radarWave2 = true
-                }
+            try? await Task.sleep(for: .milliseconds(420))
+            guard !Task.isCancelled, shouldAnimate else { return }
+            withAnimation(.timingCurve(0.15, 0.85, 0.35, 1.0, duration: 1.9).repeatForever(autoreverses: false)) {
+                radarWave2 = true
             }
         }
     }
@@ -174,6 +175,10 @@ struct SaveHeroButtonView: View {
     @State private var savedFlashRing = false
     @State private var savedCheckPop = false
     @State private var shineX: CGFloat = -190
+
+    private var shouldPulseGlow: Bool {
+        animOn && isVisible && !isSavedPhase
+    }
 
     private var plateColors: [Color] {
         if isSavedPhase {
@@ -349,8 +354,13 @@ struct SaveHeroButtonView: View {
                 savedCheckPop = false
             }
         }
-        .onAppear {
-            guard animOn else { return }
+        .task(id: shouldPulseGlow) {
+            guard shouldPulseGlow else {
+                withAnimation(.linear(duration: 0.01)) {
+                    pulseGlow = false
+                }
+                return
+            }
             pulseGlow = false
             withAnimation(.easeInOut(duration: 1.35).repeatForever(autoreverses: true)) {
                 pulseGlow = true
@@ -1151,7 +1161,7 @@ struct InlineOptionsView: View {
                     Spacer()
 
                     ZStack(alignment: .trailing) {
-                        PulsingUnsavedBadgeView(color: accentColor)
+                        PulsingUnsavedBadgeView(color: accentColor, isActive: hasUnsavedChanges)
                             .opacity(hasUnsavedChanges ? 1.0 : 0.0)
                             .scaleEffect(hasUnsavedChanges ? 1.0 : (animOn ? 0.88 : 1.0))
                             .offset(x: hasUnsavedChanges ? 0 : (animOn ? 8 : 0))

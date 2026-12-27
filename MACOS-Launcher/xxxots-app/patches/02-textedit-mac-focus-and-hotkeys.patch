@@ -1,28 +1,29 @@
 diff --git a/src/framework/ui/uitextedit.cpp b/src/framework/ui/uitextedit.cpp
-index 85970aa..0c28521 100644
+index 85970aa..ae77650 100644
 --- a/src/framework/ui/uitextedit.cpp
 +++ b/src/framework/ui/uitextedit.cpp
-@@ -34,12 +34,73 @@
+@@ -33,13 +33,92 @@
+ #ifdef __EMSCRIPTEN__
  #include <emscripten/emscripten.h>
  #endif
++#include <framework/core/eventdispatcher.h>
  #include <framework/platform/platformwindow.h>
 +#include <framework/luaengine/luainterface.h>
  #ifdef ANDROID
  #include <framework/platform/androidmanager.h>
  #endif
++#include <memory>
 +#include <unordered_set>
 +
 +#ifdef __APPLE__
 +extern "C" bool otclientShouldSeparateHotkeyMods();
++extern "C" void otclientRegisterMacOptionsReloadLuaHook(void (*fn)());
 +#endif
 +
 +namespace {
 +std::unordered_set<const UITextEdit*> g_disarmedLoginFields;
 +const UITextEdit* g_pendingLoginSelectOnRelease = nullptr;
-+const UITextEdit* g_lastLoginEmailWidget = nullptr;
-+ticks_t g_lastLoginEmailDrawMs = 0;
-+bool g_loginEmailSelectedThisShow = false;
-+ticks_t g_lastSeparateHkSyncMs = 0;
++int g_lastSyncedSeparateHkState = -1;
 +
 +bool isLoginAutoSelectField(UITextEdit* self)
 +{
@@ -32,30 +33,46 @@ index 85970aa..0c28521 100644
 +    return id == "accountNameTextEdit" || id == "accountPasswordTextEdit";
 +}
 +
++bool hasOtherFocusedEditableTextEdit(const UIWidgetPtr& node, const UITextEdit* self, int depth = 0)
++{
++    if (!node || depth > 64 || !node->isVisible() || !node->isEnabled())
++        return false;
++
++    if (const auto textEdit = std::dynamic_pointer_cast<UITextEdit>(node)) {
++        if (textEdit.get() != self && textEdit->isEditable() && (textEdit->isFocused() || textEdit->isActive()))
++            return true;
++    }
++
++    for (const auto& child : node->getChildren()) {
++        if (hasOtherFocusedEditableTextEdit(child, self, depth + 1))
++            return true;
++    }
++    return false;
++}
++
 +void syncMacSeparateHotkeyModsOnLuaThread()
 +{
 +#ifdef __APPLE__
-+    if (!otclientShouldSeparateHotkeyMods())
-+        return;
-+
 +    if (g_luaThreadId > -1 && g_luaThreadId != stdext::getThreadId())
 +        return;
 +
-+    const ticks_t now = g_clock.millis();
-+    if (g_lastSeparateHkSyncMs != 0 && (now - g_lastSeparateHkSyncMs) < 500)
++    const bool separate = otclientShouldSeparateHotkeyMods();
++    const int desiredState = separate ? 1 : 0;
++    if (g_lastSyncedSeparateHkState == desiredState)
 +        return;
-+    g_lastSeparateHkSyncMs = now;
 +
++    const char* wanted = separate ? "Control" : "Ctrl";
 +    g_lua.getGlobal("KeyCodeDescs");
 +    if (g_lua.isTable()) {
 +        g_lua.rawGeti(static_cast<int>(Fw::KeyCtrl)); // KeyCtrlCmd == 21
-+        const bool alreadyControl = g_lua.isString() && g_lua.toVString() == "Control";
++        const bool alreadyMatches = g_lua.isString() && g_lua.toVString() == wanted;
 +        g_lua.pop(1);
-+        if (!alreadyControl) {
-+            g_lua.pushString("Control");
++        if (!alreadyMatches) {
++            g_lua.pushString(wanted);
 +            g_lua.rawSeti(static_cast<int>(Fw::KeyCtrl), -2);
-+            g_logger.info("OT_MAC_SEPARATE_HK: KeyCodeDescs[{}] -> Control", static_cast<int>(Fw::KeyCtrl));
++            g_logger.info("OT_MAC_SEPARATE_HK: KeyCodeDescs[{}] -> {}", static_cast<int>(Fw::KeyCtrl), wanted);
 +        }
++        g_lastSyncedSeparateHkState = desiredState;
 +    }
 +    g_lua.pop(1);
 +#endif
@@ -64,63 +81,86 @@ index 85970aa..0c28521 100644
  
  UITextEdit::UITextEdit()
  {
++#ifdef __APPLE__
++    static bool s_reloadHookRegistered = false;
++    if (!s_reloadHookRegistered) {
++        s_reloadHookRegistered = true;
++        otclientRegisterMacOptionsReloadLuaHook(&syncMacSeparateHotkeyModsOnLuaThread);
++    }
++#endif
 +    g_disarmedLoginFields.erase(this);
 +    if (g_pendingLoginSelectOnRelease == this)
 +        g_pendingLoginSelectOnRelease = nullptr;
-+    if (g_lastLoginEmailWidget == this) {
-+        g_lastLoginEmailWidget = nullptr;
-+        g_lastLoginEmailDrawMs = 0;
-+        g_loginEmailSelectedThisShow = false;
-+    }
 +
      setProp(PropCursorInRange, true);
      setProp(PropCursorVisible, true);
      setProp(PropEditable, true);
-@@ -64,6 +125,42 @@ void UITextEdit::drawSelf(const DrawPoolType drawPane)
-     if (drawPane != DrawPoolType::FOREGROUND)
-         return;
+@@ -59,6 +138,13 @@ UITextEdit::UITextEdit()
+     blinkCursor();
+ }
  
++UITextEdit::~UITextEdit()
++{
++    g_disarmedLoginFields.erase(this);
++    if (g_pendingLoginSelectOnRelease == this)
++        g_pendingLoginSelectOnRelease = nullptr;
++}
++
+ void UITextEdit::drawSelf(const DrawPoolType drawPane)
+ {
+     if (drawPane != DrawPoolType::FOREGROUND)
+@@ -1353,16 +1439,73 @@ void UITextEdit::onGeometryChange(const Rect& oldRect, const Rect& newRect)
+     UIWidget::onGeometryChange(oldRect, newRect);
+ }
+ 
++void UITextEdit::onVisibilityChange(const bool visible)
++{
++    UIWidget::onVisibilityChange(visible);
++
++    if (!visible) {
++        g_disarmedLoginFields.erase(this);
++        if (g_pendingLoginSelectOnRelease == this)
++            g_pendingLoginSelectOnRelease = nullptr;
++        return;
++    }
++
 +    syncMacSeparateHotkeyModsOnLuaThread();
 +
-+    if (getId() == "accountNameTextEdit" && (g_luaThreadId == -1 || g_luaThreadId == stdext::getThreadId())) {
-+        const ticks_t now = g_clock.millis();
-+        const bool newlyShown = (g_lastLoginEmailWidget != this) || (g_lastLoginEmailDrawMs == 0) || (now - g_lastLoginEmailDrawMs > 300);
-+        g_lastLoginEmailWidget = this;
-+        g_lastLoginEmailDrawMs = now;
++    if (getId() == "accountNameTextEdit") {
++        g_disarmedLoginFields.erase(this);
++        std::weak_ptr<UITextEdit> weakSelf = static_self_cast<UITextEdit>();
++        g_dispatcher.addEvent([weakSelf]() {
++            const auto self = weakSelf.lock();
++            if (!self || self->isDestroyed() || !self->isVisible())
++                return;
++            if (!self->getProp(PropEditable) || !self->getProp(PropSelectable) || !self->isExplicitlyEnabled())
++                return;
 +
-+        if (newlyShown) {
-+            g_loginEmailSelectedThisShow = false;
-+            g_disarmedLoginFields.erase(this);
-+        }
++            const auto parent = self->getParent();
++            if (parent && hasOtherFocusedEditableTextEdit(parent, self.get()))
++                return;
 +
-+        if (!g_loginEmailSelectedThisShow && getProp(PropEditable) && getProp(PropSelectable) && isExplicitlyEnabled()) {
-+            const auto parent = getParent();
 +            const auto root = parent ? parent->getParent() : nullptr;
 +            const auto rootFocused = root ? root->getFocusedChild() : nullptr;
 +            const bool loginWindowFocused = !root || !rootFocused || rootFocused == parent;
++            if (!loginWindowFocused)
++                return;
 +
-+            if (loginWindowFocused) {
-+                if (newlyShown || !isActive()) {
-+                    auto child = static_self_cast<UIWidget>();
-+                    for (auto p = getParent(); p; child = p, p = p->getParent())
-+                        p->focusChild(child, Fw::KeyboardFocusReason);
-+                }
-+                if (!m_text.empty() && isActive()) {
-+                    setCursorPos(m_text.length());
-+                    setSelection(0, 0);
-+                    selectAll();
-+                    g_disarmedLoginFields.insert(this);
-+                    g_loginEmailSelectedThisShow = true;
-+                }
++            if (!self->isActive()) {
++                auto child = self->static_self_cast<UIWidget>();
++                for (auto p = self->getParent(); p; child = p, p = p->getParent())
++                    p->focusChild(child, Fw::KeyboardFocusReason);
 +            }
-+        }
++            if (!self->m_text.empty() && self->isActive()) {
++                self->setCursorPos(self->m_text.length());
++                self->setSelection(0, 0);
++                self->selectAll();
++                g_disarmedLoginFields.insert(self.get());
++            }
++        });
 +    }
++}
 +
-     drawBackground(m_rect);
-     drawBorder(m_rect);
-     drawImage(m_rect);
-@@ -1355,14 +1452,23 @@ void UITextEdit::onGeometryChange(const Rect& oldRect, const Rect& newRect)
- 
  void UITextEdit::onFocusChange(const bool focused, const Fw::FocusReason reason)
  {
 +    syncMacSeparateHotkeyModsOnLuaThread();
@@ -146,7 +186,7 @@ index 85970aa..0c28521 100644
              // recursiveFocus skips non-focusable ancestors, breaking the chain propagateOnKey* walks
              auto child = static_self_cast<UIWidget>();
              for (auto parent = getParent(); parent; child = parent, parent = parent->getParent())
-@@ -1378,8 +1484,13 @@ void UITextEdit::onFocusChange(const bool focused, const Fw::FocusReason reason)
+@@ -1378,8 +1521,13 @@ void UITextEdit::onFocusChange(const bool focused, const Fw::FocusReason reason)
              g_androidManager.showInputPreview(getText(), rect.x(), rect.y(), rect.width(), rect.height());
          }
  #endif
@@ -162,7 +202,7 @@ index 85970aa..0c28521 100644
  #ifdef ANDROID
      if (!focused && getProp(PropEditable))
          g_androidManager.hideInputPreview();
-@@ -1397,11 +1508,15 @@ bool UITextEdit::onKeyPress(const uint8_t keyCode, const int keyboardModifiers,
+@@ -1397,11 +1545,15 @@ bool UITextEdit::onKeyPress(const uint8_t keyCode, const int keyboardModifiers,
      if (keyboardModifiers == Fw::KeyboardNoModifier) {
          if (keyCode == Fw::KeyDelete && getProp(PropEditable)) {
              if (hasSelection() || !m_text.empty()) {
@@ -178,7 +218,7 @@ index 85970aa..0c28521 100644
                  del(false);
                  return true;
              }
-@@ -1625,6 +1740,8 @@ bool UITextEdit::onKeyText(const std::string_view keyText)
+@@ -1625,6 +1777,8 @@ bool UITextEdit::onKeyText(const std::string_view keyText)
      }
  
      if (getProp(PropEditable)) {
@@ -187,7 +227,7 @@ index 85970aa..0c28521 100644
          appendText(keyText.data());
          return true;
      }
-@@ -1644,10 +1761,24 @@ bool UITextEdit::onMousePress(const Point& mousePos, const Fw::MouseButton butto
+@@ -1644,10 +1798,24 @@ bool UITextEdit::onMousePress(const Point& mousePos, const Fw::MouseButton butto
              g_androidManager.showInputPreview(getText(), rect.x(), rect.y(), rect.width(), rect.height());
          }
  #endif
@@ -214,7 +254,7 @@ index 85970aa..0c28521 100644
              if (getProp(PropSelectable)) {
                  if (mods & Fw::KeyboardShiftModifier) {
                      if (!hasSelection())
-@@ -1682,7 +1813,17 @@ bool UITextEdit::onMousePress(const Point& mousePos, const Fw::MouseButton butto
+@@ -1682,7 +1850,17 @@ bool UITextEdit::onMousePress(const Point& mousePos, const Fw::MouseButton butto
  
  bool UITextEdit::onMouseRelease(const Point& mousePos, const Fw::MouseButton button)
  {
@@ -233,3 +273,23 @@ index 85970aa..0c28521 100644
  }
  
  bool UITextEdit::onMouseMove(const Point& mousePos, const Point& mouseMoved)
+diff --git a/src/framework/ui/uitextedit.h b/src/framework/ui/uitextedit.h
+index d4583bc..90d875f 100644
+--- a/src/framework/ui/uitextedit.h
++++ b/src/framework/ui/uitextedit.h
+@@ -29,6 +29,7 @@ class UITextEdit final : public UIWidget
+ {
+ public:
+     UITextEdit();
++    ~UITextEdit() override;
+ 
+     void drawSelf(DrawPoolType drawPane) override;
+ 
+@@ -101,6 +102,7 @@ protected:
+     void onHoverChange(bool hovered) override;
+     void onStyleApply(std::string_view styleName, const OTMLNodePtr& styleNode) override;
+     void onGeometryChange(const Rect& oldRect, const Rect& newRect) override;
++    void onVisibilityChange(bool visible) override;
+     void onFocusChange(bool focused, Fw::FocusReason reason) override;
+     bool onKeyText(std::string_view keyText) override;
+     bool onKeyPress(uint8_t keyCode, int keyboardModifiers, int autoRepeatTicks) override;

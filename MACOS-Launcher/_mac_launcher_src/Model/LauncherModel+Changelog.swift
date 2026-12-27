@@ -5,19 +5,7 @@ import AppKit
 
 extension LauncherModel {
     func isAllowedChangelogURL(_ raw: String) -> Bool {
-        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard let url = URL(string: trimmed),
-              url.scheme?.lowercased() == "https",
-              url.user == nil,
-              url.password == nil else {
-            return false
-        }
-        for prefix in Tuning.allowedChangelogURLPrefixes {
-            if trimmed.hasPrefix(prefix) {
-                return true
-            }
-        }
-        return false
+        isAllowedHTTPSURL(raw, allowedPrefixes: Tuning.allowedChangelogURLPrefixes)
     }
 
     func invalidateChangelogCache() {
@@ -124,31 +112,36 @@ extension LauncherModel {
                 return
             }
 
-            var urlReq = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalAndRemoteCacheData, timeoutInterval: Tuning.changelogTimeout)
-            urlReq.setValue(Tuning.userAgent, forHTTPHeaderField: "User-Agent")
-            urlReq.setValue("no-cache", forHTTPHeaderField: "Cache-Control")
-
-            let sem = DispatchSemaphore(value: 0)
-            var responseData: Data?
-            var httpStatus: Int?
-            var fetchError: Error?
-
-            let cfg = URLSessionConfiguration.ephemeral
-            cfg.timeoutIntervalForRequest = Tuning.changelogTimeout
-            cfg.timeoutIntervalForResource = Tuning.changelogTimeout + 2.0
-            let session = URLSession(configuration: cfg)
-
-            let task = session.dataTask(with: urlReq) { data, resp, err in
-                responseData = data
-                httpStatus = (resp as? HTTPURLResponse)?.statusCode
-                fetchError = err
-                sem.signal()
+            let fetched: (data: Data, statusCode: Int)
+            do {
+                fetched = try RangeHTTPClient.fetchBounded(
+                    url: url,
+                    maxBytes: Tuning.maxChangelogBytes,
+                    timeout: Tuning.changelogTimeout,
+                    extraHeaders: ["Cache-Control": "no-cache"],
+                    acceptAnyHTTPStatus: true
+                )
+            } catch {
+                let ns = error as NSError
+                DispatchQueue.main.async {
+                    guard self.changelogLoadGeneration == gen else { return }
+                    if ns.domain == "HTTP" && ns.code == -2 {
+                        self.changelogLoadState = .error("Plik CHANGELOG.md przekracza dozwolony rozmiar.")
+                    } else if source == .gameEngine {
+                        let fallback = ChangelogMarkdownParser.fallbackGameEngineSection(
+                            manifest: remoteManifestSnapshot,
+                            localVersion: localVerSnapshot,
+                            localBuildDate: localDateSnapshot
+                        )
+                        self.changelogLoadState = .loaded(fallback)
+                    } else {
+                        self.changelogLoadState = .error("Nie udało się pobrać listy zmian (\(error.localizedDescription)).")
+                    }
+                }
+                return
             }
-            task.resume()
-            _ = sem.wait(timeout: .now() + Tuning.changelogTimeout + 3.0)
-            session.invalidateAndCancel()
 
-            if let err = fetchError {
+            guard (200...299).contains(fetched.statusCode) else {
                 DispatchQueue.main.async {
                     guard self.changelogLoadGeneration == gen else { return }
                     if source == .gameEngine {
@@ -159,35 +152,16 @@ extension LauncherModel {
                         )
                         self.changelogLoadState = .loaded(fallback)
                     } else {
-                        self.changelogLoadState = .error("Nie udało się pobrać listy zmian (\(err.localizedDescription)).")
+                        self.changelogLoadState = .error("Nie udało się pobrać pliku CHANGELOG.md (HTTP \(fetched.statusCode)).")
                     }
                 }
                 return
             }
 
-            guard let status = httpStatus, (200...299).contains(status), let data = responseData else {
+            guard let markdown = String(data: fetched.data, encoding: .utf8) else {
                 DispatchQueue.main.async {
                     guard self.changelogLoadGeneration == gen else { return }
-                    if source == .gameEngine {
-                        let fallback = ChangelogMarkdownParser.fallbackGameEngineSection(
-                            manifest: remoteManifestSnapshot,
-                            localVersion: localVerSnapshot,
-                            localBuildDate: localDateSnapshot
-                        )
-                        self.changelogLoadState = .loaded(fallback)
-                    } else {
-                        let codeText = httpStatus.map { "HTTP \($0)" } ?? "brak odpowiedzi"
-                        self.changelogLoadState = .error("Nie udało się pobrać pliku CHANGELOG.md (\(codeText)).")
-                    }
-                }
-                return
-            }
-
-            guard Int64(data.count) <= Tuning.maxChangelogBytes,
-                  let markdown = String(data: data, encoding: .utf8) else {
-                DispatchQueue.main.async {
-                    guard self.changelogLoadGeneration == gen else { return }
-                    self.changelogLoadState = .error("Plik CHANGELOG.md przekracza dozwolony rozmiar lub ma nieprawidłowe kodowanie.")
+                    self.changelogLoadState = .error("Plik CHANGELOG.md ma nieprawidłowe kodowanie.")
                 }
                 return
             }

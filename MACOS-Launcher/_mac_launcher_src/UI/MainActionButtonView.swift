@@ -263,7 +263,6 @@ struct MainActionButtonView: View {
     @State private var shineOffset: CGFloat = -170
     @State private var completedShineX: CGFloat = -180
     @State private var completedPop = false
-    private static let shineTimer = Timer.publish(every: 5.2, on: .main, in: .common).autoconnect()
 
     private enum Mode: Equatable {
         case checking, working, completed, download, update, play
@@ -282,6 +281,10 @@ struct MainActionButtonView: View {
 
     private var isUpdateLockedByRunningClient: Bool {
         (mode == .update || mode == .download) && runningCount > 0
+    }
+
+    private var shineLoopActive: Bool {
+        animOn && (mode == .play || mode == .download || mode == .update) && !isUpdateLockedByRunningClient
     }
 
     private var updateScopeText: String? {
@@ -318,7 +321,7 @@ struct MainActionButtonView: View {
             return statusText.isEmpty ? "Przygotowanie..." : statusText
         case .completed: return "Zaktualizowano!"
         case .download: return "Pobierz grę"
-        case .update: return "Aktualizuj grę"
+        case .update: return resolveMainUpdateActionLabel(state: state, enableBarbelMods: enableBarbelMods)
         case .play: return runningCount > 0 ? "Graj (+ MC)" : "Graj"
         }
     }
@@ -328,7 +331,7 @@ struct MainActionButtonView: View {
             return "GRA JEST URUCHOMIONA"
         }
         switch mode {
-        case .completed: return "KLIENT GOTOWY DO GRY"
+        case .completed: return "WSZYSTKO AKTUALNE"
         default: return nil
         }
     }
@@ -836,7 +839,7 @@ struct MainActionButtonView: View {
             .shadow(color: isCleanVisual ? Color.white.opacity(0.75) : .black, radius: isCleanVisual ? 6 : 3)
             .lineLimit(1)
             .minimumScaleFactor(0.76)
-            .frame(width: 184, height: 20)
+            .frame(width: 212, height: 20)
             .padding(.top, 8)
             .animation(animOn ? .easeOut(duration: 0.20) : nil, value: label)
             .animation(animOn ? .easeOut(duration: 0.16) : nil, value: isCleanVisual)
@@ -1088,8 +1091,13 @@ struct MainActionButtonView: View {
         .onChange(of: animOn) { _, _ in
             syncAmbientAnimations()
         }
-        .onReceive(Self.shineTimer) { _ in
-            triggerShine()
+        .task(id: shineLoopActive) {
+            guard shineLoopActive else { return }
+            try? await Task.sleep(for: .seconds(2.0))
+            while !Task.isCancelled && shineLoopActive {
+                triggerShine()
+                try? await Task.sleep(for: .seconds(5.2))
+            }
         }
         .onAppear(perform: handleOnAppear)
     }
@@ -1098,9 +1106,6 @@ struct MainActionButtonView: View {
         syncAmbientAnimations()
         if mode == .completed {
             triggerCompletedShine()
-        }
-        _ = Timer.scheduledTimer(withTimeInterval: 2.0, repeats: false) { (_: Timer) in
-            triggerShine()
         }
     }
 

@@ -139,6 +139,14 @@ extension LauncherModel {
         }
     }
 
+    private func isBarbelModsXxxotsrcFile(at url: URL) -> Bool {
+        guard let handle = try? FileHandle(forReadingFrom: url) else { return false }
+        defer { try? handle.close() }
+        guard let data = try? handle.read(upToCount: 65_536), !data.isEmpty else { return false }
+        let content = String(decoding: data, as: UTF8.self).lowercased()
+        return content.contains("barbel_mods") || content.contains("barbelmods")
+    }
+
     func hasBarbelModsLeftovers(for serverIds: [String], checkSharedRules: Bool) -> Bool {
         let fm = FileManager.default
         if checkSharedRules && currentLocalProtection().hasBarbelModsRules {
@@ -150,7 +158,8 @@ extension LauncherModel {
             if fm.fileExists(atPath: dir.appendingPathComponent("mods/barbel_mods").path) {
                 return true
             }
-            if fm.fileExists(atPath: dir.appendingPathComponent("mods/xxxotsrc.lua").path) {
+            let rcURL = dir.appendingPathComponent("mods/xxxotsrc.lua")
+            if fm.fileExists(atPath: rcURL.path), isBarbelModsXxxotsrcFile(at: rcURL) {
                 return true
             }
             if fm.fileExists(atPath: barbelModsStateURL(for: p).path) {

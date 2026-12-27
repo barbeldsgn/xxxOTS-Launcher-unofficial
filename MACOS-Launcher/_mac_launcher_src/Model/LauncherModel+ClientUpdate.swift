@@ -5,10 +5,6 @@ extension LauncherModel {
     // MARK: - Delta-Update HTTP Range + animacja zakonczenia
 
     func updateFiles(for p: ServerProfile) {
-        guard !isBusy else {
-            log("Inna operacja w toku — spróbuj ponownie za chwilę.")
-            return
-        }
         guard isBaseDirWritable() else {
             log("BŁĄD: Brak praw zapisu w katalogu launchera (\(baseDir)). Przenieś launcher i uruchom xattr -cr.")
             return
@@ -28,6 +24,10 @@ extension LauncherModel {
             log("Bledny URL dla \(p.title) — kliknij Odśwież.")
             return
         }
+        guard tryAcquireBusy(profileId: p.id) else {
+            log("Inna operacja w toku — spróbuj ponownie za chwilę.")
+            return
+        }
 
         let cachedManifest = states[p.id]?.remoteManifest
         let initialOfficialDeltaCount = states[p.id]?.officialDeltaFilesCount ?? 0
@@ -39,8 +39,6 @@ extension LauncherModel {
         let autoUpdateGameAppEnabled = optsSnapshot.autoUpdateGameApp
         resetCancelState()
 
-        isBusy = true
-        activeBusyProfileId = p.id
         recentlyCompletedId = nil
         progressValue = 0
         downloadBytesDone = 0
@@ -52,9 +50,8 @@ extension LauncherModel {
             var completedSuccess = false
             defer {
                 self.resetCancelState()
+                self.releaseBusy()
                 DispatchQueue.main.async {
-                    self.isBusy = false
-                    self.activeBusyProfileId = nil
                     self.progressValue = 0
                     self.downloadBytesDone = 0
                     self.downloadBytesTotal = 0
@@ -369,9 +366,23 @@ extension LauncherModel {
                         }
                         let appAlreadyExists = fm.fileExists(atPath: self.appURL(for: p).path)
                         if autoUpdateGameAppEnabled {
-                            _ = self.ensureHealthyApp(for: p, rebuildLog: "Przebudowa i podpis \(p.appName) po aktualizacji...")
+                            let appOk = self.ensureHealthyApp(for: p, rebuildLog: "Przebudowa i podpis \(p.appName) po aktualizacji...")
+                            if self.isCancelled() {
+                                self.log("Aktualizacja \(p.title) została anulowana.")
+                                return
+                            }
+                            if !appOk {
+                                throw NSError(domain: "GAMEAPP", code: -18, userInfo: [NSLocalizedDescriptionKey: "Nie udało się przebudować lub podpisać paczki \(p.appName)."])
+                            }
                         } else if !appAlreadyExists {
-                            _ = self.syncBuildBlocking(for: p, allowNetworkDownload: false)
+                            let appOk = self.syncBuildBlocking(for: p, allowNetworkDownload: false)
+                            if self.isCancelled() {
+                                self.log("Aktualizacja \(p.title) została anulowana.")
+                                return
+                            }
+                            if !appOk {
+                                throw NSError(domain: "GAMEAPP", code: -18, userInfo: [NSLocalizedDescriptionKey: "Nie udało się zbudować lub podpisać paczki \(p.appName)."])
+                            }
                         }
                     }
 
@@ -434,7 +445,16 @@ extension LauncherModel {
                                 self.progressValue = 0.94
                                 self.progressLabel = "Podmiana i podpis \(p.appName)..."
                             }
-                            let rebuilt = self.syncBuildBlocking(for: p, allowNetworkDownload: false, explicitManifest: gm)
+                            let rebuilt = self.syncBuildBlocking(
+                                for: p,
+                                allowNetworkDownload: false,
+                                explicitManifest: gm,
+                                suppressAccessibilityLog: true
+                            )
+                            if self.isCancelled() {
+                                self.log("Aktualizacja silnika game.app (\(p.title)) została anulowana.")
+                                return
+                            }
                             if rebuilt {
                                 self.writeRuntimeOptionsConfig(for: p)
                                 self.applyRuntimeClientIcon(for: p)
@@ -446,7 +466,14 @@ extension LauncherModel {
                             }
                         }
                     } else if !fm.fileExists(atPath: self.appURL(for: p).path) {
-                        _ = self.syncBuildBlocking(for: p, allowNetworkDownload: false)
+                        let appOk = self.syncBuildBlocking(for: p, allowNetworkDownload: false)
+                        if self.isCancelled() {
+                            self.log("Aktualizacja \(p.title) została anulowana.")
+                            return
+                        }
+                        if !appOk {
+                            throw NSError(domain: "GAMEAPP", code: -18, userInfo: [NSLocalizedDescriptionKey: "Nie udało się zbudować lub podpisać paczki \(p.appName)."])
+                        }
                     }
                 }
 
@@ -589,6 +616,7 @@ extension LauncherModel {
                 let localAppInfo = self.resolveLocalGameAppInfo(for: p, destRoot: destRoot)
                 let hasBarbelFilesAfter = self.hasBarbelModsInstalledFiles(for: p, destRoot: destRoot)
                 self.invalidateRefreshGeneration(for: p.id)
+                self.refreshRemoteGameAppUpdateAvailability()
 
                 completedSuccess = true
                 let hasAppNow = localAppInfo.hasBundle

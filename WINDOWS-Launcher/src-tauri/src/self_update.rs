@@ -436,15 +436,13 @@ where
         "downloading".to_string(),
     );
 
-    let exe_read_path = current_exe.clone();
-    let (prev_exe_bytes, local_sha) = tokio::task::spawn_blocking(move || -> Result<(Vec<u8>, String), String> {
-        let bytes = fs::read(&exe_read_path)
-            .map_err(|e| format!("Nie można odczytać bieżącego pliku .exe: {}", e))?;
-        let hash = sha256_bytes(&bytes);
-        Ok((bytes, hash))
+    let exe_hash_path = current_exe.clone();
+    let local_sha = tokio::task::spawn_blocking(move || -> Result<String, String> {
+        sha256_file(&exe_hash_path)
+            .map_err(|e| format!("Nie można obliczyć sumy SHA-256 bieżącego pliku .exe: {}", e))
     })
     .await
-    .map_err(|e| format!("Błąd wątku odczytu .exe: {}", e))??;
+    .map_err(|e| format!("Błąd wątku obliczania SHA-256 .exe: {}", e))??;
 
     if local_sha.eq_ignore_ascii_case(&info.exe_sha256) {
         return Err("ALREADY_UP_TO_DATE".to_string());
@@ -524,10 +522,13 @@ where
                 "installing".to_string(),
             );
 
+            let dict_exe_path = current_exe.clone();
             let target_path = new_exe.clone();
             let expected_exe_sha = info.exe_sha256.clone();
             let cancel_clone = cancel.clone();
             let _actual_exe_sha = tokio::task::spawn_blocking(move || -> Result<String, String> {
+                let prev_exe_bytes = fs::read(&dict_exe_path)
+                    .map_err(|e| format!("Nie można odczytać bieżącego pliku .exe do słownika delta: {}", e))?;
                 let mut decoder = zstd::stream::read::Decoder::with_dictionary(
                     Cursor::new(patch_bytes),
                     &prev_exe_bytes,

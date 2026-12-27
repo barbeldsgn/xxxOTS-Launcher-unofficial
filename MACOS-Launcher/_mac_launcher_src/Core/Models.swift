@@ -389,6 +389,7 @@ enum MapPreloadPresets {
 struct AppPatchOptions: Codable, Equatable {
     var fixMouseScaling: Bool = true
     var customMcForceExit: Bool = true
+    var dynamicWindowTitle: Bool = true
     var swapCtrlCmd: Bool = true
     var rotateCtrlOnly: Bool = true
     var separateHotkeyMods: Bool = true
@@ -434,7 +435,7 @@ struct AppPatchOptions: Codable, Equatable {
     }
 
     enum CodingKeys: String, CodingKey {
-        case fixMouseScaling, customMcForceExit, swapCtrlCmd, rotateCtrlOnly, separateHotkeyMods, keepCmdTextShortcuts, allowCtrlTextShortcuts, blockCtrlArrows, autoCloseOnPlay, reactivateOnClientsClosed, relaunchOnClientsClosed, enableAnimations, autoCheckLauncherUpdates, autoInstallLauncherUpdates, autoUpdateGameApp, enableBarbelModsLong, enableBarbelModsUltra, defaultServerId, singleServerMode
+        case fixMouseScaling, customMcForceExit, dynamicWindowTitle, swapCtrlCmd, rotateCtrlOnly, separateHotkeyMods, keepCmdTextShortcuts, allowCtrlTextShortcuts, blockCtrlArrows, autoCloseOnPlay, reactivateOnClientsClosed, relaunchOnClientsClosed, enableAnimations, autoCheckLauncherUpdates, autoInstallLauncherUpdates, autoUpdateGameApp, enableBarbelModsLong, enableBarbelModsUltra, defaultServerId, singleServerMode
         case windowResolutionPreset, windowMonitorMode, windowMonitorId, windowMonitorName, windowPositionMode, windowPositionMultiMonitor
         case preloadMapSprites, preloadRamLimitGb, preloadMcReduceRam, preloadMcRamLimitGb
     }
@@ -446,6 +447,7 @@ struct AppPatchOptions: Codable, Equatable {
     init(
         fixMouseScaling: Bool = true,
         customMcForceExit: Bool = true,
+        dynamicWindowTitle: Bool = true,
         swapCtrlCmd: Bool = true,
         rotateCtrlOnly: Bool = true,
         separateHotkeyMods: Bool = true,
@@ -476,6 +478,7 @@ struct AppPatchOptions: Codable, Equatable {
     ) {
         self.fixMouseScaling = fixMouseScaling
         self.customMcForceExit = customMcForceExit
+        self.dynamicWindowTitle = dynamicWindowTitle
         self.swapCtrlCmd = swapCtrlCmd
         self.rotateCtrlOnly = rotateCtrlOnly
         self.separateHotkeyMods = separateHotkeyMods
@@ -511,6 +514,7 @@ struct AppPatchOptions: Codable, Equatable {
         let legacy = try decoder.container(keyedBy: LegacyCodingKeys.self)
         fixMouseScaling = try c.decodeIfPresent(Bool.self, forKey: .fixMouseScaling) ?? true
         customMcForceExit = try c.decodeIfPresent(Bool.self, forKey: .customMcForceExit) ?? true
+        dynamicWindowTitle = try c.decodeIfPresent(Bool.self, forKey: .dynamicWindowTitle) ?? true
         swapCtrlCmd = try c.decodeIfPresent(Bool.self, forKey: .swapCtrlCmd) ?? true
         rotateCtrlOnly = try c.decodeIfPresent(Bool.self, forKey: .rotateCtrlOnly) ?? true
         separateHotkeyMods = try c.decodeIfPresent(Bool.self, forKey: .separateHotkeyMods) ?? true

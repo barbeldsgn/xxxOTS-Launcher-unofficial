@@ -124,12 +124,16 @@ extension LauncherModel {
                 self.states[pid] = st
             }
         }
+        refreshRemoteGameAppUpdateAvailability()
     }
 
     func invalidateRemoteGameAppManifestCache() {
         templateManifestLock.lock()
         cachedRemoteTemplateManifest = nil
         templateManifestLock.unlock()
+        DispatchQueue.main.async {
+            self.hasRemoteGameAppUpdateAvailable = false
+        }
     }
 
     func fetchRemoteClientManifest(
@@ -181,6 +185,7 @@ extension LauncherModel {
                     self.gameAppUpdateStatusText = ""
                 }
             }
+            refreshRemoteGameAppUpdateAvailability()
             return decoded
         } catch {
             if !allowWhenCancelled && isCancelled() {
@@ -199,6 +204,7 @@ extension LauncherModel {
                 }
                 DispatchQueue.main.async {
                     self.remoteGameAppManifest = nil
+                    self.hasRemoteGameAppUpdateAvailable = false
                     if !self.gameAppUpdateStage.isActive && self.gameAppUpdateStage != .done {
                         self.gameAppUpdateStage = .unavailable
                         self.gameAppUpdateStatusText = "Kanał \(Tuning.gameReleaseTag) oczekuje na publikację"
@@ -449,9 +455,35 @@ extension LauncherModel {
         return targets
     }
 
-    var hasRemoteGameAppUpdateAvailable: Bool {
-        guard appOptions.autoUpdateGameApp, let manifest = remoteGameAppManifest else { return false }
-        return !installedProfilesNeedingTemplateUpdate(for: manifest).isEmpty
+    func refreshRemoteGameAppUpdateAvailability() {
+        DispatchQueue.global(qos: .utility).async { [weak self] in
+            guard let self = self else { return }
+            guard self.currentOptions().autoUpdateGameApp else {
+                DispatchQueue.main.async {
+                    if self.hasRemoteGameAppUpdateAvailable {
+                        self.hasRemoteGameAppUpdateAvailable = false
+                    }
+                }
+                return
+            }
+
+            self.templateManifestLock.lock()
+            let manifest = self.cachedRemoteTemplateManifest
+            self.templateManifestLock.unlock()
+
+            let available: Bool
+            if let manifest = manifest {
+                available = !self.installedProfilesNeedingTemplateUpdate(for: manifest).isEmpty
+            } else {
+                available = false
+            }
+
+            DispatchQueue.main.async {
+                if self.hasRemoteGameAppUpdateAvailable != available {
+                    self.hasRemoteGameAppUpdateAvailable = available
+                }
+            }
+        }
     }
 
     func checkAndApplyGameAppUpdateIfNeeded(forceRefresh: Bool = true, isManual: Bool = false) {
@@ -489,6 +521,7 @@ extension LauncherModel {
                 self.gameAppUpdateLock.unlock()
 
                 DispatchQueue.main.async {
+                    self.hasRemoteGameAppUpdateAvailable = false
                     if self.gameAppUpdateStage == .checking || self.gameAppUpdateStage == .deferredRunning || self.gameAppUpdateStage == .unavailable {
                         self.gameAppUpdateStage = .idle
                         self.gameAppUpdateProgress = 0
@@ -568,7 +601,7 @@ extension LauncherModel {
         isUpdatingGameApp = true
         gameAppUpdateLock.unlock()
 
-        if isBusyNow() {
+        guard tryAcquireBusy(profileId: nil) else {
             gameAppUpdateLock.lock()
             isUpdatingGameApp = false
             deferredGameAppManifest = manifest
@@ -580,7 +613,6 @@ extension LauncherModel {
         let stageMin = Tuning.minGameAppUpdateStageDuration
 
         DispatchQueue.main.async {
-            self.isBusy = true
             self.gameAppUpdateStage = .downloading
             self.gameAppUpdateProgress = 0.05
             self.gameAppUpdateBytesDone = 0
@@ -593,9 +625,7 @@ extension LauncherModel {
             isUpdatingGameApp = false
             gameAppUpdateLock.unlock()
             resetCancelState()
-            DispatchQueue.main.async {
-                self.isBusy = false
-            }
+            releaseBusy()
         }
 
         let downloadStageStart = Date()
@@ -844,10 +874,6 @@ extension LauncherModel {
     // MARK: - Odtwarzanie i podpisywanie .app z szablonu portable
 
     func syncBuild(for p: ServerProfile, completion: (() -> Void)? = nil) {
-        guard !isBusy else {
-            log("Inna operacja w toku — spróbuj ponownie za chwilę.")
-            return
-        }
         guard isBaseDirWritable() else {
             log("BŁĄD: Brak praw zapisu w katalogu launchera (\(baseDir)). Przenieś launcher i uruchom xattr -cr.")
             return
@@ -856,11 +882,13 @@ extension LauncherModel {
             log("Nie można naprawić \(p.appName) — najpierw zamknij wszystkie otwarte okna \(p.title).")
             return
         }
+        guard tryAcquireBusy(profileId: p.id) else {
+            log("Inna operacja w toku — spróbuj ponownie za chwilę.")
+            return
+        }
 
         resetCancelState()
 
-        isBusy = true
-        activeBusyProfileId = p.id
         downloadBytesTotal = 0
         progressValue = 0.35
         progressLabel = "Odtwarzanie \(p.appName) z szablonu..."
@@ -869,9 +897,9 @@ extension LauncherModel {
             let ok = self.syncBuildBlocking(for: p)
             let hasAppNow = FileManager.default.fileExists(atPath: self.appURL(for: p).path)
             self.resetCancelState()
+            self.releaseBusy()
+            self.refreshLocalGameAppVersionDisplay()
             DispatchQueue.main.async {
-                self.isBusy = false
-                self.activeBusyProfileId = nil
                 self.progressValue = 0
                 self.progressLabel = ""
                 self.states[p.id]?.hasAppBundle = hasAppNow

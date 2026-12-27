@@ -20,14 +20,7 @@ WORK_DIR="${WORK_DIR:-${SCRIPT_DIR}/.work}"
 OUT_DIR="${OUT_DIR:-${SCRIPT_DIR}/dist}"
 CHANGELOG_FILE="${SCRIPT_DIR}/../../CHANGELOG.md"
 CHANGELOG_TOOL="${SCRIPT_DIR}/../../.github/scripts/changelog_tool.py"
-if [ -n "${MAC_CLIENT_VERSION:-}" ]; then
-  BUILD_VERSION="${MAC_CLIENT_VERSION}"
-elif [ -f "$CHANGELOG_FILE" ] && [ -f "$CHANGELOG_TOOL" ] && command -v python3 >/dev/null 2>&1; then
-  BUILD_VERSION="$(GITHUB_OUTPUT="" python3 "$CHANGELOG_TOOL" resolve-game-app --changelog "$CHANGELOG_FILE" | awk -F= '/^game_app_version=/{print $2; exit}')"
-  BUILD_VERSION="${BUILD_VERSION:-0.0.0-dev}"
-else
-  BUILD_VERSION="0.0.0-dev"
-fi
+BUILD_VERSION="${MAC_CLIENT_VERSION:-}"
 TEMPLATE_URL="https://github.com/${GITHUB_RELEASE_REPO}/releases/download/${GAME_RELEASE_TAG}/${TEMPLATE_ARCHIVE_NAME}"
 VCPKG_DIR="${VCPKG_ROOT:-}"
 CLEAN_BUILD=0
@@ -41,7 +34,7 @@ Uzycie: $(basename "$0") [opcje]
 Opcje:
   --work-dir <katalog>      Katalog roboczy dla klonu OTC, builda i vcpkg (domyslnie: ${WORK_DIR})
   --out-dir <katalog>       Katalog wyjsciowy dla .zip i mac_client.json (domyslnie: ${OUT_DIR})
-  --version <wersja>        Wersja wpisywana do Info.plist i mac_client.json (domyslnie: ${BUILD_VERSION})
+  --version <wersja>        Wersja wpisywana do Info.plist i mac_client.json (domyslnie: ${BUILD_VERSION:-z CHANGELOG.md})
   --template-url <url>      URL archiwum wpisywany do mac_client.json
   --vcpkg-root <katalog>    Sciezka do instalacji vcpkg (domyslnie: \$VCPKG_ROOT lub auto)
   --clean-build             Usun katalog build przed konfiguracja CMake
@@ -51,25 +44,38 @@ Opcje:
 EOF
 }
 
+require_opt_arg() {
+  if [ "$2" -lt 2 ]; then
+    echo "BLAD: Opcja $1 wymaga wartosci." >&2
+    usage >&2
+    exit 1
+  fi
+}
+
 while [ $# -gt 0 ]; do
   case "$1" in
     --work-dir)
+      require_opt_arg "$1" "$#"
       WORK_DIR="$2"
       shift 2
       ;;
     --out-dir)
+      require_opt_arg "$1" "$#"
       OUT_DIR="$2"
       shift 2
       ;;
     --version)
+      require_opt_arg "$1" "$#"
       BUILD_VERSION="$2"
       shift 2
       ;;
     --template-url)
+      require_opt_arg "$1" "$#"
       TEMPLATE_URL="$2"
       shift 2
       ;;
     --vcpkg-root)
+      require_opt_arg "$1" "$#"
       VCPKG_DIR="$2"
       shift 2
       ;;
@@ -96,6 +102,15 @@ while [ $# -gt 0 ]; do
       ;;
   esac
 done
+
+if [ "$VERIFY_PATCHES_ONLY" -eq 0 ] && [ -z "$BUILD_VERSION" ]; then
+  if [ -f "$CHANGELOG_FILE" ] && [ -f "$CHANGELOG_TOOL" ] && command -v python3 >/dev/null 2>&1; then
+    BUILD_VERSION="$(GITHUB_OUTPUT="" python3 "$CHANGELOG_TOOL" resolve-game-app --changelog "$CHANGELOG_FILE" | awk -F= '/^game_app_version=/{print $2; exit}')"
+    BUILD_VERSION="${BUILD_VERSION:-0.0.0-dev}"
+  else
+    BUILD_VERSION="0.0.0-dev"
+  fi
+fi
 
 require_cmd() {
   if ! command -v "$1" >/dev/null 2>&1; then
@@ -145,9 +160,16 @@ git -C "$SRC_DIR" reset --hard "$OTCLIENT_COMMIT"
 git -C "$SRC_DIR" clean -fd
 
 echo "==> [2/6] Weryfikacja i nakladanie latek z ${PATCH_DIR}..."
-shopt -s nullglob
-PATCHES=("${PATCH_DIR}"/[0-9][0-9]-*.patch)
-shopt -u nullglob
+PATCHES=()
+while IFS= read -r patch_path; do
+  [ -n "$patch_path" ] && PATCHES+=("$patch_path")
+done < <(
+  LC_ALL=C
+  shopt -s nullglob
+  for p in "${PATCH_DIR}"/[0-9][0-9]-*.patch; do
+    printf '%s\n' "$p"
+  done | LC_ALL=C sort
+)
 
 if [ "${#PATCHES[@]}" -eq 0 ]; then
   echo "BLAD: Brak plikow .patch w ${PATCH_DIR}" >&2
@@ -186,6 +208,23 @@ if [ -z "$VCPKG_DIR" ] || [ ! -f "${VCPKG_DIR}/scripts/buildsystems/vcpkg.cmake"
   git clone https://github.com/microsoft/vcpkg.git "$VCPKG_DIR"
   git -C "$VCPKG_DIR" checkout --detach "$VCPKG_BASELINE"
   "${VCPKG_DIR}/bootstrap-vcpkg.sh" -disableMetrics
+elif [ "$VCPKG_DIR" = "${WORK_DIR}/vcpkg" ] && [ -d "${VCPKG_DIR}/.git" ]; then
+  CURRENT_VCPKG_COMMIT="$(git -C "$VCPKG_DIR" rev-parse HEAD 2>/dev/null || true)"
+  if [ "$CURRENT_VCPKG_COMMIT" != "$VCPKG_BASELINE" ]; then
+    echo "    -> Przelaczanie lokalnego vcpkg z ${CURRENT_VCPKG_COMMIT:0:12} na baseline ${VCPKG_BASELINE:0:12}..."
+    if ! git -C "$VCPKG_DIR" cat-file -e "${VCPKG_BASELINE}^{commit}" 2>/dev/null; then
+      git -C "$VCPKG_DIR" fetch origin "$VCPKG_BASELINE" || git -C "$VCPKG_DIR" fetch origin
+    fi
+    git -C "$VCPKG_DIR" checkout --detach --force "$VCPKG_BASELINE"
+    "${VCPKG_DIR}/bootstrap-vcpkg.sh" -disableMetrics
+  fi
+elif [ -d "${VCPKG_DIR}/.git" ]; then
+  CURRENT_VCPKG_COMMIT="$(git -C "$VCPKG_DIR" rev-parse HEAD 2>/dev/null || true)"
+  if [ "$CURRENT_VCPKG_COMMIT" != "$VCPKG_BASELINE" ]; then
+    echo "OSTRZEZENIE: Zewnetrzny vcpkg (${VCPKG_DIR}) jest na commicie ${CURRENT_VCPKG_COMMIT:0:12}, a upstream.conf wymaga ${VCPKG_BASELINE:0:12}." >&2
+  fi
+else
+  echo "OSTRZEZENIE: Zewnetrzny vcpkg (${VCPKG_DIR}) nie jest repozytorium Git — nie mozna zweryfikowac VCPKG_BASELINE (${VCPKG_BASELINE:0:12})." >&2
 fi
 
 if [ ! -x "${VCPKG_DIR}/vcpkg" ]; then
@@ -295,6 +334,17 @@ NON_SYSTEM_LIBS="$(otool -L "$BIN_PATH" | tail -n +2 | awk '{print $1}' | grep -
 if [ -n "$NON_SYSTEM_LIBS" ]; then
   echo "BLAD: Wykryto niesystemowe zaleznosci dynamiczne (klient nie uruchomi sie na innym Macu bez Homebrew):" >&2
   echo "$NON_SYSTEM_LIBS" >&2
+  exit 1
+fi
+
+BAD_RPATHS="$(otool -l "$BIN_PATH" | awk '
+  $1 == "cmd" && $2 == "LC_RPATH" { in_rpath = 1; next }
+  in_rpath && $1 == "path" { print $2; in_rpath = 0 }
+  in_rpath && $1 == "cmd" { in_rpath = 0 }
+' | grep -E '^(/opt/homebrew|/usr/local)' || true)"
+if [ -n "$BAD_RPATHS" ]; then
+  echo "BLAD: Wykryto niesystemowe wpisy LC_RPATH wskazujace na Homebrew/lokalne biblioteki:" >&2
+  echo "$BAD_RPATHS" >&2
   exit 1
 fi
 

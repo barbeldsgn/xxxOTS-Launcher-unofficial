@@ -45,6 +45,8 @@ import {
   ensureBarbelModsProtectionRules,
   formatBarbelModsServerList,
   getBarbelModsToggleChanges,
+  mergeMonotonicProgress,
+  removeBarbelModsProtectionRules,
   resolveLauncherStatusDisplay,
   shouldRemoveSharedBarbelModsProtection,
 } from './utils/barbelMods';
@@ -329,6 +331,40 @@ export default function App() {
     });
   }, [reportActionError]);
 
+  const startLauncherSelfUpdate = useCallback(async (updateInfo?: LauncherUpdateInfo | null) => {
+    setStartupPhase('updating');
+    setSelfUpdateProgress({
+      isApplying: true,
+      progressValue: 0.02,
+      downloadedBytes: 0,
+      totalBytes: updateInfo?.downloadBytes ?? 0,
+      speedMBps: 0,
+      stage: 'downloading',
+      label: 'Pobieranie zmian...',
+      errorText: null,
+    });
+    try {
+      await launcherApi.applyLauncherUpdate();
+    } catch (err) {
+      if (!mountedRef.current) return;
+      const msg =
+        typeof err === 'string'
+          ? err
+          : (err as Error)?.message || 'Nie udało się rozpocząć aktualizacji launchera.';
+      setSelfUpdateProgress({
+        isApplying: false,
+        progressValue: 0,
+        downloadedBytes: 0,
+        totalBytes: 0,
+        speedMBps: 0,
+        stage: 'error',
+        label: '',
+        errorText: msg,
+      });
+      setStartupPhase('updateAvailable');
+    }
+  }, []);
+
   const runLauncherUpdateCheck = useCallback(
     async (enabled: boolean, showOverlayIfAvailable = false) => {
       if (!enabled) {
@@ -343,18 +379,7 @@ export default function App() {
             setShowSettings(false);
             setSelfUpdateProgress((prev) => ({ ...prev, errorText: null }));
             if (settingsRef.current.autoInstallLauncherUpdates && info.canWrite) {
-              setStartupPhase('updating');
-              setSelfUpdateProgress({
-                isApplying: true,
-                progressValue: 0.02,
-                downloadedBytes: 0,
-                totalBytes: info.downloadBytes,
-                speedMBps: 0,
-                stage: 'downloading',
-                label: 'Pobieranie zmian...',
-                errorText: null,
-              });
-              launcherApi.applyLauncherUpdate().catch(() => {});
+              void startLauncherSelfUpdate(info);
             } else {
               setStartupPhase('updateAvailable');
             }
@@ -364,7 +389,7 @@ export default function App() {
         // Errors are logged by backend; keep main UI uninterrupted
       }
     },
-    []
+    [startLauncherSelfUpdate]
   );
 
   const runStartupCheck = useCallback(
@@ -394,18 +419,7 @@ export default function App() {
                 (settingsRef.current.autoCheckLauncherUpdates &&
                   settingsRef.current.autoInstallLauncherUpdates));
             if (shouldAutoInstall) {
-              setStartupPhase('updating');
-              setSelfUpdateProgress({
-                isApplying: true,
-                progressValue: 0.02,
-                downloadedBytes: 0,
-                totalBytes: res.update.downloadBytes,
-                speedMBps: 0,
-                stage: 'downloading',
-                label: 'Pobieranie zmian...',
-                errorText: null,
-              });
-              launcherApi.applyLauncherUpdate().catch(() => {});
+              void startLauncherSelfUpdate(res.update);
             } else {
               setStartupPhase('updateAvailable');
             }
@@ -431,7 +445,7 @@ export default function App() {
         }
       }
     },
-    [triggerInitialServerRefresh]
+    [startLauncherSelfUpdate, triggerInitialServerRefresh]
   );
 
   useEffect(() => {
@@ -447,7 +461,7 @@ export default function App() {
         },
         onProgress: (payload) => {
           if (cancelled || !mountedRef.current) return;
-          setProgress(payload);
+          setProgress((prev) => mergeMonotonicProgress(prev, payload));
         },
         onSelfUpdateProgress: (payload) => {
           if (cancelled || !mountedRef.current) return;
@@ -895,26 +909,46 @@ export default function App() {
       const targetServers = [...pendingBarbelModsDisableServers];
       const toggleChanges = getBarbelModsToggleChanges(prevSettings, settingsDraft);
       const nextDraft: LauncherSettings = { ...settingsDraft };
-      const effectiveProtection =
+
+      // Run disable + file cleanup FIRST so a running client or locked file never leaves
+      // partially persisted settings/protection rules on disk out of sync with UI state.
+      const res = await launcherApi.disableBarbelModsAndCleanup(targetServers, removeFiles);
+
+      let finalProtection =
         toggleChanges.enabledServers.length > 0
           ? ensureBarbelModsProtectionRules(protectionDraft)
           : protectionDraft;
+      if (removeFiles && shouldRemoveSharedBarbelModsProtection(nextDraft)) {
+        finalProtection = removeBarbelModsProtectionRules(finalProtection);
+      }
 
       await launcherApi.saveSettings(nextDraft);
-      await launcherApi.saveLocalProtection(effectiveProtection);
-      const res = await launcherApi.disableBarbelModsAndCleanup(targetServers, removeFiles);
+      const savedProtection = await launcherApi.saveLocalProtection(finalProtection);
+
       setSettings(nextDraft);
       setSettingsDraft(nextDraft);
-      setProtectionMeta(res.protection);
-      setProtectionDraft(res.protection.local);
+      setProtectionMeta(savedProtection);
+      setProtectionDraft(savedProtection.local);
       applyPostSaveEffects(prevSettings, nextDraft);
       setPendingBarbelModsDisableServers([]);
       setSaveAckToken((t) => t + 1);
+      if (res.warnings && res.warnings.length > 0) {
+        reportActionError(res.warnings.join(' '), res.warnings[0]);
+      }
       runSafeAction(
         launcherApi.refreshAll(),
         'Nie udało się odświeżyć stanu po wyłączeniu BarbelMods.'
       );
     } catch (err) {
+      try {
+        const fresh = await launcherApi.getInitialState();
+        if (mountedRef.current) {
+          setSettings(fresh.settings);
+          setProtectionMeta(fresh.protection);
+        }
+      } catch {
+        // Keep existing state if reload fails
+      }
       reportActionError(err, 'Nie udało się wyłączyć i wyczyścić BarbelMods.');
     } finally {
       setIsApplyingBarbelModsCleanup(false);
@@ -939,36 +973,7 @@ export default function App() {
       return;
     }
 
-    setStartupPhase('updating');
-    setSelfUpdateProgress({
-      isApplying: true,
-      progressValue: 0.02,
-      downloadedBytes: 0,
-      totalBytes: launcherUpdate?.downloadBytes ?? 0,
-      speedMBps: 0,
-      stage: 'downloading',
-      label: 'Pobieranie zmian...',
-      errorText: null,
-    });
-    try {
-      await launcherApi.applyLauncherUpdate();
-    } catch (err) {
-      const msg =
-        typeof err === 'string'
-          ? err
-          : (err as Error)?.message || 'Nie udało się rozpocząć aktualizacji launchera.';
-      setSelfUpdateProgress({
-        isApplying: false,
-        progressValue: 0,
-        downloadedBytes: 0,
-        totalBytes: 0,
-        speedMBps: 0,
-        stage: 'error',
-        label: '',
-        errorText: msg,
-      });
-      setStartupPhase('updateAvailable');
-    }
+    await startLauncherSelfUpdate(launcherUpdate);
   };
 
   const handleSkipLauncherUpdate = async () => {
@@ -1030,22 +1035,10 @@ export default function App() {
   const isInstalled = selectedState.hasClientFiles || selectedState.hasExecutable;
   const anyOperationBusy = progress.isBusy || selfUpdateProgress.isApplying;
   anyOperationBusyRef.current = anyOperationBusy;
-  const repairProfile =
-    SERVER_PROFILES.find((p) => p.id === (showSettings ? settingsThemeId : selectedId)) ??
-    selectedProfile;
-  const repairState = states[repairProfile.id];
-  const repairRunCnt = runningCounts[repairProfile.id];
-  const repairIsInstalled = repairState.hasClientFiles || repairState.hasExecutable;
   const uninstallProfile = renderedSingleMode ? singleProfile : selectedProfile;
   const uninstallState = renderedSingleMode ? singleState : selectedState;
   const canUninstall = isInstalled && !anyOperationBusy && runCnt === 0;
   const singleCanUninstall = singleIsInstalled && !anyOperationBusy && singleRunCnt === 0;
-  const canRepairExe = repairIsInstalled && !anyOperationBusy && repairRunCnt === 0;
-  const repairTooltip = !repairIsInstalled
-    ? `Najpierw pobierz klienta ${repairProfile.displayName}, aby móc go naprawić`
-    : repairRunCnt > 0
-      ? `Zamknij uruchomione okna ${repairProfile.title}, aby naprawić ${repairState.executableName}`
-      : `Weryfikuje SHA-256 i naprawia ${repairState.executableName} oraz brakujące pliki gry`;
   const themeAccent = displayIsUltra ? '#7DF040' : '#F0B847';
   const refreshBg = isUltra ? '#22A83B' : '#EA7C14';
   const canSelfUpdateWrite = isWritable && (launcherUpdate?.canWrite ?? true);
@@ -1697,16 +1690,16 @@ export default function App() {
                 }
                 onRequestFullUninstall={() => setShowFullUninstallModal(true)}
                 onRequestRestoreProtectionDefaults={() => setShowRestoreProtectionModal(true)}
-                repairServerId={repairProfile.id}
-                repairServerTitle={repairProfile.displayName}
-                repairExecutableName={repairState.executableName}
-                canRepairExe={canRepairExe}
-                repairTooltip={repairTooltip}
-                onRepairExe={() => {
+                serverStates={states}
+                runningCounts={runningCounts}
+                anyOperationBusy={anyOperationBusy}
+                onRepairExe={(targetServerId) => {
+                  const targetProfile =
+                    SERVER_PROFILES.find((p) => p.id === targetServerId) ?? selectedProfile;
                   setShowSettings(false);
                   runSafeAction(
-                    launcherApi.repairExecutable(repairProfile.id),
-                    `Nie udało się rozpocząć naprawy ${repairProfile.displayName}.`
+                    launcherApi.repairExecutable(targetServerId),
+                    `Nie udało się rozpocząć naprawy ${targetProfile.displayName}.`
                   );
                 }}
               />
@@ -1895,7 +1888,7 @@ export default function App() {
           message="Ta operacja trwale i bezpowrotnie usunie wszystko z Twojego komputera:"
           warningList={[
             'Oba zainstalowane serwery (XXXOTS-OTClient oraz XXXOTSULTRA-OTClient)',
-            'Zapisane ustawienia postaci, hotkeys, minimapy i lootlisty (%APPDATA% / %LOCALAPPDATA%)',
+            'Zapisane dane XXXOTS w %APPDATA% / %LOCALAPPDATA% (wyłącznie katalogi XXXOTS — bez innych serwerów OTClient)',
             'Konfiguracje, reguły ochrony oraz sam plik launchera .exe (pusty folder XXXOTS także zostanie usunięty)',
           ]}
           confirmLabel="Usuń wszystko na stałe"

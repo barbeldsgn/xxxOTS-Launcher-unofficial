@@ -237,7 +237,6 @@ struct LauncherSelfUpdateOverlayView: View {
     @State private var celebScale: CGFloat = 0.84
     @State private var celebRingExpand: CGFloat = 0
     @State private var celebRingOpacity: Double = 0
-    private static let shineTimer = Timer.publish(every: 4.8, on: .main, in: .common).autoconnect()
 
     private let actionWidth: CGFloat = 312
     private let actionHeight: CGFloat = 60
@@ -273,6 +272,10 @@ struct LauncherSelfUpdateOverlayView: View {
 
     private var activeDividerColor: Color {
         isCompletedStage ? completedColor : accentColor
+    }
+
+    private var shineLoopActive: Bool {
+        animOn && phase == .updateAvailable && !isStartingTransition
     }
 
     private func triggerShine() {
@@ -475,7 +478,14 @@ struct LauncherSelfUpdateOverlayView: View {
                 triggerCountdownPop()
             }
         }
-        .onReceive(Self.shineTimer) { _ in triggerShine() }
+        .task(id: shineLoopActive) {
+            guard shineLoopActive else { return }
+            while !Task.isCancelled && shineLoopActive {
+                try? await Task.sleep(for: .seconds(4.8))
+                guard !Task.isCancelled && shineLoopActive else { break }
+                triggerShine()
+            }
+        }
     }
 
     // MARK: - Warstwy glowne

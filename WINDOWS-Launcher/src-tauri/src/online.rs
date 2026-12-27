@@ -1,3 +1,4 @@
+use crate::updater::read_response_bytes_bounded;
 use reqwest::Client;
 use serde::Deserialize;
 use std::time::Duration;
@@ -6,6 +7,8 @@ const LANDING_STATUS_URL: &str = "https://xxxots.pl/landing-status.php";
 const LONG_ONLINE_HTML_URL: &str = "https://xxxots.pl/online";
 const ULTRA_ONLINE_HTML_URL: &str = "https://ultra.xxxots.pl/online";
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(4);
+const MAX_ONLINE_JSON_BYTES: u64 = 256 * 1024;
+const MAX_ONLINE_HTML_BYTES: u64 = 2 * 1024 * 1024;
 
 fn online_user_agent() -> String {
     format!(
@@ -63,10 +66,13 @@ async fn fetch_landing_json(http: &Client) -> (Option<u32>, Option<u32>) {
         _ => return (None, None),
     };
 
-    let body = match resp.text().await {
-        Ok(t) => t,
+    let bytes = match read_response_bytes_bounded(resp, MAX_ONLINE_JSON_BYTES, "landing-status.php")
+        .await
+    {
+        Ok(b) => b,
         Err(_) => return (None, None),
     };
+    let body = String::from_utf8_lossy(&bytes);
 
     parse_landing_status_json(&body)
 }
@@ -93,7 +99,10 @@ async fn fetch_html_fallback(http: &Client, url: &str) -> Option<u32> {
     if !resp.status().is_success() {
         return None;
     }
-    let body = resp.text().await.ok()?;
+    let bytes = read_response_bytes_bounded(resp, MAX_ONLINE_HTML_BYTES, "online HTML")
+        .await
+        .ok()?;
+    let body = String::from_utf8_lossy(&bytes);
     parse_online_count_from_html(&body)
 }
 

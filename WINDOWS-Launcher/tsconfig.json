@@ -16,7 +16,8 @@
       "@/*": ["./*"]
     },
     "allowImportingTsExtensions": true,
-    "noEmit": true
+    "noEmit": true,
+    "strict": true
   },
   "include": ["src"],
   "exclude": ["dist", "dist-windows", "src-tauri", "src/**/*.test.ts"]

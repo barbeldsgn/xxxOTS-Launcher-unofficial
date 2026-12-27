@@ -7,10 +7,10 @@ macOS (Apple Silicon · SwiftUI/AppKit) &nbsp;·&nbsp; Windows (Tauri v2 · Rust
 
 <br>
 
-[![macOS Wersja](https://img.shields.io/badge/macOS-v1.2.5-334155?style=for-the-badge&labelColor=0f172a&logo=apple&logoColor=white)](https://github.com/barbeldsgn/xxxOTS-Launcher-unofficial/releases/tag/v1.2.5)
-[![Windows Wersja](https://img.shields.io/badge/Windows-v1.2.4-0284c7?style=for-the-badge&labelColor=0f172a)](https://github.com/barbeldsgn/xxxOTS-Launcher-unofficial/releases/tag/v1.2.4)
+[![macOS Wersja](https://img.shields.io/badge/macOS-v1.2.6-334155?style=for-the-badge&labelColor=0f172a&logo=apple&logoColor=white)](https://github.com/barbeldsgn/xxxOTS-Launcher-unofficial/releases/tag/v1.2.6)
+[![Windows Wersja](https://img.shields.io/badge/Windows-v1.2.6-0284c7?style=for-the-badge&labelColor=0f172a)](https://github.com/barbeldsgn/xxxOTS-Launcher-unofficial/releases/tag/v1.2.6)
 
-[![Release](https://img.shields.io/badge/Release%20v1.2.5-Pobierz-f59e0b?style=for-the-badge&labelColor=1f2937)](https://github.com/barbeldsgn/xxxOTS-Launcher-unofficial/releases/tag/v1.2.5)
+[![Release](https://img.shields.io/badge/Release%20v1.2.6-Pobierz-f59e0b?style=for-the-badge&labelColor=1f2937)](https://github.com/barbeldsgn/xxxOTS-Launcher-unofficial/releases/tag/v1.2.6)
 [![Changelog](https://img.shields.io/badge/📋%20Changelog-Zobacz%20historię%20zmian-10b981?style=for-the-badge&labelColor=1f2937)](CHANGELOG.md)
 
 <br>
@@ -166,12 +166,13 @@ Wbudowany system różnicowych (delta) aktualizacji dba o najnowszą wersję apl
 
 > [!TIP]
 > **Graj w XXXOTS natywnie na Macu — bez Wine, CrossOvera, Parallels ani emulacji!**  
-> Launcher automatycznie pobiera i konfiguruje natywną aplikację klienta macOS (**`XXXOTS Long.app` / `XXXOTS ULTRA.app`**, `arm64`, macOS 14.0+), skompilowaną specjalnie pod serwery XXXOTS, która **naprawia liczne błędy klienta na macOS** — a **wszystkie opcje (18 kluczy `mac_options.cfg`) możesz dowolnie konfigurować** w `Ustawienia → Ogólne`, w tym **na żywo bez restartowania otwartej gry (Live-Reload / Darwin Notifications)**.
+> Launcher automatycznie pobiera i konfiguruje natywną aplikację klienta macOS (**`XXXOTS Long.app` / `XXXOTS ULTRA.app`**, `arm64`, macOS 14.0+), skompilowaną specjalnie pod serwery XXXOTS, która **naprawia liczne błędy klienta na macOS** — a **wszystkie opcje (19 kluczy `mac_options.cfg`) możesz dowolnie konfigurować** w `Ustawienia → Ogólne`, w tym **na żywo bez restartowania otwartej gry (Live-Reload / Darwin Notifications)**.
 
+- 🏷️ **Dynamiczny tytuł okna gry** — wyświetla na pasku okna aktualną postać w formacie `<Świat> • <Nick> <Level> <Profesja>` (np. `XXXOTS Long • Barbel 450 EK`) z odświeżaniem przy zmianie poziomu/profesji, ochroną przed nadpisaniem przez Lua i powrotem do tytułu bazowego offline (`dynamic_window_title`).
 - 🖱️ **Naprawione skalowanie myszy na ekranach Retina / HiDPI** — precyzyjne klikanie i kursor bez przesunięcia (`fix_mouse_scaling`).
 - 🖥️ **Geometria okna i wiele monitorów** — presety rozdzielczości (`Auto`–`4K`), wybór ekranu, wyrównanie (`Auto`/`Lewa`/`Środek`/`Prawa`), zapamiętywanie ramki na 2+ monitorach oraz przycisk **`Wymuś na otwartych oknach`** (`macWindowGeometryApply`).
-- ⚡ **Natywny preload mapy (Apple Silicon)** — równoległe rozpakowywanie `.bmp.lzma` na rdzeniach P-cores (`auto`/`on`/`off`) z limitami RAM (`2–12 GB`) oraz opcjonalną redukcją dla 2.+ okien MC.
-- ⌨️ **Wygodne sterowanie `Ctrl` ↔ `Cmd` i natywne skróty tekstowe** — hotkeye jak na Windowsie przy zachowaniu normalnego kopiowania, wklejania i zaznaczania (`⌘C`/`⌘V`/`⌘X`/`⌘A`), także na ekranie logowania (`swap_ctrl_cmd`, `keep_cmd_text_shortcuts`).
+- ⚡ **Natywny preload mapy (Apple Silicon)** — równoległe rozpakowywanie `.bmp.lzma` na rdzeniach P-cores (`auto`/`on`/`off`) z limitami RAM (`2–32 GB`) oraz opcjonalną redukcją dla 2.+ okien MC.
+- ⌨️ **Wygodne sterowanie `Ctrl` ↔ `Cmd` i natywne skróty tekstowe** — hotkeye jak na Windowsie (w tym Live-Reload etykiet `Control` ↔ `Ctrl`) przy zachowaniu normalnego kopiowania, wklejania i zaznaczania (`⌘C`/`⌘V`/`⌘X`/`⌘A`), także na ekranie logowania (`swap_ctrl_cmd`, `keep_cmd_text_shortcuts`).
 - 🧭 **Blokada systemowych skrótów `Control + Strzałki` (tryb MC-safe)** — obracanie postaci w grze nie przełącza już biurek Mission Control w macOS (`block_ctrl_arrows`).
 - 🪟 **Kontrola Multi-Client i blokada `⌘Q`** — menu MC, szybki X-Log oraz ochrona przed przypadkowym zamknięciem gry po zalogowaniu (`custom_mc_force_exit`).
 - 🔄 **Opcjonalne auto-aktualizacje silnika `.app`** — nowe poprawki klienta pobierają się automatycznie z kanału Pre-release **[`game-release`](https://github.com/barbeldsgn/xxxOTS-Launcher-unofficial/releases/tag/game-release)** z weryfikacją SHA-256 (przełącznik ON/OFF w `Ustawienia → Aktualizacje`, bezpieczne odroczenie przy uruchomionej grze).
@@ -181,9 +182,9 @@ Wbudowany system różnicowych (delta) aktualizacji dba o najnowszą wersję apl
   <table>
     <tr>
       <td align="center" width="50%">
-        <img src="docs/media/macos-general.webp" alt="macOS — Ustawienia Ogólne (18 kluczy mac_options.cfg)" width="100%" />
+        <img src="docs/media/macos-general.webp" alt="macOS — Ustawienia Ogólne (19 kluczy mac_options.cfg)" width="100%" />
         <br>
-        <sub><b>macOS (SwiftUI) → Ustawienia Ogólne</b><br>18 opcji <code>mac_options.cfg</code> z Live-Reload</sub>
+        <sub><b>macOS (SwiftUI) → Ustawienia Ogólne</b><br>19 opcji <code>mac_options.cfg</code> z Live-Reload</sub>
       </td>
       <td align="center" width="50%">
         <img src="docs/media/macos-dual.webp" alt="macOS — Ekran główny z sekcjami .app" width="100%" />
@@ -204,8 +205,8 @@ Pełny parytet **1:1** funkcji, wyglądu i animacji pomiędzy natywną aplikacj�
 
 | Platforma | Wersja | Paczka / Format | Wymagania | Auto-aktualizacja launchera |
 | :--- | :---: | :--- | :--- | :--- |
-| **macOS** | `v1.2.5` | `XXXOTS-Launcher-macOS.zip` *(Portable `.app`)* | Apple Silicon (`arm64`), macOS 14.0+ | Delta HTTP Range + APFS CoW (`launcher-macos.files.gz`) + fallback `.zip` |
-| **Windows** | `v1.2.4` | `XXXOTS-Launcher-PORTABLE.exe` *(Portable)* / `XXXOTS-Launcher.exe` *(Setup)* | Windows 10/11 (`x64`, WebView2) | Delta Zstd (`.zstpatch`) + fallback pełnego `.exe` |
+| **macOS** | `v1.2.6` | `XXXOTS-Launcher-macOS.zip` *(Portable `.app`)* | Apple Silicon (`arm64`), macOS 14.0+ | Delta HTTP Range + APFS CoW (`launcher-macos.files.gz`) + fallback `.zip` |
+| **Windows** | `v1.2.6` | `XXXOTS-Launcher-PORTABLE.exe` *(Portable)* / `XXXOTS-Launcher.exe` *(Setup)* | Windows 10/11 (`x64`, WebView2) | Delta Zstd (`.zstpatch`) + fallback pełnego `.exe` |
 
 ---
 
@@ -270,7 +271,7 @@ Pełna instrukcja znajduje się w [`MACOS-Launcher/ARCHITEKTURA_macos.md`](MACOS
 
 | Dokument | Opis |
 | :--- | :--- |
-| 📋 **[`CHANGELOG.md`](CHANGELOG.md)** | Pełna historia zmian — macOS (**`v1.2.5`**), Windows (**`v1.2.4`**) |
+| 📋 **[`CHANGELOG.md`](CHANGELOG.md)** | Pełna historia zmian — macOS (**`v1.2.6`**), Windows (**`v1.2.6`**) |
 | 🍎 **[`MACOS-Launcher/ARCHITEKTURA_macos.md`](MACOS-Launcher/ARCHITEKTURA_macos.md)** | Dokumentacja techniczna i architektura launchera macOS (SwiftUI/AppKit) |
 | 🧩 **[`MACOS-Launcher/xxxots-app/ARCHITEKTURA_game_app.md`](MACOS-Launcher/xxxots-app/ARCHITEKTURA_game_app.md)** | Dokumentacja techniczna natywnego silnika klienta macOS `game.app` (OTClient 4.2, łatki `01..05`, `mac_options.cfg`, `game-release`) |
 | 🪟 **[`WINDOWS-Launcher/ARCHITEKTURA_windows.md`](WINDOWS-Launcher/ARCHITEKTURA_windows.md)** | Dokumentacja techniczna i architektura launchera Windows (Tauri v2 / Rust + React) |

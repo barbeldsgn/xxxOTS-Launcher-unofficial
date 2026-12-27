@@ -29,15 +29,30 @@ on:
 permissions:
   contents: write
 
-concurrency:
-  group: build-macos-game-engine
-  cancel-in-progress: true
-
 jobs:
   build-macos-game-engine:
     name: macOS arm64 Game Engine (C++23 / vcpkg)
-    runs-on: macos-latest
+    runs-on: macos-15
     timeout-minutes: 90
+    concurrency:
+      group: build-macos-game-engine
+      cancel-in-progress: true
+    outputs:
+      swift_outcome: ${{ steps.swift_check.outcome }}
+      version: ${{ steps.manifest.outputs.version }}
+      build_date: ${{ steps.manifest.outputs.build_date }}
+      arch: ${{ steps.manifest.outputs.arch }}
+      min_macos: ${{ steps.manifest.outputs.min_macos }}
+      otclient_commit: ${{ steps.manifest.outputs.otclient_commit }}
+      patches_sha256: ${{ steps.manifest.outputs.patches_sha256 }}
+      template_sha256: ${{ steps.manifest.outputs.template_sha256 }}
+      template_size: ${{ steps.manifest.outputs.template_size }}
+      template_size_mb: ${{ steps.manifest.outputs.template_size_mb }}
+      game_release_tag: ${{ steps.upstream.outputs.game_release_tag }}
+      template_archive_name: ${{ steps.upstream.outputs.template_archive_name }}
+      manifest_file_name: ${{ steps.upstream.outputs.manifest_file_name }}
+      game_app_anchor: ${{ steps.upstream.outputs.game_app_anchor }}
+      artifact_name: macos-game-engine-${{ steps.manifest.outputs.version }}-${{ steps.manifest.outputs.arch }}
 
     env:
       HOMEBREW_NO_AUTO_UPDATE: '1'
@@ -189,7 +204,7 @@ jobs:
           git -C "$SRC_DIR" fetch --depth 1 origin "$OTCLIENT_COMMIT"
           git -C "$SRC_DIR" checkout --detach --force "$OTCLIENT_COMMIT"
 
-          # Hash WYŁĄCZNIE definicji zależności z czystego OTC (NIGDY patches/*.patch)
+          # Hash WYŁĄCZNIE definicji zależności z czystego OTC (dla vcpkg-bincache)
           DEP_FILES=()
           for rel in vcpkg.json vcpkg-configuration.json CMakeLists.txt src/CMakeLists.txt; do
             if [ -f "${SRC_DIR}/${rel}" ]; then
@@ -203,36 +218,68 @@ jobs:
           fi
 
           DEPS_HASH="$(cat "${DEP_FILES[@]}" | shasum -a 256 | awk '{print substr(tolower($1), 1, 16)}')"
-          echo "deps_hash=${DEPS_HASH}" >> "$GITHUB_OUTPUT"
-          echo "Fingerprint zależności OTC (przed łatkami): ${DEPS_HASH}"
 
-      - name: Cache vcpkg binary archives (without buildtrees/downloads)
+          # Osobny hash łatek (LC_ALL=C) używany wyłącznie w kluczu głównym ccache,
+          # aby po zmianie łatek zaktualizowane obiekty .o trafiały z powrotem do cache.
+          PATCH_FILES=()
+          while IFS= read -r p; do
+            [ -n "$p" ] && PATCH_FILES+=("$p")
+          done < <(
+            LC_ALL=C
+            shopt -s nullglob
+            for p in MACOS-Launcher/xxxots-app/patches/[0-9][0-9]-*.patch; do
+              printf '%s\n' "$p"
+            done | LC_ALL=C sort
+          )
+          if [ "${#PATCH_FILES[@]}" -eq 0 ]; then
+            echo "ERROR: Brak plików łatek w MACOS-Launcher/xxxots-app/patches/" >&2
+            exit 1
+          fi
+          PATCHES_HASH="$(cat "${PATCH_FILES[@]}" | shasum -a 256 | awk '{print substr(tolower($1), 1, 16)}')"
+
+          {
+            echo "deps_hash=${DEPS_HASH}"
+            echo "patches_hash=${PATCHES_HASH}"
+          } >> "$GITHUB_OUTPUT"
+          echo "Fingerprint zależności OTC: ${DEPS_HASH} | łatek (ccache): ${PATCHES_HASH}"
+
+      - name: Restore vcpkg binary cache (without buildtrees/downloads)
+        id: vcpkg_cache
         if: ${{ inputs.force_clean_cache != true }}
-        uses: actions/cache@v5
+        uses: actions/cache/restore@v5
         with:
           path: ${{ runner.temp }}/vcpkg-bincache
-          key: vcpkg-bin-${{ runner.os }}-${{ runner.arch }}-${{ steps.upstream.outputs.vcpkg_triplet }}-mac${{ steps.upstream.outputs.macos_deployment_target }}-${{ steps.upstream.outputs.vcpkg_baseline }}-${{ steps.upstream.outputs.otclient_commit }}-${{ steps.deps.outputs.deps_hash }}-v1
+          key: vcpkg-bin-${{ runner.os }}-${{ runner.arch }}-${{ steps.upstream.outputs.vcpkg_triplet }}-mac${{ steps.upstream.outputs.macos_deployment_target }}-${{ steps.upstream.outputs.vcpkg_baseline }}-${{ steps.upstream.outputs.otclient_commit }}-${{ steps.deps.outputs.deps_hash }}-${{ github.run_id }}
           restore-keys: |
             vcpkg-bin-${{ runner.os }}-${{ runner.arch }}-${{ steps.upstream.outputs.vcpkg_triplet }}-mac${{ steps.upstream.outputs.macos_deployment_target }}-${{ steps.upstream.outputs.vcpkg_baseline }}-${{ steps.upstream.outputs.otclient_commit }}-${{ steps.deps.outputs.deps_hash }}-
             vcpkg-bin-${{ runner.os }}-${{ runner.arch }}-${{ steps.upstream.outputs.vcpkg_triplet }}-mac${{ steps.upstream.outputs.macos_deployment_target }}-${{ steps.upstream.outputs.vcpkg_baseline }}-
 
-      - name: Cache ccache (max 2 GB)
+      - name: Restore ccache (max 2 GB)
+        id: ccache_restore
         if: ${{ inputs.force_clean_cache != true }}
-        uses: actions/cache@v5
+        uses: actions/cache/restore@v5
         with:
           path: ${{ runner.temp }}/ccache
-          key: ccache-${{ runner.os }}-${{ runner.arch }}-${{ steps.upstream.outputs.vcpkg_triplet }}-mac${{ steps.upstream.outputs.macos_deployment_target }}-${{ steps.upstream.outputs.vcpkg_baseline }}-${{ steps.upstream.outputs.otclient_commit }}-${{ steps.deps.outputs.deps_hash }}-v1
+          key: ccache-${{ runner.os }}-${{ runner.arch }}-${{ steps.upstream.outputs.vcpkg_triplet }}-mac${{ steps.upstream.outputs.macos_deployment_target }}-${{ steps.upstream.outputs.vcpkg_baseline }}-${{ steps.upstream.outputs.otclient_commit }}-${{ steps.deps.outputs.deps_hash }}-p${{ steps.deps.outputs.patches_hash }}-${{ github.run_id }}
           restore-keys: |
+            ccache-${{ runner.os }}-${{ runner.arch }}-${{ steps.upstream.outputs.vcpkg_triplet }}-mac${{ steps.upstream.outputs.macos_deployment_target }}-${{ steps.upstream.outputs.vcpkg_baseline }}-${{ steps.upstream.outputs.otclient_commit }}-${{ steps.deps.outputs.deps_hash }}-p${{ steps.deps.outputs.patches_hash }}-
             ccache-${{ runner.os }}-${{ runner.arch }}-${{ steps.upstream.outputs.vcpkg_triplet }}-mac${{ steps.upstream.outputs.macos_deployment_target }}-${{ steps.upstream.outputs.vcpkg_baseline }}-${{ steps.upstream.outputs.otclient_commit }}-${{ steps.deps.outputs.deps_hash }}-
             ccache-${{ runner.os }}-${{ runner.arch }}-${{ steps.upstream.outputs.vcpkg_triplet }}-mac${{ steps.upstream.outputs.macos_deployment_target }}-${{ steps.upstream.outputs.vcpkg_baseline }}-
 
       - name: Configure ccache hard limit (2G) and build OTClientTemplate.app.zip
+        id: build
         shell: bash
         env:
           FORCE_CLEAN_CACHE: ${{ inputs.force_clean_cache == true && '1' || '0' }}
+          VCPKG_MATCHED_KEY: ${{ steps.vcpkg_cache.outputs.cache-matched-key }}
+          CCACHE_MATCHED_KEY: ${{ steps.ccache_restore.outputs.cache-matched-key }}
+          EXPECTED_VCPKG_PREFIX: vcpkg-bin-${{ runner.os }}-${{ runner.arch }}-${{ steps.upstream.outputs.vcpkg_triplet }}-mac${{ steps.upstream.outputs.macos_deployment_target }}-${{ steps.upstream.outputs.vcpkg_baseline }}-${{ steps.upstream.outputs.otclient_commit }}-${{ steps.deps.outputs.deps_hash }}-
+          EXPECTED_CCACHE_PREFIX: ccache-${{ runner.os }}-${{ runner.arch }}-${{ steps.upstream.outputs.vcpkg_triplet }}-mac${{ steps.upstream.outputs.macos_deployment_target }}-${{ steps.upstream.outputs.vcpkg_baseline }}-${{ steps.upstream.outputs.otclient_commit }}-${{ steps.deps.outputs.deps_hash }}-p${{ steps.deps.outputs.patches_hash }}-
         run: |
           set -euo pipefail
           mkdir -p "$VCPKG_BINCACHE_DIR" "$CCACHE_DIR" "$OUT_DIR"
+
+          VCPKG_BEFORE="$(find "$VCPKG_BINCACHE_DIR" -type f | LC_ALL=C sort | shasum -a 256 | awk '{print $1}')"
 
           ccache -M 2G
           ccache -z
@@ -255,26 +302,45 @@ jobs:
             --template-url "$TEMPLATE_URL" \
             ${EXTRA_ARGS[@]+"${EXTRA_ARGS[@]}"}
 
+          VCPKG_AFTER="$(find "$VCPKG_BINCACHE_DIR" -type f | LC_ALL=C sort | shasum -a 256 | awk '{print $1}')"
+
+          VCPKG_CHANGED="false"
+          if [ "$FORCE_CLEAN_CACHE" = "1" ] || [ "$VCPKG_BEFORE" != "$VCPKG_AFTER" ] || [[ "${VCPKG_MATCHED_KEY:-}" != "${EXPECTED_VCPKG_PREFIX}"* ]]; then
+            VCPKG_CHANGED="true"
+          fi
+
+          CCACHE_MISSES="$(ccache --print-stats 2>/dev/null | awk -F'\t' '$1 == "cache_miss" { print $2; exit }' || true)"
+          CCACHE_CHANGED="false"
+          if [ "$FORCE_CLEAN_CACHE" = "1" ] || [[ "${CCACHE_MATCHED_KEY:-}" != "${EXPECTED_CCACHE_PREFIX}"* ]] || [ "${CCACHE_MISSES:-1}" != "0" ]; then
+            CCACHE_CHANGED="true"
+          fi
+
+          {
+            echo "vcpkg_cache_changed=${VCPKG_CHANGED}"
+            echo "ccache_changed=${CCACHE_CHANGED}"
+          } >> "$GITHUB_OUTPUT"
+
           echo ""
           echo "=== ccache stats ==="
           ccache -s
           echo ""
           echo "=== Cache disk footprint (limit GitHub Actions: 10 GB) ==="
           du -sh "$VCPKG_BINCACHE_DIR" "$CCACHE_DIR" || true
+          echo "Cache save flags: vcpkg_cache_changed=${VCPKG_CHANGED}, ccache_changed=${CCACHE_CHANGED}"
 
-      - name: Save fresh vcpkg binary cache (force_clean_cache)
-        if: ${{ inputs.force_clean_cache == true }}
+      - name: Save vcpkg binary cache
+        if: ${{ inputs.force_clean_cache == true || steps.build.outputs.vcpkg_cache_changed == 'true' }}
         uses: actions/cache/save@v5
         with:
           path: ${{ runner.temp }}/vcpkg-bincache
-          key: vcpkg-bin-${{ runner.os }}-${{ runner.arch }}-${{ steps.upstream.outputs.vcpkg_triplet }}-mac${{ steps.upstream.outputs.macos_deployment_target }}-${{ steps.upstream.outputs.vcpkg_baseline }}-${{ steps.upstream.outputs.otclient_commit }}-${{ steps.deps.outputs.deps_hash }}-clean-${{ github.run_id }}
+          key: vcpkg-bin-${{ runner.os }}-${{ runner.arch }}-${{ steps.upstream.outputs.vcpkg_triplet }}-mac${{ steps.upstream.outputs.macos_deployment_target }}-${{ steps.upstream.outputs.vcpkg_baseline }}-${{ steps.upstream.outputs.otclient_commit }}-${{ steps.deps.outputs.deps_hash }}-${{ github.run_id }}
 
-      - name: Save fresh ccache (force_clean_cache)
-        if: ${{ inputs.force_clean_cache == true }}
+      - name: Save ccache
+        if: ${{ inputs.force_clean_cache == true || steps.build.outputs.ccache_changed == 'true' }}
         uses: actions/cache/save@v5
         with:
           path: ${{ runner.temp }}/ccache
-          key: ccache-${{ runner.os }}-${{ runner.arch }}-${{ steps.upstream.outputs.vcpkg_triplet }}-mac${{ steps.upstream.outputs.macos_deployment_target }}-${{ steps.upstream.outputs.vcpkg_baseline }}-${{ steps.upstream.outputs.otclient_commit }}-${{ steps.deps.outputs.deps_hash }}-clean-${{ github.run_id }}
+          key: ccache-${{ runner.os }}-${{ runner.arch }}-${{ steps.upstream.outputs.vcpkg_triplet }}-mac${{ steps.upstream.outputs.macos_deployment_target }}-${{ steps.upstream.outputs.vcpkg_baseline }}-${{ steps.upstream.outputs.otclient_commit }}-${{ steps.deps.outputs.deps_hash }}-p${{ steps.deps.outputs.patches_hash }}-${{ github.run_id }}
 
       - name: Inspect manifest & export metadata
         id: manifest
@@ -341,12 +407,11 @@ jobs:
           retention-days: 14
           if-no-files-found: error
 
-      - name: Publish atomically to Pre-release game-release
-        id: publish
-        if: ${{ github.event_name != 'workflow_dispatch' || inputs.publish_release != false }}
+      - name: Write Build Step Summary
+        if: always()
         shell: bash
         env:
-          GH_TOKEN: ${{ github.token }}
+          SWIFT_OUTCOME: ${{ steps.swift_check.outcome }}
           BUILD_VERSION: ${{ steps.manifest.outputs.version }}
           BUILD_DATE: ${{ steps.manifest.outputs.build_date }}
           BUILD_ARCH: ${{ steps.manifest.outputs.arch }}
@@ -358,10 +423,74 @@ jobs:
           TEMPLATE_SIZE_MB: ${{ steps.manifest.outputs.template_size_mb }}
         run: |
           set -euo pipefail
+          {
+            echo "## macOS Game Engine Build Summary"
+            echo ""
+            echo "- **Swift Launcher Fail-Fast (Phase 3):** \`${SWIFT_OUTCOME:-skipped}\`"
+            if [ -n "${BUILD_VERSION:-}" ]; then
+              echo ""
+              echo "| Parametr | Wartość |"
+              echo "| --- | --- |"
+              echo "| **Wersja** | \`v${BUILD_VERSION}\` |"
+              echo "| **Data buildu (UTC)** | \`${BUILD_DATE}\` |"
+              echo "| **Architektura / macOS** | \`${BUILD_ARCH}\` / \`${MIN_MACOS}+\` |"
+              echo "| **Commit OTC** | \`${OTC_COMMIT}\` |"
+              echo "| **\`patchesSha256\`** | \`${PATCHES_SHA256}\` |"
+              echo "| **\`templateSha256\`** | \`${TEMPLATE_SHA256}\` |"
+              echo "| **Rozmiar archiwum** | \`${TEMPLATE_SIZE_MB}\` (\`${TEMPLATE_SIZE}\` B) |"
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"
+
+  publish-game-release:
+    name: Publish atomically to Pre-release game-release
+    needs: build-macos-game-engine
+    if: ${{ success() && (github.event_name != 'workflow_dispatch' || inputs.publish_release != false) }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    concurrency:
+      group: publish-macos-game-engine
+      cancel-in-progress: false
+
+    steps:
+      - name: Checkout repository (CHANGELOG.md & tools)
+        uses: actions/checkout@v5
+
+      - name: Download built game engine artifacts
+        uses: actions/download-artifact@v7
+        with:
+          name: ${{ needs.build-macos-game-engine.outputs.artifact_name }}
+          path: ${{ runner.temp }}/xxxots-dist
+
+      - name: Publish atomically to Pre-release game-release
+        id: publish
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          OUT_DIR: ${{ runner.temp }}/xxxots-dist
+          GAME_RELEASE_TAG: ${{ needs.build-macos-game-engine.outputs.game_release_tag }}
+          GAME_APP_ANCHOR: ${{ needs.build-macos-game-engine.outputs.game_app_anchor }}
+          TEMPLATE_ARCHIVE_NAME: ${{ needs.build-macos-game-engine.outputs.template_archive_name }}
+          MANIFEST_FILE_NAME: ${{ needs.build-macos-game-engine.outputs.manifest_file_name }}
+          BUILD_VERSION: ${{ needs.build-macos-game-engine.outputs.version }}
+          BUILD_DATE: ${{ needs.build-macos-game-engine.outputs.build_date }}
+          BUILD_ARCH: ${{ needs.build-macos-game-engine.outputs.arch }}
+          MIN_MACOS: ${{ needs.build-macos-game-engine.outputs.min_macos }}
+          OTC_COMMIT: ${{ needs.build-macos-game-engine.outputs.otclient_commit }}
+          PATCHES_SHA256: ${{ needs.build-macos-game-engine.outputs.patches_sha256 }}
+          TEMPLATE_SHA256: ${{ needs.build-macos-game-engine.outputs.template_sha256 }}
+          TEMPLATE_SIZE: ${{ needs.build-macos-game-engine.outputs.template_size }}
+          TEMPLATE_SIZE_MB: ${{ needs.build-macos-game-engine.outputs.template_size_mb }}
+        run: |
+          set -euo pipefail
 
           OUT_ZIP="${OUT_DIR}/${TEMPLATE_ARCHIVE_NAME}"
           OUT_MANIFEST="${OUT_DIR}/${MANIFEST_FILE_NAME}"
           NOTES_FILE="${RUNNER_TEMP}/game_release_notes.md"
+
+          if [ ! -f "$OUT_ZIP" ] || [ ! -f "$OUT_MANIFEST" ]; then
+            echo "ERROR: Brak pobranych artefaktów: $OUT_ZIP lub $OUT_MANIFEST" >&2
+            exit 1
+          fi
 
           cat > "$NOTES_FILE" <<EOF
           ## XXXOTS macOS Game Engine (\`${GAME_RELEASE_TAG}\`)
@@ -412,7 +541,10 @@ jobs:
               --title "XXXOTS macOS Game Engine (${GAME_RELEASE_TAG})" \
               --notes-file "$NOTES_FILE"
           else
-            echo "Aktualizacja istniejącego Pre-release '${GAME_RELEASE_TAG}'..."
+            echo "Aktualizacja istniejącego Pre-release '${GAME_RELEASE_TAG}' (przesunięcie tagu na ${GITHUB_SHA:0:12})..."
+            gh api -X PATCH "repos/${GITHUB_REPOSITORY}/git/refs/tags/${GAME_RELEASE_TAG}" \
+              -f sha="${GITHUB_SHA}" \
+              -F force=true >/dev/null
           fi
 
           # ATOMOWA KOLEJNOŚĆ: najpierw archiwum ZIP, dopiero po sukcesie manifest mac_client.json
@@ -432,38 +564,17 @@ jobs:
 
           echo "OK: Opublikowano ${TEMPLATE_ARCHIVE_NAME} i ${MANIFEST_FILE_NAME} pod Pre-release '${GAME_RELEASE_TAG}'."
 
-      - name: Write GitHub Step Summary
+      - name: Write Publish Step Summary
         if: always()
         shell: bash
         env:
-          SWIFT_OUTCOME: ${{ steps.swift_check.outcome }}
           PUBLISH_OUTCOME: ${{ steps.publish.outcome }}
-          BUILD_VERSION: ${{ steps.manifest.outputs.version }}
-          BUILD_DATE: ${{ steps.manifest.outputs.build_date }}
-          BUILD_ARCH: ${{ steps.manifest.outputs.arch }}
-          MIN_MACOS: ${{ steps.manifest.outputs.min_macos }}
-          OTC_COMMIT: ${{ steps.manifest.outputs.otclient_commit }}
-          PATCHES_SHA256: ${{ steps.manifest.outputs.patches_sha256 }}
-          TEMPLATE_SHA256: ${{ steps.manifest.outputs.template_sha256 }}
-          TEMPLATE_SIZE: ${{ steps.manifest.outputs.template_size }}
-          TEMPLATE_SIZE_MB: ${{ steps.manifest.outputs.template_size_mb }}
+          GAME_RELEASE_TAG: ${{ needs.build-macos-game-engine.outputs.game_release_tag }}
+          BUILD_VERSION: ${{ needs.build-macos-game-engine.outputs.version }}
         run: |
           set -euo pipefail
           {
-            echo "## macOS Game Engine Build Summary"
+            echo "## macOS Game Engine Publish Summary"
             echo ""
-            echo "- **Swift Launcher Fail-Fast (Phase 3):** \`${SWIFT_OUTCOME:-skipped}\`"
-            echo "- **Publikacja \`${GAME_RELEASE_TAG:-game-release}\`:** \`${PUBLISH_OUTCOME:-skipped (dry-run)}\`"
-            if [ -n "${BUILD_VERSION:-}" ]; then
-              echo ""
-              echo "| Parametr | Wartość |"
-              echo "| --- | --- |"
-              echo "| **Wersja** | \`v${BUILD_VERSION}\` |"
-              echo "| **Data buildu (UTC)** | \`${BUILD_DATE}\` |"
-              echo "| **Architektura / macOS** | \`${BUILD_ARCH}\` / \`${MIN_MACOS}+\` |"
-              echo "| **Commit OTC** | \`${OTC_COMMIT}\` |"
-              echo "| **\`patchesSha256\`** | \`${PATCHES_SHA256}\` |"
-              echo "| **\`templateSha256\`** | \`${TEMPLATE_SHA256}\` |"
-              echo "| **Rozmiar archiwum** | \`${TEMPLATE_SIZE_MB}\` (\`${TEMPLATE_SIZE}\` B) |"
-            fi
+            echo "- **Publikacja \`${GAME_RELEASE_TAG:-game-release}\` (\`v${BUILD_VERSION:-unknown}\`):** \`${PUBLISH_OUTCOME:-unknown}\`"
           } >> "$GITHUB_STEP_SUMMARY"

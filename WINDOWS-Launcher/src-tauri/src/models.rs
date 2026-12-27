@@ -288,6 +288,8 @@ pub struct DisableBarbelModsResult {
     pub protection: ProtectionState,
     pub removed_items: Vec<String>,
     pub restored_baseline_files: usize,
+    #[serde(default)]
+    pub warnings: Vec<String>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]

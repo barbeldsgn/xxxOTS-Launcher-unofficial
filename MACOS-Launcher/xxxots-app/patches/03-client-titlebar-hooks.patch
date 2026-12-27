@@ -1,31 +1,156 @@
 diff --git a/src/client/game.cpp b/src/client/game.cpp
-index 87fedd3..506fd70 100644
+index 87fedd3..cbda993 100644
 --- a/src/client/game.cpp
 +++ b/src/client/game.cpp
-@@ -168,9 +168,16 @@ void Game::processEnterGame()
-     g_lua.callGlobalField("g_game", "onEnterGame");
- }
+@@ -45,6 +45,48 @@
+ 
+ Game g_game;
  
 +#ifdef __APPLE__
 +extern "C" void otclientSetGameOnline(bool online);
++extern "C" void otclientUpdateDynamicWindowTitle(const char* worldName, const char* playerName, uint16_t level, uint8_t vocationId);
++
++static ScheduledEventPtr g_otTitleRefreshEvent200;
++static ScheduledEventPtr g_otTitleRefreshEvent700;
++
++static void otclientCancelTitleRefreshTimers()
++{
++    if (g_otTitleRefreshEvent200) {
++        g_otTitleRefreshEvent200->cancel();
++        g_otTitleRefreshEvent200 = nullptr;
++    }
++    if (g_otTitleRefreshEvent700) {
++        g_otTitleRefreshEvent700->cancel();
++        g_otTitleRefreshEvent700 = nullptr;
++    }
++}
++
++extern "C" void otclientRefreshDynamicWindowTitle()
++{
++    if (!g_game.isOnline())
++        return;
++
++    const auto localPlayer = g_game.getLocalPlayer();
++    std::string playerName;
++    uint16_t level = 0;
++    uint8_t vocation = 0;
++
++    if (localPlayer) {
++        playerName = localPlayer->getName();
++        level = localPlayer->getLevel();
++        vocation = localPlayer->getVocation();
++    }
++    if (playerName.empty()) {
++        playerName = g_game.getCharacterName();
++    }
++    const std::string worldName = g_game.getWorldName();
++    otclientUpdateDynamicWindowTitle(worldName.c_str(), playerName.c_str(), level, vocation);
++}
 +#endif
 +
+ void Game::init()
+ {
+     resetGameStates();
+@@ -94,6 +136,11 @@ void Game::resetGameStates()
+         m_checkConnectionEvent = nullptr;
+     }
+ 
++#ifdef __APPLE__
++    otclientCancelTitleRefreshTimers();
++    otclientSetGameOnline(false);
++#endif
++
+     m_containers.clear();
+     m_vips.clear();
+     m_gmActions.clear();
+@@ -171,6 +218,19 @@ void Game::processEnterGame()
  void Game::processGameStart()
  {
      m_online = true;
 +#ifdef __APPLE__
++    otclientCancelTitleRefreshTimers();
 +    otclientSetGameOnline(true);
++    otclientRefreshDynamicWindowTitle();
++    g_otTitleRefreshEvent200 = g_dispatcher.scheduleEvent([] {
++        g_otTitleRefreshEvent200 = nullptr;
++        otclientRefreshDynamicWindowTitle();
++    }, 200);
++    g_otTitleRefreshEvent700 = g_dispatcher.scheduleEvent([] {
++        g_otTitleRefreshEvent700 = nullptr;
++        otclientRefreshDynamicWindowTitle();
++    }, 700);
 +#endif
      g_app.resetTargetFps();
  
      // synchronize fight modes with the server
-@@ -195,6 +202,9 @@ void Game::processGameStart()
+@@ -191,10 +251,17 @@ void Game::processGameStart()
+     }, 1000);
+ 
+     g_lua.callGlobalField("g_game", "onGameStart");
++#ifdef __APPLE__
++    otclientRefreshDynamicWindowTitle();
++#endif
+ }
  
  void Game::processGameEnd()
  {
 +#ifdef __APPLE__
++    otclientCancelTitleRefreshTimers();
 +    otclientSetGameOnline(false);
 +#endif
      // FPS fixed at 60 for when UI is rendering alone.
      g_app.setTargetFps(60u);
  
+diff --git a/src/client/localplayer.cpp b/src/client/localplayer.cpp
+index 77c75e7..1639f87 100644
+--- a/src/client/localplayer.cpp
++++ b/src/client/localplayer.cpp
+@@ -30,6 +30,10 @@
+ #include "framework/core/clock.h"
+ #include "framework/core/eventdispatcher.h"
+ 
++#ifdef __APPLE__
++extern "C" void otclientRefreshDynamicWindowTitle();
++#endif
++
+ void LocalPlayer::lockWalk(const uint16_t millis)
+ {
+     m_walkLockExpiration = std::max<ticks_t>(m_walkLockExpiration, g_clock.millis() + millis);
+@@ -375,6 +379,11 @@ void LocalPlayer::setLevel(const uint16_t level, const uint16_t levelPercent)
+     m_levelPercent = levelPercent;
+ 
+     callLuaField("onLevelChange", level, levelPercent, oldLevel, oldLevelPercent);
++#ifdef __APPLE__
++    if (oldLevel != level) {
++        otclientRefreshDynamicWindowTitle();
++    }
++#endif
+ }
+ 
+ uint16_t LocalPlayer::getLevelPercent()
+diff --git a/src/client/player.cpp b/src/client/player.cpp
+index 6e14268..be92464 100644
+--- a/src/client/player.cpp
++++ b/src/client/player.cpp
+@@ -22,6 +22,10 @@
+ 
+ #include "player.h"
+ 
++#ifdef __APPLE__
++extern "C" void otclientRefreshDynamicWindowTitle();
++#endif
++
+ bool Player::isMage() const {
+     switch (m_vocation) {
+         case Otc::Vocations_t::SORCERER:
+@@ -51,4 +55,9 @@ void Player::setVocation(const uint8_t vocation)
+     m_vocation = vocation;
+ 
+     callLuaField("onVocationChange", vocation, oldVocation);
++#ifdef __APPLE__
++    if (isLocalPlayer()) {
++        otclientRefreshDynamicWindowTitle();
++    }
++#endif
+ }
+\ No newline at end of file

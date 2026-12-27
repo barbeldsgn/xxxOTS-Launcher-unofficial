@@ -1,4 +1,12 @@
-import type { ProtectionRuleSet, ServerId, ServerRuntimeState } from '../types/launcher';
+import type {
+  ProtectionRuleSet,
+  ServerId,
+  ServerRuntimeState,
+  UpdateProgressPayload,
+} from '../types/launcher';
+import { compareSemver } from './semver';
+
+export { compareSemver };
 
 export const BARBEL_MODS_MANIFEST_URL =
   'https://github.com/barbeldsgn/xxxOTS-Client-unofficial/releases/latest/download/mods-manifest.json';
@@ -47,8 +55,64 @@ export interface BarbelModsDiffSummary {
 export interface UpdateScopeSummary {
   hasOfficialUpdate: boolean;
   hasBarbelModsUpdate: boolean;
-  scopeLabel: string;
+  actionLabel: string;
+  scopeLabel: string | null;
   compactScope: string;
+}
+
+/**
+ * Prevents backward jumps in download progress bars during concurrent chunk/phase updates.
+ * Resets cleanly whenever the operation finishes (`!next.isBusy`) or switches to another server.
+ */
+export function mergeMonotonicProgress(
+  prev: UpdateProgressPayload,
+  next: UpdateProgressPayload
+): UpdateProgressPayload {
+  const clampedNextProgress = Number.isFinite(next.progressValue)
+    ? Math.max(0, Math.min(1, next.progressValue))
+    : 0;
+
+  if (!next.isBusy) {
+    return {
+      ...next,
+      progressValue: clampedNextProgress,
+    };
+  }
+
+  if (!prev.isBusy || prev.serverId !== next.serverId) {
+    return {
+      ...next,
+      progressValue: clampedNextProgress,
+    };
+  }
+
+  const prevProgress = Number.isFinite(prev.progressValue)
+    ? Math.max(0, Math.min(1, prev.progressValue))
+    : 0;
+  const monotonicProgress = Math.max(prevProgress, clampedNextProgress);
+
+  let monotonicDownloaded = next.downloadedBytes;
+  let effectiveTotal = next.totalBytes;
+
+  if (next.totalBytes > 0 && prev.totalBytes > 0) {
+    if (next.totalBytes === prev.totalBytes) {
+      monotonicDownloaded = Math.max(prev.downloadedBytes, next.downloadedBytes);
+    } else if (next.totalBytes < prev.totalBytes) {
+      effectiveTotal = prev.totalBytes;
+      monotonicDownloaded = Math.max(prev.downloadedBytes, next.downloadedBytes);
+    }
+  } else if (next.totalBytes === 0 && prev.totalBytes > 0) {
+    // Keep determinate bar intact during brief phase handoffs instead of flashing back to spinner
+    effectiveTotal = prev.totalBytes;
+    monotonicDownloaded = prev.downloadedBytes;
+  }
+
+  return {
+    ...next,
+    progressValue: monotonicProgress,
+    downloadedBytes: effectiveTotal > 0 ? Math.min(monotonicDownloaded, effectiveTotal) : monotonicDownloaded,
+    totalBytes: effectiveTotal,
+  };
 }
 
 function normalizePattern(raw: string): string {
@@ -243,8 +307,8 @@ export function removeBarbelModsProtectionRules(rules: ProtectionRuleSet): Prote
 }
 
 /**
- * Formats a concise human-readable Polish scope label showing WHAT will be updated
- * when pressing the main Update CTA button.
+ * Formats a concise human-readable Polish CTA label and scope subtitle showing WHAT
+ * will be downloaded or updated when pressing the main action button.
  */
 export function getUpdateScopeSummary(
   state: Pick<
@@ -258,32 +322,50 @@ export function getUpdateScopeSummary(
     | 'barbelModsStaleCount'
     | 'barbelModsRemoteVersion'
     | 'deltaFilesCount'
-  >,
+  > & {
+    barbelModsInstalledVersion?: string | null;
+    barbelModsHasFiles?: boolean;
+  },
   enableBarbelMods: boolean
 ): UpdateScopeSummary {
   const isFreshInstall = !state.hasClientFiles || !state.hasExecutable;
+
+  // Before the base game is installed, show ONLY "Pobierz grę" with no add-on / modifier clutter.
+  if (isFreshInstall) {
+    return {
+      hasOfficialUpdate: true,
+      hasBarbelModsUpdate: false,
+      actionLabel: 'Pobierz grę',
+      scopeLabel: null,
+      compactScope: 'Pliki gry',
+    };
+  }
+
   const hasOfficialUpdate =
-    isFreshInstall ||
     state.officialDeltaFilesCount > 0 ||
     (Boolean(state.remoteVersion) && state.localVersion !== state.remoteVersion);
   const hasBarbelModsUpdate =
     enableBarbelMods &&
-    (isFreshInstall || state.barbelModsDeltaFilesCount > 0 || state.barbelModsStaleCount > 0);
+    (state.barbelModsDeltaFilesCount > 0 || state.barbelModsStaleCount > 0);
+  const hasBarbelInstalled =
+    Boolean(state.barbelModsInstalledVersion?.trim()) || Boolean(state.barbelModsHasFiles);
 
   const bmVer = state.barbelModsRemoteVersion ? ` v${state.barbelModsRemoteVersion}` : '';
 
   if (hasOfficialUpdate && hasBarbelModsUpdate) {
     return {
-      hasOfficialUpdate,
-      hasBarbelModsUpdate,
-      scopeLabel: `Klient gry + BarbelMods${bmVer}`,
-      compactScope: 'Klient + BarbelMods',
+      hasOfficialUpdate: true,
+      hasBarbelModsUpdate: true,
+      actionLabel: 'Aktualizuj grę',
+      scopeLabel: `Pliki gry + BarbelMods${bmVer}`,
+      compactScope: 'Pliki gry + BarbelMods',
     };
   }
   if (hasBarbelModsUpdate) {
     return {
       hasOfficialUpdate: false,
       hasBarbelModsUpdate: true,
+      actionLabel: hasBarbelInstalled ? 'Aktualizuj BarbelMods' : 'Pobierz BarbelMods',
       scopeLabel: `BarbelMods${bmVer}`,
       compactScope: `BarbelMods${bmVer}`,
     };
@@ -291,8 +373,9 @@ export function getUpdateScopeSummary(
   return {
     hasOfficialUpdate: true,
     hasBarbelModsUpdate: false,
-    scopeLabel: isFreshInstall ? 'Pełny klient gry' : 'Klient gry',
-    compactScope: 'Klient gry',
+    actionLabel: 'Aktualizuj grę',
+    scopeLabel: 'Pliki gry',
+    compactScope: 'Pliki gry',
   };
 }
 
@@ -391,25 +474,6 @@ export function formatBarbelModsServerList(serverIds: readonly ServerId[]): stri
   return names[0] ?? 'XXXOTS';
 }
 
-export function compareSemver(a: string, b: string): number {
-  const parse = (raw: string): number[] => {
-    const clean = raw.trim().replace(/^v/i, '').split('-')[0] ?? '';
-    return clean.split('.').map((part) => {
-      const n = Number.parseInt(part, 10);
-      return Number.isFinite(n) ? n : 0;
-    });
-  };
-  const pa = parse(a);
-  const pb = parse(b);
-  const maxLen = Math.max(pa.length, pb.length, 3);
-  for (let i = 0; i < maxLen; i += 1) {
-    const va = pa[i] ?? 0;
-    const vb = pb[i] ?? 0;
-    if (va !== vb) return va > vb ? 1 : -1;
-  }
-  return 0;
-}
-
 export type BarbelModsDisplayTone = 'neutral' | 'info' | 'warning' | 'danger' | 'muted';
 
 export interface BarbelModsDisplayState {
@@ -443,9 +507,23 @@ export function resolveBarbelModsDisplay(
     | 'barbelModsStaleCount'
     | 'barbelModsError'
     | 'isChecking'
-  >,
+  > & {
+    hasClientFiles?: boolean;
+  },
   enableBarbelMods: boolean
 ): BarbelModsDisplayState {
+  // Never show BarbelMods status/rows before the base game is installed.
+  if (state.hasClientFiles === false) {
+    return {
+      visible: false,
+      versionText: 'brak',
+      lastUpdatedText: '—',
+      statusText: null,
+      tone: 'neutral',
+      tooltip: '',
+    };
+  }
+
   const installedVer = state.barbelModsInstalledVersion?.trim() || null;
   const hasInstalled = Boolean(installedVer) || Boolean(state.barbelModsHasFiles);
 

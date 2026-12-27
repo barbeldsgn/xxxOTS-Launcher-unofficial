@@ -201,6 +201,68 @@ func normalizeProtectionPattern(_ raw: String) -> String {
     return s
 }
 
+private final class ProtectionGlobRegexCache {
+    static let shared = ProtectionGlobRegexCache()
+    private let lock = NSLock()
+    private var cache: [String: NSRegularExpression] = [:]
+    private let maxEntries = 512
+
+    private init() {}
+
+    func regex(forNormalizedPattern normPat: String) -> NSRegularExpression? {
+        lock.lock()
+        if let cached = cache[normPat] {
+            lock.unlock()
+            return cached
+        }
+        lock.unlock()
+
+        var regexStr = "^"
+        let chars = Array(normPat)
+        var i = 0
+        while i < chars.count {
+            let ch = chars[i]
+            if ch == "*" {
+                if i + 1 < chars.count && chars[i + 1] == "*" {
+                    if i + 2 < chars.count && chars[i + 2] == "/" {
+                        regexStr += "(?:.*/)?"
+                        i += 3
+                        continue
+                    } else {
+                        regexStr += ".*"
+                        i += 2
+                        continue
+                    }
+                } else {
+                    regexStr += "[^/]*"
+                    i += 1
+                    continue
+                }
+            } else if ch == "?" {
+                regexStr += "[^/]"
+                i += 1
+                continue
+            } else {
+                regexStr += NSRegularExpression.escapedPattern(for: String(ch))
+                i += 1
+            }
+        }
+        regexStr += "(?:/.*)?$"
+
+        guard let rx = try? NSRegularExpression(pattern: regexStr, options: [.caseInsensitive]) else {
+            return nil
+        }
+
+        lock.lock()
+        if cache.count >= maxEntries {
+            cache.removeAll(keepingCapacity: true)
+        }
+        cache[normPat] = rx
+        lock.unlock()
+        return rx
+    }
+}
+
 func matchesProtectionGlob(_ relPath: String, pattern rawPattern: String) -> Bool {
     let normPath = normalizeProtectionPattern(relPath).lowercased()
     let normPat = normalizeProtectionPattern(rawPattern).lowercased()
@@ -210,39 +272,7 @@ func matchesProtectionGlob(_ relPath: String, pattern rawPattern: String) -> Boo
         return true
     }
 
-    var regexStr = "^"
-    let chars = Array(normPat)
-    var i = 0
-    while i < chars.count {
-        let ch = chars[i]
-        if ch == "*" {
-            if i + 1 < chars.count && chars[i + 1] == "*" {
-                if i + 2 < chars.count && chars[i + 2] == "/" {
-                    regexStr += "(?:.*/)?"
-                    i += 3
-                    continue
-                } else {
-                    regexStr += ".*"
-                    i += 2
-                    continue
-                }
-            } else {
-                regexStr += "[^/]*"
-                i += 1
-                continue
-            }
-        } else if ch == "?" {
-            regexStr += "[^/]"
-            i += 1
-            continue
-        } else {
-            regexStr += NSRegularExpression.escapedPattern(for: String(ch))
-            i += 1
-        }
-    }
-    regexStr += "(?:/.*)?$"
-
-    guard let rx = try? NSRegularExpression(pattern: regexStr, options: [.caseInsensitive]) else {
+    guard let rx = ProtectionGlobRegexCache.shared.regex(forNormalizedPattern: normPat) else {
         return false
     }
     let range = NSRange(normPath.startIndex..<normPath.endIndex, in: normPath)
