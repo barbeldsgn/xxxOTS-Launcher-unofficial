@@ -17,9 +17,15 @@ enum Tuning {
     static let userAgent: String = "XXXOTS-Mac-Launcher/\(launcherAppVersion)"
     static let launcherManifestURL = "https://github.com/barbeldsgn/xxxOTS-Launcher-unofficial/releases/latest/download/launcher-manifest.json"
     static let launcherReleasesURL = "https://github.com/barbeldsgn/xxxOTS-Launcher-unofficial/releases"
+    static let allowedLauncherUpdateURLPrefixes: [String] = [
+        "https://github.com/barbeldsgn/xxxOTS-Launcher-unofficial/releases/download/"
+    ]
+    /// Powód nieudanej podmiany launchera, zapisywany przez skrypt i pokazywany po starcie.
+    static let selfUpdateErrorFileName = "launcher_update_error.txt"
     static let maxLauncherManifestBytes: Int64 = 1_048_576
     static let maxLauncherZipBytes: Int64 = 536_870_912
     static let startupCheckTimeout: TimeInterval = 5.0
+    static let terminationWaitLimit: TimeInterval = 20.0
     static let offlineRetryInterval: TimeInterval = 4.0
     static let celebrationDuration: TimeInterval = 1.65
     static let minSelfUpdateStageDuration: TimeInterval = 0.35

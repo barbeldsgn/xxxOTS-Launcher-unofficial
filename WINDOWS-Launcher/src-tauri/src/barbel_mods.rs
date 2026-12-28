@@ -6,17 +6,24 @@ use chrono::Local;
 use reqwest::header::USER_AGENT;
 use reqwest::Client;
 use serde::{Deserialize, Serialize};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use tokio::sync::Semaphore;
+use walkdir::WalkDir;
 
 pub const BARBEL_MODS_MANIFEST_URL: &str =
     "https://github.com/barbeldsgn/xxxOTS-Client-unofficial/releases/latest/download/mods-manifest.json";
 pub const BARBEL_MODS_MAX_CONCURRENT: usize = 6;
+/// Folder obok launchera na kopie własnych plików. Celowo poza `mods/`, bo klient gry
+/// wczytałby stamtąd zdublowane moduły.
+pub const BARBEL_BACKUP_DIR: &str = "barbel_mods_backup";
+const USER_OWNED_PREFIX: &str = "mods/barbel_mods/barbel_wiki/custom/";
+const XXXOTSRC_REL_PATH: &str = "mods/xxxotsrc.lua";
+const MANIFEST_TIMEOUT_SECS: u64 = 20;
 const MAX_BARBEL_MANIFEST_BYTES: u64 = 4 * 1024 * 1024;
 const MAX_BARBEL_FILE_BYTES: u64 = 32 * 1024 * 1024;
 pub const ALLOWED_BARBEL_URL_PREFIXES: [&str; 2] = [
@@ -61,6 +68,18 @@ pub struct BarbelModsLocalState {
     pub updated_at: Option<String>,
     #[serde(default)]
     pub managed_paths: Vec<String>,
+    /// SHA-256 plików w postaci, w jakiej zapisał je launcher (klucz: ścieżka małymi literami).
+    /// Inna suma na dysku oznacza, że plik zmienił użytkownik.
+    #[serde(default)]
+    pub installed_hashes: HashMap<String, String>,
+}
+
+impl BarbelModsLocalState {
+    fn installed_hash(&self, rel_path: &str) -> Option<&str> {
+        self.installed_hashes
+            .get(&rel_path.to_ascii_lowercase())
+            .map(String::as_str)
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -68,6 +87,17 @@ pub struct BarbelModsDiffResult {
     pub needed: Vec<(String, BarbelModsFileEntry)>,
     pub stale_paths: Vec<String>,
     pub download_bytes: u64,
+    /// Pliki zmienione lokalnie, które trzeba skopiować przed nadpisaniem lub usunięciem.
+    pub backup_paths: Vec<String>,
+    /// Pliki użytkownika z `barbel_wiki/custom/`, które zostają bez zmian.
+    pub kept_user_paths: Vec<String>,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct BarbelCleanupOutcome {
+    pub removed: Vec<String>,
+    pub backed_up_files: usize,
+    pub backup_dir: Option<PathBuf>,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -75,6 +105,9 @@ pub struct BarbelModsSyncStats {
     pub written_files: usize,
     pub removed_files: usize,
     pub downloaded_bytes: u64,
+    pub kept_user_files: Vec<String>,
+    pub backed_up_files: Vec<String>,
+    pub backup_dir: Option<PathBuf>,
 }
 
 pub fn state_file_name(server_id: &str) -> String {
@@ -159,6 +192,55 @@ pub fn is_allowed_barbel_url(url: &str) -> bool {
         .any(|prefix| trimmed.starts_with(prefix) && trimmed.len() > prefix.len())
 }
 
+/// Pliki, które użytkownik edytuje sam: launcher pobiera tylko brakujące i nigdy nie nadpisuje
+/// ich, jeśli zostały zmienione.
+pub fn is_user_owned_barbel_path(rel_path: &str) -> bool {
+    rel_path.to_ascii_lowercase().starts_with(USER_OWNED_PREFIX)
+}
+
+fn is_same_as_installed(
+    local_state: Option<&BarbelModsLocalState>,
+    rel_path: &str,
+    actual_sha: &str,
+) -> bool {
+    local_state
+        .and_then(|s| s.installed_hash(rel_path))
+        .map(|h| h.eq_ignore_ascii_case(actual_sha))
+        .unwrap_or(false)
+}
+
+fn new_backup_dir(portable_root: &Path, server_id: &str) -> PathBuf {
+    portable_root
+        .join(BARBEL_BACKUP_DIR)
+        .join(if server_id == "ultra" { "ultra" } else { "long" })
+        .join(Local::now().format("%Y-%m-%d_%H-%M-%S-%3f").to_string())
+}
+
+/// Kopiuje wskazane pliki klienta do folderu kopii. Zwraca ścieżkę kopii albo `None`, gdy nie
+/// było czego kopiować. Każdy błąd przerywa operację, zanim cokolwiek zostanie nadpisane.
+fn backup_client_files(
+    dest_root: &Path,
+    portable_root: &Path,
+    server_id: &str,
+    rel_paths: &[String],
+) -> Result<Option<PathBuf>, String> {
+    if rel_paths.is_empty() {
+        return Ok(None);
+    }
+    let backup_dir = new_backup_dir(portable_root, server_id);
+    for rel in rel_paths {
+        let source = join_safe_path(dest_root, rel)?;
+        let target = join_safe_path(&backup_dir, rel)?;
+        if let Some(parent) = target.parent() {
+            fs::create_dir_all(parent)
+                .map_err(|e| format!("Nie można utworzyć folderu kopii zapasowej: {}", e))?;
+        }
+        fs::copy(&source, &target)
+            .map_err(|e| format!("Nie można zrobić kopii zapasowej pliku {}: {}", rel, e))?;
+    }
+    Ok(Some(backup_dir))
+}
+
 fn is_valid_sha256_hex(s: &str) -> bool {
     s.len() == 64 && s.bytes().all(|b| b.is_ascii_hexdigit())
 }
@@ -168,6 +250,7 @@ pub async fn fetch_barbel_mods_manifest(client: &Client) -> Result<BarbelModsMan
         .get(BARBEL_MODS_MANIFEST_URL)
         .header(USER_AGENT, launcher_user_agent())
         .header("Cache-Control", "no-cache")
+        .timeout(Duration::from_secs(MANIFEST_TIMEOUT_SECS))
         .send()
         .await
         .map_err(|e| format!("Błąd pobierania mods-manifest.json: {}", e))?;
@@ -240,6 +323,8 @@ pub fn compute_barbel_mods_diff(
     let mut needed: Vec<(String, BarbelModsFileEntry)> = Vec::new();
     let mut download_bytes: u64 = 0;
     let mut active_lower: HashSet<String> = HashSet::with_capacity(manifest.files.len());
+    let mut backup_paths = Vec::new();
+    let mut kept_user_paths = Vec::new();
 
     for entry in &manifest.files {
         if cancel.load(Ordering::Relaxed) {
@@ -247,6 +332,8 @@ pub fn compute_barbel_mods_diff(
                 needed: Vec::new(),
                 stale_paths: Vec::new(),
                 download_bytes: 0,
+                backup_paths: Vec::new(),
+                kept_user_paths: Vec::new(),
             };
         }
 
@@ -263,23 +350,23 @@ pub fn compute_barbel_mods_diff(
             Err(_) => continue,
         };
 
-        let mut up_to_date = false;
         if target.is_file() {
-            if let Ok(meta) = fs::metadata(&target) {
-                if meta.len() == entry.size {
-                    if let Ok(actual_sha) = sha256_file(&target) {
-                        if actual_sha.eq_ignore_ascii_case(&entry.sha256) {
-                            up_to_date = true;
-                        }
-                    }
+            // Pusta suma = plik istnieje, ale nie dał się odczytać; traktujemy go jak zmieniony.
+            let actual_sha = sha256_file(&target).unwrap_or_default();
+            if actual_sha.eq_ignore_ascii_case(&entry.sha256) {
+                continue;
+            }
+            if !is_same_as_installed(local_state, &rel_path, &actual_sha) {
+                if is_user_owned_barbel_path(&rel_path) {
+                    kept_user_paths.push(rel_path);
+                    continue;
                 }
+                backup_paths.push(rel_path.clone());
             }
         }
 
-        if !up_to_date {
-            download_bytes = download_bytes.saturating_add(entry.size);
-            needed.push((rel_path, entry.clone()));
-        }
+        download_bytes = download_bytes.saturating_add(entry.size);
+        needed.push((rel_path, entry.clone()));
     }
 
     let mut stale_paths = Vec::new();
@@ -291,6 +378,13 @@ pub fn compute_barbel_mods_diff(
             if !active_lower.contains(&prev_rel.to_ascii_lowercase()) {
                 if let Ok(target) = join_safe_path(dest_root, &prev_rel) {
                     if target.is_file() {
+                        let actual_sha = sha256_file(&target).unwrap_or_default();
+                        if !is_same_as_installed(local_state, &prev_rel, &actual_sha) {
+                            if is_user_owned_barbel_path(&prev_rel) {
+                                continue;
+                            }
+                            backup_paths.push(prev_rel.clone());
+                        }
                         stale_paths.push(prev_rel);
                     }
                 }
@@ -302,6 +396,8 @@ pub fn compute_barbel_mods_diff(
         needed,
         stale_paths,
         download_bytes,
+        backup_paths,
+        kept_user_paths,
     }
 }
 
@@ -473,6 +569,8 @@ pub async fn run_barbel_mods_sync<P>(
     client: &Client,
     manifest: &BarbelModsManifestJson,
     dest_root: &Path,
+    portable_root: &Path,
+    server_id: &str,
     local_state: Option<&BarbelModsLocalState>,
     cancel: Arc<AtomicBool>,
     on_progress: P,
@@ -506,6 +604,16 @@ where
     if cancel.load(Ordering::Relaxed) {
         return Err("CANCELLED".to_string());
     }
+
+    let backup_dir = {
+        let dest_c = dest_root.to_path_buf();
+        let root_c = portable_root.to_path_buf();
+        let sid_c = server_id.to_string();
+        let paths_c = diff.backup_paths.clone();
+        tokio::task::spawn_blocking(move || backup_client_files(&dest_c, &root_c, &sid_c, &paths_c))
+            .await
+            .map_err(|e| format!("Błąd wątku kopii zapasowej: {}", e))??
+    };
 
     let total_files = diff.needed.len();
     let total_bytes = diff.download_bytes;
@@ -734,12 +842,32 @@ where
     managed_paths.sort();
     managed_paths.dedup();
 
+    let kept_lower: HashSet<String> = diff
+        .kept_user_paths
+        .iter()
+        .map(|p| p.to_ascii_lowercase())
+        .collect();
+    let mut installed_hashes = HashMap::with_capacity(manifest.files.len());
+    for entry in &manifest.files {
+        let Some(key) =
+            normalize_barbel_mods_rel_path(&entry.path).map(|p| p.to_ascii_lowercase())
+        else {
+            continue;
+        };
+        if !kept_lower.contains(&key) {
+            installed_hashes.insert(key, entry.sha256.to_ascii_lowercase());
+        } else if let Some(prev) = local_state.and_then(|s| s.installed_hash(&key)) {
+            installed_hashes.insert(key, prev.to_string());
+        }
+    }
+
     let next_state = BarbelModsLocalState {
         version: manifest.version.clone(),
         tag: manifest.tag.clone(),
         wiki_generated: manifest.wiki_generated.clone(),
         updated_at: Some(Local::now().format("%Y-%m-%d %H:%M").to_string()),
         managed_paths,
+        installed_hashes,
     };
 
     Ok((
@@ -747,6 +875,9 @@ where
             written_files: total_files,
             removed_files,
             downloaded_bytes: total_bytes,
+            kept_user_files: diff.kept_user_paths,
+            backed_up_files: diff.backup_paths,
+            backup_dir,
         },
         next_state,
     ))
@@ -773,18 +904,72 @@ pub fn has_barbel_mods_installed_files(
         || portable_root.join(state_file_name(server_id)).exists()
 }
 
+/// Wybiera pliki, których launcher sam nie zainstalował lub które użytkownik zmienił.
+fn collect_user_modified_files(
+    dest_root: &Path,
+    local_state: Option<&BarbelModsLocalState>,
+) -> Vec<String> {
+    let managed: HashSet<String> = local_state
+        .map(|s| {
+            s.managed_paths
+                .iter()
+                .filter_map(|p| normalize_barbel_mods_rel_path(p))
+                .map(|p| p.to_ascii_lowercase())
+                .collect()
+        })
+        .unwrap_or_default();
+
+    let mut candidates = Vec::new();
+    for entry in WalkDir::new(dest_root.join("mods").join("barbel_mods"))
+        .into_iter()
+        .filter_map(|e| e.ok())
+        .filter(|e| e.file_type().is_file())
+    {
+        if let Ok(rel) = entry.path().strip_prefix(dest_root) {
+            candidates.push(rel.to_string_lossy().replace('\\', "/"));
+        }
+    }
+    if dest_root.join("mods").join("xxxotsrc.lua").is_file() {
+        candidates.push(XXXOTSRC_REL_PATH.to_string());
+    }
+
+    candidates.retain(|rel| {
+        let recorded = local_state.and_then(|s| s.installed_hash(rel));
+        match recorded {
+            Some(expected) => sha256_file(&dest_root.join(rel))
+                .map(|sha| !sha.eq_ignore_ascii_case(expected))
+                .unwrap_or(true),
+            // Stan zapisany przez starszy launcher nie zna sum: kopiujemy to, co mogło być zmienione.
+            None => {
+                is_user_owned_barbel_path(rel)
+                    || rel == XXXOTSRC_REL_PATH
+                    || !managed.contains(&rel.to_ascii_lowercase())
+            }
+        }
+    });
+    candidates
+}
+
 /// Removes `mods/barbel_mods/`, local BarbelMods state metadata, and (only when `remove_xxxotsrc`
-/// is true) `mods/xxxotsrc.lua` for a single server folder without touching player configs or other mods.
+/// is true) `mods/xxxotsrc.lua` for a single server folder without touching player configs or other
+/// mods. Files added or edited by the player are first copied to `barbel_mods_backup/`.
 pub fn cleanup_barbel_mods_for_server(
     dest_root: &Path,
     portable_root: &Path,
     server_id: &str,
     remove_xxxotsrc: bool,
-) -> Result<Vec<String>, String> {
-    let mut removed = Vec::new();
+) -> Result<BarbelCleanupOutcome, String> {
+    let mut outcome = BarbelCleanupOutcome::default();
     let mods_dir = dest_root.join("mods");
-
     let barbel_dir: PathBuf = mods_dir.join("barbel_mods");
+
+    if has_barbel_mods_installed_files(dest_root, portable_root, server_id) {
+        let local_state = load_local_barbel_state(portable_root, server_id);
+        let to_backup = collect_user_modified_files(dest_root, local_state.as_ref());
+        outcome.backup_dir = backup_client_files(dest_root, portable_root, server_id, &to_backup)?;
+        outcome.backed_up_files = to_backup.len();
+    }
+
     if barbel_dir.exists() {
         fs::remove_dir_all(&barbel_dir).map_err(|e| {
             format!(
@@ -793,7 +978,7 @@ pub fn cleanup_barbel_mods_for_server(
                 e
             )
         })?;
-        removed.push("mods/barbel_mods".to_string());
+        outcome.removed.push("mods/barbel_mods".to_string());
     }
 
     if remove_xxxotsrc {
@@ -802,15 +987,15 @@ pub fn cleanup_barbel_mods_for_server(
             fs::remove_file(&rc_file).map_err(|e| {
                 format!("Nie udało się usunąć pliku {}: {}", rc_file.display(), e)
             })?;
-            removed.push("mods/xxxotsrc.lua".to_string());
+            outcome.removed.push(XXXOTSRC_REL_PATH.to_string());
         }
     }
 
     if remove_local_barbel_state(portable_root, server_id) {
-        removed.push(state_file_name(server_id));
+        outcome.removed.push(state_file_name(server_id));
     }
 
-    Ok(removed)
+    Ok(outcome)
 }
 
 #[cfg(test)]
@@ -876,5 +1061,144 @@ mod tests {
         assert!(has_barbel_mods_artifacts(&client_dir, &base, "long"));
 
         let _ = fs::remove_dir_all(&base);
+    }
+
+    const CUSTOM_MANIFEST: &str = "mods/barbel_mods/barbel_wiki/custom/custom_manifest.lua";
+    const LOADER: &str = "mods/barbel_mods/loader.lua";
+
+    fn put(root: &Path, rel: &str, data: &str) {
+        let path = root.join(rel);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, data).unwrap();
+    }
+
+    fn manifest_of(files: &[(&str, &str)]) -> BarbelModsManifestJson {
+        BarbelModsManifestJson {
+            version: "2.0.0".to_string(),
+            tag: None,
+            wiki_generated: None,
+            file_count: None,
+            total_size: None,
+            files: files
+                .iter()
+                .map(|(path, data)| BarbelModsFileEntry {
+                    path: path.to_string(),
+                    sha256: sha256_bytes(data.as_bytes()),
+                    size: data.len() as u64,
+                    url: format!("{}v2/{}", ALLOWED_BARBEL_URL_PREFIXES[0], path),
+                })
+                .collect(),
+        }
+    }
+
+    fn state_of(files: &[(&str, &str)]) -> BarbelModsLocalState {
+        BarbelModsLocalState {
+            version: "1.0.0".to_string(),
+            managed_paths: files.iter().map(|(p, _)| p.to_string()).collect(),
+            installed_hashes: files
+                .iter()
+                .map(|(p, d)| (p.to_ascii_lowercase(), sha256_bytes(d.as_bytes())))
+                .collect(),
+            ..Default::default()
+        }
+    }
+
+    fn temp_base() -> (PathBuf, PathBuf) {
+        let base = std::env::temp_dir().join(format!("xxxots_bm_{}", uuid::Uuid::new_v4()));
+        let client = base.join("XXXOTS-OTClient");
+        fs::create_dir_all(&client).unwrap();
+        (base, client)
+    }
+
+    #[test]
+    fn edited_custom_files_are_kept_and_do_not_require_update() {
+        let (base, client) = temp_base();
+        put(&client, CUSTOM_MANIFEST, "moja baza");
+        put(&client, LOADER, "v2");
+        let cancel = AtomicBool::new(false);
+        let manifest = manifest_of(&[(CUSTOM_MANIFEST, "z serwera"), (LOADER, "v2")]);
+
+        for state in [None, Some(state_of(&[(CUSTOM_MANIFEST, "stara wersja")]))] {
+            let diff = compute_barbel_mods_diff(&manifest, &client, state.as_ref(), &cancel);
+            assert!(diff.needed.is_empty());
+            assert!(diff.backup_paths.is_empty());
+            assert_eq!(diff.kept_user_paths, vec![CUSTOM_MANIFEST]);
+        }
+
+        // Brakujący plik jest pobierany, a nietknięty przez użytkownika dostaje nową wersję.
+        fs::remove_file(client.join(CUSTOM_MANIFEST)).unwrap();
+        let diff = compute_barbel_mods_diff(&manifest, &client, None, &cancel);
+        assert_eq!(diff.needed.len(), 1);
+        put(&client, CUSTOM_MANIFEST, "v1");
+        let state = state_of(&[(CUSTOM_MANIFEST, "v1")]);
+        let diff = compute_barbel_mods_diff(&manifest, &client, Some(&state), &cancel);
+        assert_eq!(diff.needed.len(), 1);
+        assert!(diff.kept_user_paths.is_empty());
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn stale_custom_files_edited_by_user_are_not_removed() {
+        let (base, client) = temp_base();
+        put(&client, CUSTOM_MANIFEST, "moja baza");
+        put(&client, LOADER, "zmieniony");
+        let state = state_of(&[(CUSTOM_MANIFEST, "v1"), (LOADER, "v1")]);
+        let diff = compute_barbel_mods_diff(
+            &manifest_of(&[]),
+            &client,
+            Some(&state),
+            &AtomicBool::new(false),
+        );
+        assert_eq!(diff.stale_paths, vec![LOADER]);
+        assert_eq!(diff.backup_paths, vec![LOADER]);
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn locally_modified_files_are_backed_up_before_overwrite() {
+        let (base, client) = temp_base();
+        put(&client, LOADER, "moje zmiany");
+        put(&client, "mods/xxxotsrc.lua", "v1");
+        let state = state_of(&[(LOADER, "v1"), ("mods/xxxotsrc.lua", "v1")]);
+        let manifest = manifest_of(&[(LOADER, "v2"), ("mods/xxxotsrc.lua", "v2")]);
+        let diff =
+            compute_barbel_mods_diff(&manifest, &client, Some(&state), &AtomicBool::new(false));
+        assert_eq!(diff.needed.len(), 2);
+        assert_eq!(diff.backup_paths, vec![LOADER]);
+
+        let dir = backup_client_files(&client, &base, "long", &diff.backup_paths)
+            .unwrap()
+            .unwrap();
+        assert_eq!(fs::read_to_string(dir.join(LOADER)).unwrap(), "moje zmiany");
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn cleanup_moves_user_files_to_backup() {
+        let (base, client) = temp_base();
+        let own_db = "mods/barbel_mods/barbel_wiki/custom/moja-baza.lua";
+        put(&client, CUSTOM_MANIFEST, "moja baza");
+        put(&client, own_db, "dane");
+        put(&client, LOADER, "v1");
+        put(&client, "mods/xxxotsrc.lua", "v1");
+        let files = [(CUSTOM_MANIFEST, "v1"), (LOADER, "v1"), ("mods/xxxotsrc.lua", "v1")];
+        save_local_barbel_state(&base, "long", &state_of(&files)).unwrap();
+
+        let outcome = cleanup_barbel_mods_for_server(&client, &base, "long", true).unwrap();
+        let dir = outcome.backup_dir.unwrap();
+        assert_eq!(outcome.backed_up_files, 2);
+        assert_eq!(fs::read_to_string(dir.join(CUSTOM_MANIFEST)).unwrap(), "moja baza");
+        assert_eq!(fs::read_to_string(dir.join(own_db)).unwrap(), "dane");
+        assert!(!dir.join(LOADER).exists());
+        assert!(!client.join("mods/barbel_mods").exists());
+        assert!(!client.join("mods/xxxotsrc.lua").exists());
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn state_written_by_older_launcher_still_loads() {
+        let old = r#"{"version":"1.0.0","managedPaths":["mods/barbel_mods/loader.lua"]}"#;
+        let state: BarbelModsLocalState = serde_json::from_str(old).unwrap();
+        assert!(state.installed_hashes.is_empty());
     }
 }

@@ -1,6 +1,8 @@
 use crate::models::{LauncherManifestJson, LauncherUpdateInfo, PROFILES};
 use crate::updater::{launcher_user_agent, sha256_bytes, sha256_file};
 use crate::windows_ops::is_dir_writable;
+#[cfg(any(target_os = "windows", test))]
+use crate::windows_ops::ps_single_quote;
 use reqwest::header::USER_AGENT;
 use reqwest::Client;
 use sha2::{Digest, Sha256};
@@ -255,6 +257,7 @@ pub async fn check_for_launcher_update_status(
         can_write,
         download_bytes,
         exe_size,
+        install_failed_before: false,
     }))
 }
 
@@ -683,13 +686,77 @@ where
     Ok((current_exe, new_exe, false))
 }
 
-#[cfg(target_os = "windows")]
-fn ps_single_quote(path: &Path) -> String {
-    let raw = path
-        .to_string_lossy()
-        .trim_start_matches(r"\\?\")
-        .replace('\'', "''");
-    format!("'{}'", raw)
+/// Skrypt podmiany launchera. Zasada: `.old` i `.new` wolno usunąć tylko wtedy, gdy docelowy
+/// `.exe` istnieje, żeby po żadnym błędzie nie zostać bez launchera.
+#[cfg(any(target_os = "windows", test))]
+fn build_self_replace_script(
+    old_pid: u32,
+    current_exe: &Path,
+    new_exe: &Path,
+    old_exe: &Path,
+    work_dir: &Path,
+) -> String {
+    let body = format!(
+        r#"$ErrorActionPreference = 'Stop'
+$oldPid = {old_pid}
+$targetExe = {target_exe}
+$newExe = {new_exe}
+$oldExe = {old_exe}
+$workDir = {work_dir}
+
+for ($i = 0; $i -lt 150; $i++) {{
+  if (-not (Get-Process -Id $oldPid -ErrorAction SilentlyContinue)) {{ break }}
+  Start-Sleep -Milliseconds 200
+}}
+Start-Sleep -Milliseconds 250
+
+function Restore-Target {{
+  foreach ($source in @($oldExe, $newExe)) {{
+    if (Test-Path -LiteralPath $targetExe) {{ return }}
+    if (Test-Path -LiteralPath $source) {{
+      Move-Item -LiteralPath $source -Destination $targetExe -Force -ErrorAction SilentlyContinue
+    }}
+  }}
+}}
+
+$swapped = $false
+for ($attempt = 0; $attempt -lt 40; $attempt++) {{
+  try {{
+    if (Test-Path -LiteralPath $targetExe) {{
+      if (Test-Path -LiteralPath $oldExe) {{
+        Remove-Item -LiteralPath $oldExe -Force -ErrorAction SilentlyContinue
+      }}
+      Move-Item -LiteralPath $targetExe -Destination $oldExe -Force
+    }}
+    Move-Item -LiteralPath $newExe -Destination $targetExe -Force
+    $swapped = $true
+    break
+  }} catch {{
+    if ((Test-Path -LiteralPath $oldExe) -and (-not (Test-Path -LiteralPath $targetExe))) {{
+      Move-Item -LiteralPath $oldExe -Destination $targetExe -Force -ErrorAction SilentlyContinue
+    }}
+    Start-Sleep -Milliseconds 250
+  }}
+}}
+
+if (-not $swapped) {{ Restore-Target }}
+
+if (Test-Path -LiteralPath $targetExe) {{
+  Remove-Item -LiteralPath $oldExe -Force -ErrorAction SilentlyContinue
+  Remove-Item -LiteralPath $newExe -Force -ErrorAction SilentlyContinue
+  Start-Process -FilePath $targetExe -WorkingDirectory $workDir
+}}
+
+Remove-Item -LiteralPath $PSCommandPath -Force -ErrorAction SilentlyContinue
+"#,
+        old_pid = old_pid,
+        target_exe = ps_single_quote(current_exe),
+        new_exe = ps_single_quote(new_exe),
+        old_exe = ps_single_quote(old_exe),
+        work_dir = ps_single_quote(work_dir),
+    );
+    // Prefix UTF-8 BOM so Windows PowerShell 5.1 preserves Polish/Unicode paths reliably.
+    format!("\u{FEFF}{}", body.replace("\r\n", "\n").replace('\n', "\r\n"))
 }
 
 /// Spawns a detached hidden PowerShell helper in `%TEMP%` that waits for this process PID to exit,
@@ -718,62 +785,7 @@ pub fn spawn_windows_self_replace_and_relaunch(
         let script_path =
             std::env::temp_dir().join(format!("xxxots_self_update_{}.ps1", Uuid::new_v4()));
 
-        // Prefix UTF-8 BOM so Windows PowerShell 5.1 preserves Polish/Unicode paths reliably.
-        let ps_body = format!(
-            "\u{FEFF}$ErrorActionPreference = 'Stop'\r\n\
-$oldPid = {old_pid}\r\n\
-$targetExe = {target_exe}\r\n\
-$newExe = {new_exe}\r\n\
-$oldExe = {old_exe}\r\n\
-$workDir = {work_dir}\r\n\
-\r\n\
-for ($i = 0; $i -lt 150; $i++) {{\r\n\
-  if (-not (Get-Process -Id $oldPid -ErrorAction SilentlyContinue)) {{ break }}\r\n\
-  Start-Sleep -Milliseconds 200\r\n\
-}}\r\n\
-Start-Sleep -Milliseconds 250\r\n\
-\r\n\
-$swapped = $false\r\n\
-for ($attempt = 0; $attempt -lt 40; $attempt++) {{\r\n\
-  try {{\r\n\
-    if (Test-Path -LiteralPath $oldExe) {{\r\n\
-      Remove-Item -LiteralPath $oldExe -Force -ErrorAction SilentlyContinue\r\n\
-    }}\r\n\
-    if (Test-Path -LiteralPath $targetExe) {{\r\n\
-      Move-Item -LiteralPath $targetExe -Destination $oldExe -Force\r\n\
-    }}\r\n\
-    try {{\r\n\
-      Move-Item -LiteralPath $newExe -Destination $targetExe -Force\r\n\
-      $swapped = $true\r\n\
-      break\r\n\
-    }} catch {{\r\n\
-      if ((Test-Path -LiteralPath $oldExe) -and (-not (Test-Path -LiteralPath $targetExe))) {{\r\n\
-        Move-Item -LiteralPath $oldExe -Destination $targetExe -Force -ErrorAction SilentlyContinue\r\n\
-      }}\r\n\
-      Start-Sleep -Milliseconds 250\r\n\
-    }}\r\n\
-  }} catch {{\r\n\
-    Start-Sleep -Milliseconds 250\r\n\
-  }}\r\n\
-}}\r\n\
-\r\n\
-if ($swapped) {{\r\n\
-  Remove-Item -LiteralPath $oldExe -Force -ErrorAction SilentlyContinue\r\n\
-}} else {{\r\n\
-  Remove-Item -LiteralPath $newExe -Force -ErrorAction SilentlyContinue\r\n\
-}}\r\n\
-\r\n\
-if (Test-Path -LiteralPath $targetExe) {{\r\n\
-  Start-Process -FilePath $targetExe -WorkingDirectory $workDir\r\n\
-}}\r\n\
-\r\n\
-Remove-Item -LiteralPath $PSCommandPath -Force -ErrorAction SilentlyContinue\r\n",
-            old_pid = old_pid,
-            target_exe = ps_single_quote(current_exe),
-            new_exe = ps_single_quote(new_exe),
-            old_exe = ps_single_quote(&old_exe),
-            work_dir = ps_single_quote(work_dir),
-        );
+        let ps_body = build_self_replace_script(old_pid, current_exe, new_exe, &old_exe, work_dir);
 
         fs::write(&script_path, ps_body.as_bytes())
             .map_err(|e| format!("Nie można zapisać skryptu podmiany w TEMP: {}", e))?;
@@ -827,5 +839,27 @@ mod tests {
         assert!(validate_https_url("https://github.com/barbeldsgn/xxxOTS-Launcher-unofficial/a b.exe").is_err());
         assert!(validate_sha256_hex("e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"));
         assert!(!validate_sha256_hex("short"));
+    }
+
+    #[test]
+    fn self_replace_script_keeps_a_working_exe_on_failure() {
+        let dir = Path::new("/Gry/Gracz’s");
+        let script = build_self_replace_script(
+            7,
+            &dir.join("L.exe"),
+            &dir.join("L.exe.new"),
+            &dir.join("L.exe.old"),
+            dir,
+        );
+        assert!(script.starts_with('\u{FEFF}'));
+        assert!(script.contains("$oldPid = 7\r\n"));
+        assert!(script.contains("Gracz’’s"));
+        assert!(!script.contains("{{"));
+
+        // Sprzątanie `.old`/`.new` na końcu odbywa się dopiero po sprawdzeniu docelowego pliku.
+        let tail = &script[script.find("{ Restore-Target }").unwrap()..];
+        let guard = tail.find("if (Test-Path -LiteralPath $targetExe)").unwrap();
+        assert!(guard < tail.find("Remove-Item -LiteralPath $oldExe").unwrap());
+        assert!(guard < tail.find("Remove-Item -LiteralPath $newExe").unwrap());
     }
 }

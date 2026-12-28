@@ -141,6 +141,16 @@ export interface ProtectionState {
   local: ProtectionRuleSet;
   localFilePath: string;
   portableRoot: string;
+  /** Powód, dla którego pliku reguł nie dało się wczytać (wtedy `local` to reguły domyślne). */
+  loadError?: string | null;
+}
+
+/** Prośba backendu o zgodę na usunięcie podejrzanie dużej liczby plików. */
+export interface RemovalConfirmationRequest {
+  serverId: ServerId;
+  repair: boolean;
+  count: number;
+  sample: string[];
 }
 
 export interface DisableBarbelModsResult {
@@ -148,6 +158,7 @@ export interface DisableBarbelModsResult {
   removedItems: string[];
   restoredBaselineFiles: number;
   warnings?: string[];
+  notices?: string[];
 }
 
 export function normalizeProtectionPattern(raw: string): string {
@@ -282,6 +293,8 @@ export interface LauncherUpdateInfo {
   willUseDelta: boolean;
   canWrite: boolean;
   downloadBytes: number;
+  /** Poprzednia próba instalacji tej wersji się nie powiodła — nie instalujemy jej sami. */
+  installFailedBefore?: boolean;
 }
 
 export interface StartupCheckResult {

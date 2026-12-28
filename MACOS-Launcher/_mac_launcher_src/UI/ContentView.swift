@@ -14,6 +14,7 @@ struct ContentView: View {
     @State private var settingsThemeId: String = "long"
     @State private var showDiscardOptionsAlert = false
     @State private var pendingRepairProfileAfterDiscard: ServerProfile? = nil
+    @State private var pendingVerifyProfileAfterDiscard: ServerProfile? = nil
     @State private var updatePillPulse = false
     @State private var renderedSingleMode: Bool = false
     @State private var renderedSingleServerId: String = "long"
@@ -155,6 +156,7 @@ struct ContentView: View {
 
     private func openOptions(animated: Bool) {
         model.refreshConnectedScreens()
+        model.reloadProtectionRules()
         optionsDraft = model.appOptions
         protectionDraft = model.localProtection
         settingsThemeId = model.selectedId
@@ -187,14 +189,23 @@ struct ContentView: View {
             pendingBarbelDisableServers = disabledServers
             return false
         }
-        var rulesToSave = protectionDraft
+        // Uwzględnij zmiany zrobione w międzyczasie w zewnętrznym edytorze
+        let knownRules = model.localProtection
+        model.reloadProtectionRules()
+        var rulesToSave = model.localProtection.applyingEdits(base: knownRules, edited: protectionDraft)
         if !enabledServers.isEmpty {
             rulesToSave = rulesToSave.ensuringBarbelModsRules()
         }
         let hadUnsavedChanges = (optionsDraft != model.appOptions) || !rulesToSave.matchesSemantically(model.localProtection)
         if hadUnsavedChanges || !postGeometryApply {
             model.applyAndSaveAppOptions(optionsDraft)
-            model.saveLocalProtectionRules(rulesToSave)
+            if !rulesToSave.matchesSemantically(model.localProtection) {
+                if model.hasInvalidProtectionFile() {
+                    model.showProtectionFileAlert = true
+                } else {
+                    model.saveLocalProtectionRules(rulesToSave)
+                }
+            }
             protectionDraft = model.localProtection
             settingsSaveAckToken += 1
         }
@@ -245,6 +256,7 @@ struct ContentView: View {
 
     private func attemptCloseOptions(animated: Bool) {
         pendingRepairProfileAfterDiscard = nil
+        pendingVerifyProfileAfterDiscard = nil
         if optionsDraft != model.appOptions || !protectionDraft.matchesSemantically(model.localProtection) {
             showDiscardOptionsAlert = true
         } else {
@@ -741,6 +753,16 @@ struct ContentView: View {
                                 onBrowseProtectionPath: {
                                     model.browseProtectionPath(preferredServerId: settingsThemeId)
                                 },
+                                canVerifyFiles: repairSt.hasClientFiles && repairSt.remoteConfig != nil && !model.isBusy && repairRunCnt == 0,
+                                onVerifyFiles: {
+                                    if optionsDraft != model.appOptions || !protectionDraft.matchesSemantically(model.localProtection) {
+                                        pendingVerifyProfileAfterDiscard = repairProfile
+                                        showDiscardOptionsAlert = true
+                                    } else {
+                                        closeOptionsNow(animated: animOn)
+                                        model.updateFiles(for: repairProfile, verifyAllFiles: true)
+                                    }
+                                },
                                 repairServerTitle: repairProfile.title,
                                 repairServerShortName: repairServerShortName,
                                 canRepairApp: canRepairApp,
@@ -980,8 +1002,8 @@ struct ContentView: View {
 
                             Text(
                                 willRemoveSharedRules
-                                    ? "Czy chcesz usunąć pozostałości BarbelMods (\(targetServerNames): mods/barbel_mods/, mods/xxxotsrc.lua, reguły ochrony) i przywrócić podstawowy plik klienta, czy zostawić obecne pliki na dysku?"
-                                    : "Czy chcesz usunąć pozostałości BarbelMods dla \(targetServerNames) (mods/barbel_mods/, mods/xxxotsrc.lua) i przywrócić podstawowy plik klienta? Wspólne reguły ochrony zostaną zachowane dla drugiego serwera."
+                                    ? "Czy chcesz usunąć pozostałości BarbelMods (\(targetServerNames): mods/barbel_mods/, mods/xxxotsrc.lua, reguły ochrony) i przywrócić podstawowy plik klienta, czy zostawić obecne pliki na dysku?\n\nPliki trafią do Kosza, razem z Twoimi własnymi bazami w barbel_wiki/custom/."
+                                    : "Czy chcesz usunąć pozostałości BarbelMods dla \(targetServerNames) (mods/barbel_mods/, mods/xxxotsrc.lua) i przywrócić podstawowy plik klienta? Wspólne reguły ochrony zostaną zachowane dla drugiego serwera.\n\nPliki trafią do Kosza, razem z Twoimi własnymi bazami w barbel_wiki/custom/."
                             )
                                 .font(.system(size: 10.8))
                                 .foregroundColor(.white.opacity(0.84))
@@ -1122,8 +1144,11 @@ struct ContentView: View {
                         bytesTotal: model.launcherUpdateBytesTotal,
                         speedMBps: model.launcherUpdateSpeedMBps,
                         restartCountdown: model.launcherUpdateRestartCountdown,
-                        statusText: model.launcherUpdateStatus,
+                        statusText: model.launcherUpdateStage.label,
                         errorMessage: model.launcherUpdateError,
+                        isServerUnreachable: model.startupServerUnreachable,
+                        isCancelLocked: model.launcherUpdateStage.isPastDownload,
+                        onContinueOffline: { model.continueWithoutStartupCheck() },
                         onRetryOnline: { model.runStartupCheck(isAutoRetry: false) },
                         onStartUpdate: { model.applyLauncherUpdate() },
                         onCancelUpdate: { model.cancelLauncherUpdate() },
@@ -1230,6 +1255,9 @@ struct ContentView: View {
                 consumeStartupLayoutTransitionIfNeeded(animated: animOn)
             }
         }
+        .onChange(of: model.localProtection) { oldRules, newRules in
+            protectionDraft = newRules.applyingEdits(base: oldRules, edited: protectionDraft)
+        }
         .onDisappear {
             cancelLayoutTransitionWorkItems()
         }
@@ -1239,7 +1267,7 @@ struct ContentView: View {
                 model.uninstallClient(for: p)
             }
         } message: {
-            Text("Usunie folder \(model.folderURL(for: p).lastPathComponent) (pliki gry i \(p.appName)) oraz zapisany stan wersji. Tej operacji nie można cofnąć.")
+            Text("Przeniesie folder \(model.folderURL(for: p).lastPathComponent) do Kosza: pliki gry, \(p.appName), a także Twoje własne mody i pliki chronione regułami w tym folderze. Usunie też zapisany stan wersji. Ustawienia postaci zapisane poza tym folderem zostaną.")
         }
         .alert("Pełne odinstalowanie XXXOTS Launcher?", isPresented: $showFullUninstallConfirm) {
             Button("Anuluj", role: .cancel) { }
@@ -1247,22 +1275,50 @@ struct ContentView: View {
                 model.fullUninstall()
             }
         } message: {
-            Text("Usunie oba klienty (XXXOTS Long i XXXOTS ULTRA), zapisane ustawienia oraz aplikację launchera. Tej operacji nie można cofnąć.")
+            Text("Przeniesie do Kosza oba klienty (XXXOTS Long i XXXOTS ULTRA) razem z Twoimi własnymi modami i plikami chronionymi regułami. Ustawienia, reguły ochrony i aplikację launchera usunie na stałe.")
         }
         .alert("Niezapisane zmiany", isPresented: $showDiscardOptionsAlert) {
             Button("Nie", role: .cancel) {
                 pendingRepairProfileAfterDiscard = nil
+                pendingVerifyProfileAfterDiscard = nil
             }
             Button("Tak", role: .destructive) {
                 let repairTarget = pendingRepairProfileAfterDiscard
+                let verifyTarget = pendingVerifyProfileAfterDiscard
                 pendingRepairProfileAfterDiscard = nil
+                pendingVerifyProfileAfterDiscard = nil
                 closeOptionsNow(animated: animOn)
                 if let repairTarget = repairTarget {
                     model.syncBuild(for: repairTarget)
                 }
+                if let verifyTarget = verifyTarget {
+                    model.updateFiles(for: verifyTarget, verifyAllFiles: true)
+                }
             }
         } message: {
             Text("Czy na pewno chcesz wyjść z ustawień bez zapisywania zmian?")
+        }
+        .alert("Nie można odczytać reguł ochrony", isPresented: $model.showProtectionFileAlert) {
+            Button("Otwórz plik") {
+                model.openLocalProtectionFile()
+            }
+            Button("Przywróć domyślne", role: .destructive) {
+                model.restoreDefaultProtectionFile()
+            }
+            Button("Później", role: .cancel) { }
+        } message: {
+            Text("protection_rules.local.json: \(model.protectionFileError ?? "błąd odczytu").\n\nPlik nie został zmieniony. Aktualizacje plików gry są wstrzymane, dopóki go nie poprawisz. Przywrócenie domyślnych reguł zapisze kopię obecnego pliku.")
+        }
+        .alert(
+            model.userNotice?.title ?? "",
+            isPresented: Binding(
+                get: { model.userNotice != nil },
+                set: { if !$0 { model.userNotice = nil } }
+            )
+        ) {
+            Button("OK", role: .cancel) { }
+        } message: {
+            Text(model.userNotice?.message ?? "")
         }
     }
 }

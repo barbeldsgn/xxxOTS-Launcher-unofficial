@@ -83,16 +83,13 @@ def get_git_tags() -> list[str]:
         return []
 
 
-def existing_versions_for(all_tags: list[str], prefix: str) -> dict[tuple[int, int, int], str]:
+def released_versions(all_tags: list[str]) -> dict[tuple[int, int, int], str]:
+    """Wszystkie wydane numery, także ze starych tagów `macos-v*` i `win-v*`."""
     versions: dict[tuple[int, int, int], str] = {}
     for t in all_tags:
-        m_leg = re.match(r"^v(\d+)\.(\d+)\.(\d+)$", t)
-        if m_leg:
-            versions[(int(m_leg.group(1)), int(m_leg.group(2)), int(m_leg.group(3)))] = t
-    for t in all_tags:
-        m_os = re.match(rf"^{re.escape(prefix)}-v(\d+)\.(\d+)\.(\d+)$", t)
-        if m_os:
-            versions[(int(m_os.group(1)), int(m_os.group(2)), int(m_os.group(3)))] = t
+        m = re.match(r"^(?:macos-|win-)?v(\d+\.\d+\.\d+)$", t)
+        if m:
+            versions[parse_semver(m.group(1))] = t
     return versions
 
 
@@ -156,62 +153,42 @@ def cmd_resolve(args: argparse.Namespace) -> None:
         else:
             print(f"{k}={v}")
 
-    def check_os(os_key: str, os_label: str, prefix: str):
-        latest = latest_for_os(sections, os_key)
-        if not latest:
-            return False, ""
-        ver_str = latest["version"]
-        ver_tuple = latest["semver"]
-        existing = existing_versions_for(all_tags, prefix)
+    version, tag, name = "", "", ""
+    notice = "Brak sekcji wersji w CHANGELOG.md."
+    if sections:
+        latest = max(sections, key=lambda s: s["semver"])
+        released = released_versions(all_tags)
+        newest = max(released) if released else None
+        if latest["semver"] in released:
+            notice = f"Wersja v{latest['version']} już istnieje ({released[latest['semver']]}) — pomijam wydanie."
+        elif newest is not None and latest["semver"] < newest:
+            notice = f"v{latest['version']} jest starsze niż {released[newest]} — pomijam wydanie."
+        else:
+            platforms = {p for s in sections if s["version"] == latest["version"] for p in s["platforms"]}
+            if platforms != {"macos", "windows"}:
+                raise SystemExit(
+                    f"v{latest['version']}: nowe wydanie ma wspólny numer, więc nagłówek musi mieć postać "
+                    f"'## 🌐 macOS & Windows — `v{latest['version']}`'. Różnice opisz w podsekcjach ###."
+                )
+            version = latest["version"]
+            tag = f"v{version}"
+            name = f"{RELEASE_NAME_PREFIX}-v{version}"
+            notice = f"Wykryto nową wersję -> {tag}"
 
-        if ver_tuple in existing or f"v{ver_str}" in all_tags or f"{prefix}-v{ver_str}" in all_tags:
-            msg = f"[{os_label}] Wersja v{ver_str} już istnieje ({existing.get(ver_tuple, f'v{ver_str}')}) — pomijam build."
-            print(f"::notice::{msg}")
-            return False, ""
+    print(f"::notice::{notice}")
+    build = "true" if version else "false"
+    write_out("build_macos", build)
+    write_out("macos_version", version)
+    write_out("build_windows", build)
+    write_out("win_version", version)
+    write_out("release_version", version)
+    write_out("release_tag", tag)
+    write_out("release_name", name)
 
-        max_existing = max(existing) if existing else None
-        if max_existing is not None and ver_tuple < max_existing:
-            msg = f"[{os_label}] v{ver_str} jest starsze niż {existing[max_existing]} — pomijam build."
-            print(f"::warning::{msg}")
-            return False, ""
-
-        print(f"[{os_label}] Wykryto nową wersję -> v{ver_str}")
-        return True, ver_str
-
-    b_mac, v_mac = check_os("macos", "macOS", "macos")
-    b_win, v_win = check_os("windows", "Windows", "win")
-
-    planned_versions = [v for b, v in ((b_mac, v_mac), (b_win, v_win)) if b and v]
-    release_version = max(planned_versions, key=parse_semver) if planned_versions else ""
-    release_tag = f"v{release_version}" if release_version else ""
-    release_name = f"{RELEASE_NAME_PREFIX}-v{release_version}" if release_version else ""
-
-    if release_tag and release_tag in all_tags:
-        print(f"::warning::Tag {release_tag} już istnieje w Git — pomijam publikację.")
-        b_mac, v_mac = False, ""
-        b_win, v_win = False, ""
-        release_version, release_tag, release_name = "", "", ""
-
-    write_out("build_macos", "true" if b_mac else "false")
-    write_out("macos_version", v_mac)
-    write_out("build_windows", "true" if b_win else "false")
-    write_out("win_version", v_win)
-    write_out("release_version", release_version)
-    write_out("release_tag", release_tag)
-    write_out("release_name", release_name)
-
-    if release_tag:
-        targets = []
-        if b_mac:
-            targets.append(f"macOS (`v{v_mac}`)")
-        if b_win:
-            targets.append(f"Windows (`v{v_win}`)")
-        write_summary(
-            f"### 🚀 Zaplanowano wspólny Release: `{release_name}` (tag `{release_tag}`)\n\n"
-            f"- Budowane platformy: {', '.join(targets)}"
-        )
+    if tag:
+        write_summary(f"### 🚀 Zaplanowano Release: `{name}` (tag `{tag}`, macOS i Windows)")
     else:
-        write_summary("### ⏭️ Brak nowych wersji do wydania\n\nNajnowsze wersje z `CHANGELOG.md` mają już istniejące tagi w Git.")
+        write_summary(f"### ⏭️ Brak nowej wersji do wydania\n\n{notice}")
 
 
 def cmd_extract(args: argparse.Namespace) -> None:
@@ -295,8 +272,10 @@ def cmd_update_readme(args: argparse.Namespace) -> None:
         return
 
     sections = parse_sections(Path(args.changelog))
-    mac = latest_for_os(sections, "macos")
-    win = latest_for_os(sections, "windows")
+    if not sections:
+        return
+    latest = max(sections, key=lambda s: s["semver"])
+    version = f"v{latest['version']}"
     all_tags = get_git_tags()
 
     original = readme_path.read_text(encoding="utf-8")
@@ -309,64 +288,17 @@ def cmd_update_readme(args: argparse.Namespace) -> None:
         text,
     )
 
-    if mac:
-        mv = f"v{mac['version']}"
-        m_url = resolve_release_url(all_tags, "macos", mac["version"])
-        m_ch = f"CHANGELOG.md#{mac['anchor']}"
-        text = re.sub(
-            r"(\[!\[macOS Wersja\]\(https://img\.shields\.io/badge/macOS-)v\d+\.\d+\.\d+([^)]*\)\]\()[^)]+(\))",
-            rf"\g<1>{mv}\g<2>{m_url}\g<3>",
-            text,
-        )
-        text = re.sub(r"(\[!\[macOS Release\]\([^)]*\)\]\()[^)]+(\))", rf"\g<1>{m_url}\g<2>", text)
-        text = re.sub(
-            r"(\[!\[macOS Changelog\]\(https://img\.shields\.io/badge/macOS%20Changelog-)v\d+\.\d+\.\d+([^)]*\)\]\()[^)]+(\))",
-            rf"\g<1>{mv}\g<2>{m_ch}\g<3>",
-            text,
-        )
-        text = re.sub(r"(\|\s*\*\*macOS\*\*\s*\|\s*`)v\d+\.\d+\.\d+(`\s*\|)", rf"\g<1>{mv}\g<2>", text)
+    url = resolve_release_url(all_tags, "macos", latest["version"])
+    text = re.sub(
+        r"(\[!\[Release\]\(https://img\.shields\.io/badge/Release%20)v\d+\.\d+\.\d+([^)]*\)\]\()[^)]+(\))",
+        rf"\g<1>{version}\g<2>{url}\g<3>",
+        text,
+    )
 
-    if win:
-        wv = f"v{win['version']}"
-        w_url = resolve_release_url(all_tags, "win", win["version"])
-        w_ch = f"CHANGELOG.md#{win['anchor']}"
-        text = re.sub(
-            r"(\[!\[Windows Wersja\]\(https://img\.shields\.io/badge/Windows-)v\d+\.\d+\.\d+([^)]*\)\]\()[^)]+(\))",
-            rf"\g<1>{wv}\g<2>{w_url}\g<3>",
-            text,
-        )
-        text = re.sub(r"(\[!\[Windows Release\]\([^)]*\)\]\()[^)]+(\))", rf"\g<1>{w_url}\g<2>", text)
-        text = re.sub(
-            r"(\[!\[Windows Changelog\]\(https://img\.shields\.io/badge/Windows%20Changelog-)v\d+\.\d+\.\d+([^)]*\)\]\()[^)]+(\))",
-            rf"\g<1>{wv}\g<2>{w_ch}\g<3>",
-            text,
-        )
-        text = re.sub(r"(\|\s*\*\*Windows\*\*\s*\|\s*`)v\d+\.\d+\.\d+(`\s*\|)", rf"\g<1>{wv}\g<2>", text)
-
-    latest_rel = max([s for s in (mac, win) if s], key=lambda s: s["semver"], default=None)
-    if latest_rel:
-        rv = f"v{latest_rel['version']}"
-        r_url = resolve_release_url(all_tags, "macos" if latest_rel is mac else "win", latest_rel["version"])
-        text = re.sub(
-            r"(\[!\[Release\]\(https://img\.shields\.io/badge/Release%20)v\d+\.\d+\.\d+([^)]*\)\]\()[^)]+(\))",
-            rf"\g<1>{rv}\g<2>{r_url}\g<3>",
-            text,
-        )
-
-    # Dolna tabela dokumentacji -> jeden zbiorczy wiersz CHANGELOG.md
-    parts = []
-    if mac:
-        parts.append(f"macOS (**`v{mac['version']}`**)")
-    if win:
-        parts.append(f"Windows (**`v{win['version']}`**)")
-    if parts:
-        new_row = f"| 📋 **[`CHANGELOG.md`](CHANGELOG.md)** | Pełna historia zmian — {', '.join(parts)} |"
-        text = re.sub(
-            r"^\| 📋 \*\*\[`CHANGELOG[^\n]*\|(?:\n\| 📋 \*\*\[`CHANGELOG[^\n]*\|)?",
-            new_row,
-            text,
-            flags=re.MULTILINE,
-        )
+    # Tabela platform i tabela dokumentacji pokazują ten sam numer
+    text = re.sub(r"(\|\s*\*\*(?:macOS|Windows)\*\*\s*\|\s*`)v\d+\.\d+\.\d+(`\s*\|)", rf"\g<1>{version}\g<2>", text)
+    new_row = f"| 📋 **[`CHANGELOG.md`](CHANGELOG.md)** | Pełna historia zmian — aktualna wersja **`{version}`** |"
+    text = re.sub(r"^\| 📋 \*\*\[`CHANGELOG[^\n]*\|", lambda _: new_row, text, flags=re.MULTILINE)
 
     if text != original:
         readme_path.write_text(text, encoding="utf-8")

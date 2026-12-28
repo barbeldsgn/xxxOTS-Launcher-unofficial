@@ -413,7 +413,12 @@ extension LauncherModel {
     func resolveExpectedTemplateInfo(allowWhenCancelled: Bool = true) -> (sha256: String?, zipURL: URL?, fromRemote: Bool) {
         let autoEnabled = currentOptions().autoUpdateGameApp
         let rawManifestURL = Tuning.activeMacClientManifestURL.trimmingCharacters(in: .whitespacesAndNewlines)
+        // Po „Kontynuuj mimo to” start gry nie czeka na serwer, który nie odpowiada
+        templateManifestLock.lock()
+        let mayAskServer = !hasBypassedStartupCheck || cachedRemoteTemplateManifest != nil
+        templateManifestLock.unlock()
         if autoEnabled,
+           mayAskServer,
            !rawManifestURL.isEmpty,
            let manifest = fetchRemoteClientManifest(forceRefresh: false, allowWhenCancelled: allowWhenCancelled) {
             let expectedSha = manifest.templateSha256.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
@@ -566,10 +571,23 @@ extension LauncherModel {
     }
 
     private func performAnimatedGameAppUpdate(manifest: MacClientManifestJSON, targetProfiles: [ServerProfile]) {
-        guard currentOptions().autoUpdateGameApp else { return }
-        guard !targetProfiles.isEmpty else { return }
+        // Ręczne sprawdzanie ustawia „Sprawdzanie”; każde wczesne wyjście musi ten stan zakończyć
+        func finishChecking(_ stage: GameAppUpdateStage, text: String = "") {
+            DispatchQueue.main.async {
+                guard self.gameAppUpdateStage == .checking else { return }
+                self.gameAppUpdateStage = stage
+                self.gameAppUpdateProgress = 0
+                self.gameAppUpdateStatusText = text
+            }
+        }
+
+        guard currentOptions().autoUpdateGameApp, !targetProfiles.isEmpty else {
+            finishChecking(.idle)
+            return
+        }
 
         guard isBaseDirWritable() else {
+            finishChecking(.failed("Brak praw zapisu"), text: "Brak praw zapisu w folderze launchera")
             log("OSTRZEŻENIE: Brak praw zapisu w katalogu launchera — nie można zaktualizować silnika game.app.")
             return
         }
@@ -596,6 +614,7 @@ extension LauncherModel {
         gameAppUpdateLock.lock()
         if isUpdatingGameApp {
             gameAppUpdateLock.unlock()
+            finishChecking(.idle)
             return
         }
         isUpdatingGameApp = true
@@ -606,6 +625,8 @@ extension LauncherModel {
             isUpdatingGameApp = false
             deferredGameAppManifest = manifest
             gameAppUpdateLock.unlock()
+            log("Aktualizacja silnika game.app odłożona — trwa inna operacja. Spróbuj ponownie po jej zakończeniu.")
+            finishChecking(.idle)
             return
         }
 

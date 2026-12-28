@@ -192,12 +192,14 @@ struct WindowConfigurator: NSViewRepresentable {
         var onVisibilityChange: (Bool) -> Void
         private var tokens: [NSObjectProtocol] = []
         private weak var observedWindow: NSWindow?
+        private let closeGuard = WindowCloseGuard()
 
         init(onVisibilityChange: @escaping (Bool) -> Void) {
             self.onVisibilityChange = onVisibilityChange
         }
 
         func attach(to win: NSWindow) {
+            closeGuard.install(on: win)
             if observedWindow === win { return }
             detach()
             observedWindow = win
@@ -348,6 +350,35 @@ final class NonDraggableClickNSView: NSView {
     override var mouseDownCanMoveWindow: Bool { false }
     override var isFlipped: Bool { true }
 
+    // Obsługa klawiatury (Tab + Spacja/Enter) przy włączonej nawigacji klawiaturą w systemie
+    override var acceptsFirstResponder: Bool { isEnabled && NSApp.isFullKeyboardAccessEnabled }
+    override var focusRingMaskBounds: NSRect { bounds }
+
+    override func drawFocusRingMask() {
+        NSBezierPath(roundedRect: bounds, xRadius: 6, yRadius: 6).fill()
+    }
+
+    override func keyDown(with event: NSEvent) {
+        let isActivationKey = event.keyCode == 49 || event.keyCode == 36 || event.keyCode == 76
+        guard isEnabled, isActivationKey, !event.isARepeat else {
+            super.keyDown(with: event)
+            return
+        }
+        onClick?()
+    }
+
+    var accessibilityText: String?
+    override func isAccessibilityElement() -> Bool { accessibilityText != nil }
+    override func accessibilityLabel() -> String? { accessibilityText }
+    override func accessibilityRole() -> NSAccessibility.Role? { .button }
+    override func isAccessibilityEnabled() -> Bool { isEnabled }
+
+    override func accessibilityPerformPress() -> Bool {
+        guard isEnabled else { return false }
+        onClick?()
+        return true
+    }
+
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool {
         return true
     }
@@ -455,6 +486,14 @@ struct NativeClickOverlay: NSViewRepresentable {
     var onHoverChange: ((Bool) -> Void)? = nil
     var onPressChange: ((Bool) -> Void)? = nil
     var onRightPressChange: ((Bool) -> Void)? = nil
+    private var accessibilityText: String? = nil
+
+    /// Nazwa przycisku dla VoiceOver.
+    func accessibilityName(_ text: String) -> NativeClickOverlay {
+        var copy = self
+        copy.accessibilityText = text
+        return copy
+    }
 
     init(
         isEnabled: Bool = true,
@@ -494,6 +533,7 @@ struct NativeClickOverlay: NSViewRepresentable {
         view.onHoverChange = onHoverChange
         view.onPressChange = onPressChange
         view.onRightPressChange = onRightPressChange
+        view.accessibilityText = accessibilityText
         return view
     }
 
@@ -504,6 +544,7 @@ struct NativeClickOverlay: NSViewRepresentable {
         nsView.onHoverChange = onHoverChange
         nsView.onPressChange = onPressChange
         nsView.onRightPressChange = onRightPressChange
+        nsView.accessibilityText = accessibilityText
     }
 }
 

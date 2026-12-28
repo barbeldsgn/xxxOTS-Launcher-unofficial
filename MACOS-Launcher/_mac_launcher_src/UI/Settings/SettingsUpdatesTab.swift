@@ -4,6 +4,38 @@ import AppKit
 // MARK: - Zakladka Ustawienia -> Aktualizacje
 
 extension InlineOptionsView {
+    private func repairActionButton(
+        title: String,
+        symbol: String,
+        enabled: Bool,
+        helpText: String,
+        action: @escaping () -> Void
+    ) -> some View {
+        HStack(spacing: 6) {
+            Image(systemName: symbol)
+                .font(.system(size: 10.5, weight: .semibold))
+                .foregroundColor(.cyan)
+            Text(title)
+                .font(.system(size: 10.4, weight: .bold))
+                .foregroundColor(.white.opacity(0.94))
+                .lineLimit(1)
+                .minimumScaleFactor(0.8)
+        }
+        .frame(maxWidth: .infinity)
+        .frame(height: 30)
+        .background(Color.cyan.opacity(enabled ? 0.14 : 0.06))
+        .overlay(
+            RoundedRectangle(cornerRadius: 6)
+                .stroke(Color.cyan.opacity(enabled ? 0.48 : 0.16), lineWidth: 1)
+                .allowsHitTesting(false)
+        )
+        .cornerRadius(6)
+        .opacity(enabled ? 1.0 : 0.44)
+        .overlay(NativeClickOverlay(isEnabled: enabled) { action() }.accessibilityName(title))
+        .launcherHover(.cyan, enabled: enabled)
+        .help(helpText)
+    }
+
     func updatesTabContent(animOn: Bool) -> some View {
         // Zakladka AKTUALIZACJE: 2 kolumny — Launcher i Klient gry (.app) | BarbelMods (nakładka)
         HStack(alignment: .top, spacing: 12) {
@@ -90,31 +122,22 @@ extension InlineOptionsView {
                                 .foregroundColor(.white.opacity(0.56))
                                 .fixedSize(horizontal: false, vertical: true)
 
-                            HStack(spacing: 6) {
-                                Image(systemName: "wrench.and.screwdriver")
-                                    .font(.system(size: 10.5, weight: .semibold))
-                                    .foregroundColor(.cyan)
-                                Text("Napraw .app (\(repairServerShortName))")
-                                    .font(.system(size: 10.4, weight: .bold))
-                                    .foregroundColor(.white.opacity(0.94))
+                            HStack(spacing: 8) {
+                                repairActionButton(
+                                    title: "Napraw .app (\(repairServerShortName))",
+                                    symbol: "wrench.and.screwdriver",
+                                    enabled: canRepairApp,
+                                    helpText: repairHelpText,
+                                    action: onRepairApp
+                                )
+                                repairActionButton(
+                                    title: "Sprawdź pliki (\(repairServerShortName))",
+                                    symbol: "checkmark.shield",
+                                    enabled: canVerifyFiles,
+                                    helpText: "Porównuje wszystkie pliki klienta z serwerem i pobiera uszkodzone lub brakujące. Pliki chronione regułami zostają bez zmian. Wymaga zamkniętej gry i połączenia z siecią.",
+                                    action: onVerifyFiles
+                                )
                             }
-                            .frame(maxWidth: .infinity)
-                            .frame(height: 30)
-                            .background(Color.cyan.opacity(canRepairApp ? 0.14 : 0.06))
-                            .overlay(
-                                RoundedRectangle(cornerRadius: 6)
-                                    .stroke(Color.cyan.opacity(canRepairApp ? 0.48 : 0.16), lineWidth: 1)
-                                    .allowsHitTesting(false)
-                            )
-                            .cornerRadius(6)
-                            .opacity(canRepairApp ? 1.0 : 0.44)
-                            .overlay(
-                                NativeClickOverlay(isEnabled: canRepairApp) {
-                                    onRepairApp()
-                                }
-                            )
-                            .launcherHover(.cyan, enabled: canRepairApp)
-                            .help(repairHelpText)
                         }
                     }
                     .padding(.vertical, 1)

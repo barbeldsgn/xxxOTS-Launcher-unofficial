@@ -14,14 +14,15 @@ use barbel_mods::{
 };
 use chrono::Local;
 use models::{
-    CompletedEvent, DisableBarbelModsResult, FileManifestJson, InitialLauncherPayload,
+    CompletedEvent, ConfirmRemovalsEvent, DisableBarbelModsResult, FileManifestJson, InitialLauncherPayload,
     LauncherMetaJson, LauncherSelfUpdateProgressPayload, LauncherSettings, LauncherUpdateInfo,
     LogLine, OtClientConfigJson, PROFILES, PendingUpdateCelebration, ProtectionRuleSet,
     ProtectionState, RunningCounts, ServerProfileDef, ServerRuntimeState, ServerStateEvent,
     StartupCheckResult, UpdateProgressPayload, VersionStateJson, profile_by_id,
 };
 use protection::{
-    LOCAL_RULES_FILENAME, ProtectionMatcher, ensure_barbel_mods_protection_rules,
+    LOCAL_RULES_FILENAME, ProtectionMatcher, builtin_default_rules,
+    ensure_barbel_mods_protection_rules,
     ensure_protection_files, has_barbel_mods_protection_rules, remove_barbel_mods_protection_rules,
     save_local_rules,
 };
@@ -36,12 +37,12 @@ use sysinfo::System;
 use tauri::{AppHandle, Emitter, Manager, State};
 use tauri_plugin_opener::OpenerExt;
 use updater::{
-    atomic_write_file_windows, build_http_client, compute_needed_entries, fetch_gzip_manifest,
+    DeltaError, atomic_write_file_windows, build_http_client, compute_needed_entries, fetch_gzip_manifest,
     fetch_launcher_config, fetch_specific_manifest_entries_to_memory, join_safe_path,
     run_delta_update, run_full_zip_fallback, sanitize_folder_name,
 };
 use windows_ops::{
-    count_running_clients, execute_full_uninstall_windows, is_dir_writable, open_in_file_manager,
+    acquire_instance_lock, count_running_clients, execute_full_uninstall_windows, is_dir_writable, open_in_file_manager,
     resolve_portable_root, spawn_relaunch_watcher_windows, spawn_windows_client,
 };
 
@@ -50,6 +51,7 @@ pub const LAUNCHER_VERSION: &str = env!("CARGO_PKG_VERSION");
 const SETTINGS_FILENAME: &str = "launcher_settings.json";
 const META_FILENAME: &str = "launcher_meta.json";
 const MAX_LOGS: usize = 250;
+const XXXOTSRC_REL_PATH: &str = "mods/xxxotsrc.lua";
 
 /// Owned RAII guard that guarantees an atomic busy flag is always released on early return,
 /// completion, or panic — including inside detached `tokio::spawn` tasks.
@@ -79,6 +81,9 @@ struct SharedRuntime {
     logs: Mutex<Vec<LogLine>>,
     next_log_id: AtomicU64,
     is_busy: Arc<AtomicBool>,
+    /// Serwer, którego dotyczy trwająca operacja (`None` = wszystkie). Blokada tego pola
+    /// rozdziela też start gry od rozpoczęcia operacji na jej plikach.
+    busy_server: Mutex<Option<String>>,
     cancel_flag: Arc<AtomicBool>,
     self_update_cancel: Arc<AtomicBool>,
     available_launcher_update: Mutex<Option<LauncherUpdateInfo>>,
@@ -95,6 +100,7 @@ impl SharedRuntime {
         let launched_from_game_exit = std::env::args().any(|a| a == "--from-game-exit");
         let settings = load_settings(&portable_root);
         let protection = ensure_protection_files(&portable_root);
+        let protection_error = protection.load_error.clone();
 
         let current_ver = LAUNCHER_VERSION;
         let mut meta = load_meta(&portable_root);
@@ -111,12 +117,24 @@ impl SharedRuntime {
                     "OSTRZEŻENIE [SelfUpdate]: Niezgodność wersji po aktualizacji (oczekiwano v{}, uruchomiono v{}) — pomijam ekran sukcesu.",
                     pending.to_version, current_ver
                 ));
+                if self_update::compare_semver(&pending.to_version, current_ver)
+                    == std::cmp::Ordering::Greater
+                {
+                    meta.failed_launcher_version = Some(pending.to_version);
+                }
             }
         }
 
         if let Some(ref skipped) = meta.skipped_launcher_version {
             if self_update::compare_semver(skipped, current_ver) != std::cmp::Ordering::Greater {
                 meta.skipped_launcher_version = None;
+                meta_changed = true;
+            }
+        }
+
+        if let Some(ref failed) = meta.failed_launcher_version {
+            if self_update::compare_semver(failed, current_ver) != std::cmp::Ordering::Greater {
+                meta.failed_launcher_version = None;
                 meta_changed = true;
             }
         }
@@ -166,6 +184,7 @@ impl SharedRuntime {
             logs: Mutex::new(Vec::new()),
             next_log_id: AtomicU64::new(1),
             is_busy: Arc::new(AtomicBool::new(false)),
+            busy_server: Mutex::new(None),
             cancel_flag: Arc::new(AtomicBool::new(false)),
             self_update_cancel: Arc::new(AtomicBool::new(false)),
             available_launcher_update: Mutex::new(None),
@@ -186,6 +205,9 @@ impl SharedRuntime {
                 format!("OSTRZEŻENIE: {} (użyto domyślnego klienta HTTP).", err),
             );
         }
+        if let Some(err) = protection_error {
+            rt.push_log_internal(None, format!("BŁĄD [Ochrona plików]: {}", err));
+        }
         if let Some(ref celeb) = validated_celebration {
             rt.push_log_internal(
                 None,
@@ -205,6 +227,16 @@ impl SharedRuntime {
             );
         }
         rt
+    }
+
+    /// Zajmuje launcher na czas operacji na plikach; zwraca `None`, gdy trwa już inna.
+    fn try_begin_operation(&self, server_id: Option<&str>) -> Option<OwnedBusyGuard> {
+        let mut scope = self.busy_server.lock().ok()?;
+        self.is_busy
+            .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+            .ok()?;
+        *scope = server_id.map(str::to_string);
+        Some(OwnedBusyGuard(self.is_busy.clone()))
     }
 
     fn push_log_internal(&self, app: Option<&AppHandle>, msg: String) {
@@ -289,26 +321,67 @@ impl SharedRuntime {
         }
     }
 
-    fn current_matcher(&self) -> Arc<ProtectionMatcher> {
+    /// Wczytuje reguły ochrony z dysku i odświeża ich kopię w pamięci.
+    fn reload_protection(&self) -> ProtectionState {
+        let prot = ensure_protection_files(&self.portable_root);
+        self.set_protection(prot.clone());
+        prot
+    }
+
+    fn set_protection(&self, prot: ProtectionState) {
+        if let Ok(mut guard) = self.protection.lock() {
+            *guard = prot;
+        }
+        if let Ok(mut cache) = self.matcher_cache.lock() {
+            *cache = None;
+        }
+    }
+
+    fn current_matcher(&self) -> Result<Arc<ProtectionMatcher>, String> {
         let local_path = self.portable_root.join(LOCAL_RULES_FILENAME);
         let mtime = fs::metadata(&local_path).ok().and_then(|m| m.modified().ok());
         if let Ok(cache) = self.matcher_cache.lock() {
             if let Some((cached_mtime, ref cached_matcher)) = *cache {
                 if cached_mtime == mtime && mtime.is_some() {
-                    return cached_matcher.clone();
+                    return Ok(cached_matcher.clone());
                 }
             }
         }
-        let prot = ensure_protection_files(&self.portable_root);
-        if let Ok(mut guard) = self.protection.lock() {
-            *guard = prot.clone();
+        let prot = self.reload_protection();
+        if let Some(err) = prot.load_error {
+            return Err(err);
         }
-        let compiled = Arc::new(ProtectionMatcher::compile(&prot.local));
+        let compiled = Arc::new(ProtectionMatcher::compile(&prot.local)?);
         let final_mtime = fs::metadata(&local_path).ok().and_then(|m| m.modified().ok());
         if let Ok(mut cache) = self.matcher_cache.lock() {
             *cache = Some((final_mtime, compiled.clone()));
         }
-        compiled
+        Ok(compiled)
+    }
+
+    /// Zaznacza lub zdejmuje potrzebę przywrócenia `mods/xxxotsrc.lua` przez „Napraw .exe”.
+    fn set_pending_baseline_restore(&self, server_id: &str, pending: bool) {
+        let mut meta = load_meta(&self.portable_root);
+        let listed = meta.pending_baseline_restore.iter().any(|s| s == server_id);
+        if listed == pending {
+            return;
+        }
+        if pending {
+            meta.pending_baseline_restore.push(server_id.to_string());
+        } else {
+            meta.pending_baseline_restore.retain(|s| s != server_id);
+        }
+        save_meta(&self.portable_root, &meta);
+    }
+
+    /// Dopisuje do informacji o aktualizacji, czy jej instalacja już raz się nie powiodła.
+    fn mark_failed_install(&self, mut info: LauncherUpdateInfo) -> LauncherUpdateInfo {
+        info.install_failed_before = load_meta(&self.portable_root)
+            .failed_launcher_version
+            .is_some_and(|v| {
+                self_update::compare_semver(&v, &info.version) == std::cmp::Ordering::Equal
+            });
+        info
     }
 
     fn refresh_running_counts_now(&self, app: &AppHandle) -> RunningCounts {
@@ -530,6 +603,7 @@ async fn startup_check_launcher_update(
             })
         }
         Ok(self_update::ManifestCheckOutcome::UpdateAvailable(info)) => {
+            let info = state.mark_failed_install(info);
             if let Ok(mut guard) = state.available_launcher_update.lock() {
                 *guard = Some(info.clone());
             }
@@ -608,6 +682,7 @@ async fn check_launcher_update(
     .await
     {
         Ok(self_update::ManifestCheckOutcome::UpdateAvailable(info)) => {
+            let info = state.mark_failed_install(info);
             if let Ok(mut guard) = state.available_launcher_update.lock() {
                 *guard = Some(info.clone());
             }
@@ -671,16 +746,11 @@ async fn apply_launcher_update(
     }
     let applying_guard = OwnedBusyGuard(rt.is_applying_launcher_update.clone());
 
-    if rt
-        .is_busy
-        .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
-        .is_err()
-    {
+    let Some(busy_guard) = rt.try_begin_operation(None) else {
         let msg = "Trwa pobieranie lub aktualizacja gry — poczekaj na jej zakończenie przed aktualizacją launchera.".to_string();
         rt.push_log_internal(Some(&app), format!("UWAGA [SelfUpdate]: {}", msg));
         return Err(msg);
-    }
-    let busy_guard = OwnedBusyGuard(rt.is_busy.clone());
+    };
 
     let info_opt = rt
         .available_launcher_update
@@ -797,6 +867,18 @@ async fn apply_launcher_update(
                 });
                 meta.skipped_launcher_version = None;
                 save_meta(&rt.portable_root, &meta);
+
+                // Bez tego zapisu po nieudanej podmianie nie wykrylibyśmy błędu i launcher
+                // mógłby restartować się w kółko.
+                if load_meta(&rt.portable_root).pending_update_celebration
+                    != meta.pending_update_celebration
+                {
+                    let _ = fs::remove_file(&new_exe);
+                    let err = "Nie można zapisać pliku launcher_meta.json — aktualizacja launchera przerwana.".to_string();
+                    rt.push_log_internal(Some(&app), format!("BŁĄD [SelfUpdate]: {}", err));
+                    emit_self_prog(false, 0.0, 0, 0, 0.0, "error", String::new(), Some(err));
+                    return;
+                }
 
                 match self_update::spawn_windows_self_replace_and_relaunch(&current_exe, &new_exe) {
                     Ok(()) => {
@@ -963,14 +1045,26 @@ async fn refresh_all(app: AppHandle, state: State<'_, Arc<SharedRuntime>>) -> Re
                         .await
                         {
                             Ok(manifest) => {
-                                let matcher = rt_c.current_matcher();
+                                // Przy błędnym pliku reguł liczymy zmiany według reguł domyślnych;
+                                // sama aktualizacja jest wtedy zablokowana.
+                                let matcher = match rt_c.current_matcher() {
+                                    Ok(m) => Some(m),
+                                    Err(err) => {
+                                        rt_c.push_log_internal(
+                                            Some(&app_c),
+                                            format!("BŁĄD [Ochrona plików]: {}", err),
+                                        );
+                                        ProtectionMatcher::compile(&builtin_default_rules())
+                                            .ok()
+                                            .map(Arc::new)
+                                    }
+                                };
                                 if !has_files || !has_exe {
                                     official_delta_count = manifest.files.len();
                                     official_delta_bytes = manifest.files.iter().map(|f| f.c).sum();
-                                } else {
+                                } else if let Some(mat_c) = matcher {
                                     let dest_c = dest_root.clone();
                                     let man_c = manifest.clone();
-                                    let mat_c = matcher.clone();
                                     let cancel_dummy = AtomicBool::new(false);
                                     if let Ok((needed, _)) = tokio::task::spawn_blocking(move || {
                                         compute_needed_entries(&man_c, &dest_c, &mat_c, &cancel_dummy)
@@ -1160,18 +1254,20 @@ async fn run_update_internal(
     rt: Arc<SharedRuntime>,
     server_id: String,
     force_official_check: bool,
+    confirmed_removals: usize,
 ) -> Result<(), String> {
     let prof = profile_by_id(&server_id).ok_or_else(|| "Nieznany serwer".to_string())?;
 
-    if rt
-        .is_busy
-        .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
-        .is_err()
-    {
+    let Some(busy_guard) = rt.try_begin_operation(Some(&server_id)) else {
         rt.push_log_internal(Some(&app), "Inna operacja w toku — spróbuj za chwilę.".to_string());
         return Ok(());
+    };
+
+    // Bez poprawnych reguł ochrony nie wiadomo, których plików nie wolno ruszać.
+    if let Err(err) = rt.current_matcher() {
+        rt.push_log_internal(Some(&app), format!("BŁĄD [Ochrona plików]: {}", err));
+        return Err(err);
     }
-    let busy_guard = OwnedBusyGuard(rt.is_busy.clone());
 
     // Refuse ANY update (official client OR BarbelMods-only) while this server's client is running,
     // using a fresh process scan instead of potentially stale 1.5s cached counts.
@@ -1198,12 +1294,6 @@ async fn run_update_internal(
     }
 
     if force_official_check {
-        if let Ok(mut rc) = rt.remote_configs.lock() {
-            rc.remove(&server_id);
-        }
-        if let Ok(mut rm) = rt.remote_manifests.lock() {
-            rm.remove(&server_id);
-        }
         rt.push_log_internal(
             Some(&app),
             format!(
@@ -1261,34 +1351,46 @@ async fn run_update_internal(
 
         // When BarbelMods is enabled, ensure protection rules shield mods/xxxotsrc.lua & mods/barbel_mods/**
         if enable_barbel_mods {
-            if let Ok(updated_prot) = ensure_barbel_mods_protection_rules(&rt.portable_root) {
-                if let Ok(mut guard) = rt.protection.lock() {
-                    *guard = updated_prot;
-                }
-                if let Ok(mut cache) = rt.matcher_cache.lock() {
-                    *cache = None;
+            match ensure_barbel_mods_protection_rules(&rt.portable_root) {
+                Ok(updated_prot) => rt.set_protection(updated_prot),
+                Err(e) => {
+                    rt.push_log_internal(Some(&app), format!("BŁĄD [Ochrona plików]: {}", e));
+                    emit_prog(false, 0.0, 0, 0, 0.0, String::new());
+                    return;
                 }
             }
         }
 
         emit_prog(true, 0.0, 0, 0, 0.0, "Sprawdzanie zmian...".to_string());
 
-        let otc = match rt.remote_configs.lock().ok().and_then(|m| m.get(&sid).cloned()) {
-            Some(c) => c,
-            None => match fetch_launcher_config(&rt.http, prof.launcher_json_url).await {
-                Ok(c) => {
-                    if let Ok(mut rc) = rt.remote_configs.lock() {
-                        rc.insert(sid.clone(), c.clone());
-                    }
-                    c
-                }
-                Err(e) => {
-                    rt.push_log_internal(Some(&app), format!("BŁĄD ({}): {}", prof.title, e));
-                    emit_prog(false, 0.0, 0, 0, 0.0, String::new());
-                    return;
-                }
-            },
+        // Zawsze świeże dane: launcher mógł stać otwarty wiele godzin, a w tym czasie serwer
+        // mógł wydać nową wersję.
+        let otc = match fetch_launcher_config(&rt.http, prof.launcher_json_url).await {
+            Ok(c) => c,
+            Err(e) => {
+                rt.push_log_internal(Some(&app), format!("BŁĄD ({}): {}", prof.title, e));
+                emit_prog(false, 0.0, 0, 0, 0.0, String::new());
+                return;
+            }
         };
+        let previous_otc = rt
+            .remote_configs
+            .lock()
+            .ok()
+            .and_then(|mut rc| rc.insert(sid.clone(), otc.clone()));
+        let server_files_changed = previous_otc
+            .map(|prev| prev.sha256 != otc.sha256 || prev.files_sha256 != otc.files_sha256)
+            .unwrap_or(true);
+        if let Ok(mut map) = rt.states.lock() {
+            if let Some(st) = map.get_mut(&sid) {
+                st.remote_version = Some(otc.version.clone());
+                st.remote_size_mb = otc.size_mb;
+                st.folder_name =
+                    sanitize_folder_name(otc.folder.as_deref(), prof.default_folder_name);
+                st.executable_name =
+                    sanitize_folder_name(otc.executable.as_deref(), prof.default_executable);
+            }
+        }
 
         let dest_root = rt.folder_for(&sid);
         let exe_name = rt.executable_for(&sid);
@@ -1311,10 +1413,20 @@ async fn run_update_internal(
             })
             .unwrap_or((0, 0, 0));
 
+        // Po nieudanym przywróceniu przy wyłączaniu BarbelMods „Napraw .exe” zdejmuje ochronę
+        // z jednego pliku, który został po modach.
+        let restore_baseline = force_official_check
+            && !enable_barbel_mods
+            && load_meta(&rt.portable_root)
+                .pending_baseline_restore
+                .iter()
+                .any(|s| s == &sid);
+
         let run_official = force_official_check
             || !has_files
             || !has_exe
             || local_ver != otc.version
+            || server_files_changed
             || cur_official_delta > 0;
 
         let cached_bm_total_bytes = rt
@@ -1360,17 +1472,15 @@ async fn run_update_internal(
                 "Analiza różnic plików gry (.files.gz)...".to_string(),
             );
 
-            let cached_manifest = rt
-                .remote_manifests
-                .lock()
-                .ok()
-                .and_then(|m| m.get(&sid).cloned());
-
-            let manifest_opt = match cached_manifest {
-                Some(m) => Some(m),
-                None => match otc.files_url.as_deref() {
-                    Some(furl) => match fetch_gzip_manifest(&rt.http, furl, otc.files_sha256.as_deref()).await {
-                        Ok(m) => Some(m),
+            let manifest_opt = match otc.files_url.as_deref() {
+                Some(furl) => {
+                    match fetch_gzip_manifest(&rt.http, furl, otc.files_sha256.as_deref()).await {
+                        Ok(m) => {
+                            if let Ok(mut mm) = rt.remote_manifests.lock() {
+                                mm.insert(sid.clone(), m.clone());
+                            }
+                            Some(m)
+                        }
                         Err(e) => {
                             rt.push_log_internal(
                                 Some(&app),
@@ -1381,21 +1491,31 @@ async fn run_update_internal(
                             );
                             None
                         }
-                    },
-                    None => {
-                        rt.push_log_internal(
-                            Some(&app),
-                            format!(
-                                "Brak filesUrl dla {} — przełączam na pełną paczkę ZIP...",
-                                prof.title
-                            ),
-                        );
-                        None
                     }
-                },
+                }
+                None => {
+                    rt.push_log_internal(
+                        Some(&app),
+                        format!(
+                            "Brak filesUrl dla {} — przełączam na pełną paczkę ZIP...",
+                            prof.title
+                        ),
+                    );
+                    None
+                }
             };
 
-            let matcher = rt.current_matcher();
+            let mut matcher = match rt.current_matcher() {
+                Ok(m) => m,
+                Err(e) => {
+                    rt.push_log_internal(Some(&app), format!("BŁĄD [Ochrona plików]: {}", e));
+                    emit_prog(false, 0.0, 0, 0, 0.0, String::new());
+                    return;
+                }
+            };
+            if restore_baseline {
+                matcher = Arc::new(matcher.without_protection_for(XXXOTSRC_REL_PATH));
+            }
             let prog_start = 0.02_f64;
             let prog_span = (official_weight - prog_start).max(0.05);
 
@@ -1411,6 +1531,7 @@ async fn run_update_internal(
                     &dest_root,
                     matcher.clone(),
                     rt.cancel_flag.clone(),
+                    confirmed_removals,
                     move |frac, done, total, speed, label| {
                         emit_delta(
                             true,
@@ -1428,9 +1549,41 @@ async fn run_update_internal(
                 .await;
 
                 match delta_res {
-                    Ok(stats) => Ok(stats),
-                    Err(e) if e == "CANCELLED" || e.contains("Nie można podmienić pliku") => Err(e),
-                    Err(e) => {
+                    Ok(stats) => {
+                        // Tylko ta ścieżka usuwa zbędne pliki; paczka ZIP jedynie je dopisuje.
+                        if restore_baseline {
+                            rt.set_pending_baseline_restore(&sid, false);
+                        }
+                        Ok(stats)
+                    }
+                    Err(DeltaError::NeedsRemovalConfirmation { count, sample }) => {
+                        rt.push_log_internal(
+                            Some(&app),
+                            format!(
+                                "UWAGA ({}): serwer nie ma na liście {} plików z folderu gry (np. {}). Czekam na decyzję — nic nie usunięto.",
+                                prof.title,
+                                count,
+                                sample.join(", ")
+                            ),
+                        );
+                        let _ = app.emit(
+                            "launcher:confirm-removals",
+                            ConfirmRemovalsEvent {
+                                server_id: sid.clone(),
+                                repair: force_official_check,
+                                count,
+                                sample,
+                            },
+                        );
+                        emit_prog(false, 0.0, 0, 0, 0.0, String::new());
+                        return;
+                    }
+                    Err(DeltaError::Failed(e))
+                        if e == "CANCELLED" || e.contains("Nie można podmienić pliku") =>
+                    {
+                        Err(e)
+                    }
+                    Err(DeltaError::Failed(e)) => {
                         rt.push_log_internal(
                             Some(&app),
                             format!(
@@ -1582,6 +1735,8 @@ async fn run_update_internal(
                         &rt.http,
                         &bm_manifest,
                         &dest_root,
+                        &rt.portable_root,
+                        &sid,
                         initial_bm_state.as_ref(),
                         rt.cancel_flag.clone(),
                         move |frac, done, total, speed, label| {
@@ -1616,6 +1771,26 @@ async fn run_update_internal(
                                 .filter(|s| !s.trim().is_empty())
                                 .unwrap_or_else(|| "—".to_string());
                             bm_wiki_after = next_bm_state.wiki_generated.clone();
+                            rt.set_pending_baseline_restore(&sid, false);
+                            if !bm_stats.kept_user_files.is_empty() {
+                                rt.push_log_internal(
+                                    Some(&app),
+                                    format!(
+                                        "[BarbelMods] Zachowano Twoje zmienione pliki (bez nadpisywania): {}.",
+                                        bm_stats.kept_user_files.join(", ")
+                                    ),
+                                );
+                            }
+                            if let Some(ref dir) = bm_stats.backup_dir {
+                                rt.push_log_internal(
+                                    Some(&app),
+                                    format!(
+                                        "[BarbelMods] Przed nadpisaniem zrobiono kopię plików różniących się od zainstalowanej wersji ({}): {}",
+                                        bm_stats.backed_up_files.len(),
+                                        dir.display()
+                                    ),
+                                );
+                            }
                             rt.push_log_internal(
                                 Some(&app),
                                 format!(
@@ -1739,8 +1914,16 @@ async fn start_update(
     app: AppHandle,
     state: State<'_, Arc<SharedRuntime>>,
     server_id: String,
+    confirmed_removals: Option<usize>,
 ) -> Result<(), String> {
-    run_update_internal(app, state.inner().clone(), server_id, false).await
+    run_update_internal(
+        app,
+        state.inner().clone(),
+        server_id,
+        false,
+        confirmed_removals.unwrap_or(0),
+    )
+    .await
 }
 
 #[tauri::command]
@@ -1761,7 +1944,20 @@ fn launch_client(
     let is_clean = clean_mode.unwrap_or(false);
     let mode_label = if is_clean { "clean / PPM" } else { "normal / LPM" };
 
-    let pid = spawn_windows_client(&folder, &exe_name, is_clean)?;
+    let pid = {
+        let scope = state
+            .busy_server
+            .lock()
+            .map_err(|_| "Nie można sprawdzić, czy trwa inna operacja.".to_string())?;
+        let other_server_only = scope.as_deref().is_some_and(|s| s != server_id);
+        if state.is_busy.load(Ordering::SeqCst) && !other_server_only {
+            return Err(format!(
+                "Trwa operacja na plikach {} — poczekaj na jej zakończenie.",
+                prof.title
+            ));
+        }
+        spawn_windows_client(&folder, &exe_name, is_clean)?
+    };
     if let Ok(mut pid_map) = state.known_pid_clean_mode.lock() {
         pid_map.insert(pid, is_clean);
     }
@@ -1799,8 +1995,16 @@ async fn repair_executable(
     app: AppHandle,
     state: State<'_, Arc<SharedRuntime>>,
     server_id: String,
+    confirmed_removals: Option<usize>,
 ) -> Result<(), String> {
-    run_update_internal(app, state.inner().clone(), server_id, true).await
+    run_update_internal(
+        app,
+        state.inner().clone(),
+        server_id,
+        true,
+        confirmed_removals.unwrap_or(0),
+    )
+    .await
 }
 
 #[tauri::command]
@@ -1814,7 +2018,7 @@ fn open_server_folder(
 
 #[tauri::command]
 fn open_protection_file(app: AppHandle, state: State<'_, Arc<SharedRuntime>>) -> Result<(), String> {
-    let prot = ensure_protection_files(&state.portable_root);
+    let prot = state.reload_protection();
     app.opener()
         .open_path(&prot.local_file_path, None::<&str>)
         .map_err(|e| format!("Nie udało się otworzyć pliku ochrony: {}", e))
@@ -1896,14 +2100,9 @@ async fn uninstall_server(
     server_id: String,
 ) -> Result<(), String> {
     let prof = profile_by_id(&server_id).ok_or_else(|| "Nieznany serwer".to_string())?;
-    if state
-        .is_busy
-        .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
-        .is_err()
-    {
+    let Some(_busy_guard) = state.try_begin_operation(Some(&server_id)) else {
         return Err("Inna operacja jest w toku.".to_string());
-    }
-    let _busy_guard = OwnedBusyGuard(state.is_busy.clone());
+    };
 
     let counts = state.refresh_running_counts_now(&app);
     let running = if server_id == "ultra" {
@@ -1929,6 +2128,7 @@ async fn uninstall_server(
         let _ = fs::remove_file(&state_file);
     }
     let _ = remove_local_barbel_state(&state.portable_root, &server_id);
+    state.set_pending_baseline_restore(&server_id, false);
 
     let mut meta = load_meta(&state.portable_root);
     meta.last_updated.remove(&server_id);
@@ -1991,14 +2191,9 @@ async fn uninstall_server(
 
 #[tauri::command]
 fn full_uninstall(app: AppHandle, state: State<'_, Arc<SharedRuntime>>) -> Result<(), String> {
-    if state
-        .is_busy
-        .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
-        .is_err()
-    {
+    let Some(_busy_guard) = state.try_begin_operation(None) else {
         return Err("Inna operacja jest w toku.".to_string());
-    }
-    let _busy_guard = OwnedBusyGuard(state.is_busy.clone());
+    };
 
     let counts = state.refresh_running_counts_now(&app);
     if counts.long + counts.ultra > 0 {
@@ -2049,13 +2244,12 @@ fn save_settings(
         (!prev_bm_long && settings.enable_barbel_mods_long)
             || (!prev_bm_ultra && settings.enable_barbel_mods_ultra);
     if enabled_any_now {
-        if let Ok(updated_prot) = ensure_barbel_mods_protection_rules(&state.portable_root) {
-            if let Ok(mut guard) = state.protection.lock() {
-                *guard = updated_prot;
-            }
-            if let Ok(mut cache) = state.matcher_cache.lock() {
-                *cache = None;
-            }
+        match ensure_barbel_mods_protection_rules(&state.portable_root) {
+            Ok(updated_prot) => state.set_protection(updated_prot),
+            Err(err) => state.push_log_internal(
+                Some(&app),
+                format!("BŁĄD [Ochrona plików]: {}", err),
+            ),
         }
     }
     if prev_single_mode != settings.single_server_mode {
@@ -2152,14 +2346,12 @@ async fn disable_barbel_mods_and_cleanup(
     };
 
     let _busy_guard = if remove_files {
-        if rt
-            .is_busy
-            .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
-            .is_err()
-        {
+        let Some(guard) = rt.try_begin_operation(None) else {
             return Err("Inna operacja jest w toku.".to_string());
+        };
+        if let Some(err) = rt.reload_protection().load_error {
+            return Err(err);
         }
-        let guard = OwnedBusyGuard(rt.is_busy.clone());
         let counts = rt.refresh_running_counts_now(&app);
         let target_running: usize = target_profiles
             .iter()
@@ -2198,6 +2390,29 @@ async fn disable_barbel_mods_and_cleanup(
     let mut removed_items = Vec::new();
     let mut restored_baseline_files = 0usize;
     let mut warnings: Vec<String> = Vec::new();
+    let mut notices: Vec<String> = Vec::new();
+
+    let mut run_cleanup = |prof: &ServerProfileDef, dir: &Path, remove_rc: bool| {
+        let outcome =
+            cleanup_barbel_mods_for_server(dir, &rt.portable_root, prof.id, remove_rc)?;
+        if remove_rc {
+            rt.set_pending_baseline_restore(prof.id, false);
+        }
+        for item in outcome.removed {
+            removed_items.push(format!("{}: {}", prof.title, item));
+        }
+        if let Some(backup_dir) = outcome.backup_dir {
+            let msg = format!(
+                "{}: zachowano kopię Twoich własnych lub zmienionych plików BarbelMods ({}) w {}",
+                prof.title,
+                outcome.backed_up_files,
+                backup_dir.display()
+            );
+            rt.push_log_internal(Some(&app), format!("[BarbelMods] {}", msg));
+            notices.push(msg);
+        }
+        Ok::<(), String>(())
+    };
 
     let protection = if remove_files {
         for prof in &target_profiles {
@@ -2208,20 +2423,12 @@ async fn disable_barbel_mods_and_cleanup(
 
             if !had_barbel_files {
                 // BarbelMods was never installed on this server — never touch official mods/xxxotsrc.lua.
-                let mut removed =
-                    cleanup_barbel_mods_for_server(&dir, &rt.portable_root, prof.id, false)?;
-                for item in removed.drain(..) {
-                    removed_items.push(format!("{}: {}", prof.title, item));
-                }
+                run_cleanup(prof, &dir, false)?;
                 continue;
             }
 
             if !has_official_client {
-                let mut removed =
-                    cleanup_barbel_mods_for_server(&dir, &rt.portable_root, prof.id, true)?;
-                for item in removed.drain(..) {
-                    removed_items.push(format!("{}: {}", prof.title, item));
-                }
+                run_cleanup(prof, &dir, true)?;
                 continue;
             }
 
@@ -2304,11 +2511,7 @@ async fn disable_barbel_mods_and_cleanup(
                     .collect();
 
                 if baseline_entries.is_empty() {
-                    let mut removed =
-                        cleanup_barbel_mods_for_server(&dir, &rt.portable_root, prof.id, true)?;
-                    for item in removed.drain(..) {
-                        removed_items.push(format!("{}: {}", prof.title, item));
-                    }
+                    run_cleanup(prof, &dir, true)?;
                 } else {
                     let cancel_dummy = Arc::new(AtomicBool::new(false));
                     match fetch_specific_manifest_entries_to_memory(
@@ -2320,17 +2523,10 @@ async fn disable_barbel_mods_and_cleanup(
                     .await
                     {
                         Ok(fetched_files) => {
+                            rt.set_pending_baseline_restore(prof.id, false);
                             // Remove BarbelMods directory/state while keeping mods/xxxotsrc.lua
                             // intact until the verified official bytes atomically replace it.
-                            let mut removed = cleanup_barbel_mods_for_server(
-                                &dir,
-                                &rt.portable_root,
-                                prof.id,
-                                false,
-                            )?;
-                            for item in removed.drain(..) {
-                                removed_items.push(format!("{}: {}", prof.title, item));
-                            }
+                            run_cleanup(prof, &dir, false)?;
                             for (rel_path, bytes) in fetched_files {
                                 let target = join_safe_path(&dir, &rel_path)?;
                                 atomic_write_file_windows(&target, &bytes)?;
@@ -2338,15 +2534,8 @@ async fn disable_barbel_mods_and_cleanup(
                             }
                         }
                         Err(err) => {
-                            let mut removed = cleanup_barbel_mods_for_server(
-                                &dir,
-                                &rt.portable_root,
-                                prof.id,
-                                false,
-                            )?;
-                            for item in removed.drain(..) {
-                                removed_items.push(format!("{}: {}", prof.title, item));
-                            }
+                            rt.set_pending_baseline_restore(prof.id, true);
+                            run_cleanup(prof, &dir, false)?;
                             rt.push_log_internal(
                                 Some(&app),
                                 format!(
@@ -2362,11 +2551,8 @@ async fn disable_barbel_mods_and_cleanup(
                     }
                 }
             } else {
-                let mut removed =
-                    cleanup_barbel_mods_for_server(&dir, &rt.portable_root, prof.id, false)?;
-                for item in removed.drain(..) {
-                    removed_items.push(format!("{}: {}", prof.title, item));
-                }
+                rt.set_pending_baseline_restore(prof.id, true);
+                run_cleanup(prof, &dir, false)?;
                 let reason = fetch_err.unwrap_or_else(|| "brak połączenia".to_string());
                 rt.push_log_internal(
                     Some(&app),
@@ -2384,12 +2570,7 @@ async fn disable_barbel_mods_and_cleanup(
 
         let current_prot = if remove_shared_rules {
             let updated_prot = remove_barbel_mods_protection_rules(&rt.portable_root)?;
-            if let Ok(mut guard) = rt.protection.lock() {
-                *guard = updated_prot.clone();
-            }
-            if let Ok(mut cache) = rt.matcher_cache.lock() {
-                *cache = None;
-            }
+            rt.set_protection(updated_prot.clone());
             updated_prot
         } else {
             rt.protection
@@ -2461,7 +2642,13 @@ async fn disable_barbel_mods_and_cleanup(
         removed_items,
         restored_baseline_files,
         warnings,
+        notices,
     })
+}
+
+#[tauri::command]
+fn get_protection_state(state: State<'_, Arc<SharedRuntime>>) -> ProtectionState {
+    state.reload_protection()
 }
 
 #[tauri::command]
@@ -2471,12 +2658,7 @@ fn save_local_protection_rules(
     rules: ProtectionRuleSet,
 ) -> Result<ProtectionState, String> {
     let updated = save_local_rules(&state.portable_root, &rules)?;
-    if let Ok(mut guard) = state.protection.lock() {
-        *guard = updated.clone();
-    }
-    if let Ok(mut cache) = state.matcher_cache.lock() {
-        *cache = None;
-    }
+    state.set_protection(updated.clone());
     state.push_log_internal(
         Some(&app),
         format!(
@@ -2611,6 +2793,17 @@ fn start_running_client_monitor(app: AppHandle, rt: Arc<SharedRuntime>) {
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    let Some(_instance_lock) = acquire_instance_lock(&resolve_portable_root()) else {
+        // Po zamknięciu gry obserwator uruchamia launcher sam, więc wtedy nie pokazujemy okna.
+        if !std::env::args().any(|a| a == "--from-game-exit") {
+            rfd::MessageDialog::new()
+                .set_title("XXXOTS Launcher")
+                .set_description("Launcher z tego folderu jest już uruchomiony.")
+                .show();
+        }
+        return;
+    };
+
     let runtime = Arc::new(SharedRuntime::new());
     let monitor_rt = runtime.clone();
 
@@ -2643,6 +2836,7 @@ pub fn run() {
             save_settings,
             has_barbel_mods_leftovers,
             disable_barbel_mods_and_cleanup,
+            get_protection_state,
             save_local_protection_rules,
             pick_protection_path,
             clear_logs,

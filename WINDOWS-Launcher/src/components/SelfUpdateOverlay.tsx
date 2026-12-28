@@ -27,6 +27,7 @@ interface SelfUpdateOverlayProps {
   isRetryingOffline: boolean;
   animOn: boolean;
   onRetryOffline: () => void;
+  onContinueOffline: () => void;
   onStartUpdate: () => void;
   onCancelUpdate: () => void;
   onSkipUpdate: () => void;
@@ -166,6 +167,7 @@ export const SelfUpdateOverlay: React.FC<SelfUpdateOverlayProps> = ({
   isRetryingOffline,
   animOn,
   onRetryOffline,
+  onContinueOffline,
   onStartUpdate,
   onCancelUpdate,
   onSkipUpdate,
@@ -510,6 +512,13 @@ export const SelfUpdateOverlay: React.FC<SelfUpdateOverlayProps> = ({
               }`}
             />
             <span>{isRetryingOffline ? 'Sprawdzanie...' : 'Sprawdź teraz'}</span>
+          </button>
+          <button
+            type="button"
+            onClick={onContinueOffline}
+            className="spring-btn h-[28px] px-[14px] rounded-[7px] bg-white/10 hover:bg-white/16 border border-white/14 text-[11px] font-semibold text-white/88 cursor-pointer whitespace-nowrap"
+          >
+            Kontynuuj bez sprawdzania
           </button>
         </div>
       )}

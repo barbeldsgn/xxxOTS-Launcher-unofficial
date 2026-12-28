@@ -33,6 +33,25 @@ const MAX_VEC_PREALLOC_BYTES: usize = 16 * 1024 * 1024;
 const MAX_REL_PATH_LEN: usize = 1024;
 const MOVE_RETRY_ATTEMPTS: usize = 8;
 const MOVE_RETRY_DELAY_MS: u64 = 250;
+const LAUNCHER_JSON_TIMEOUT_SECS: u64 = 15;
+const FILES_GZ_TIMEOUT_SECS: u64 = 90;
+/// Powyżej tylu plików do usunięcia aktualizacja pyta użytkownika o zgodę.
+const REMOVALS_WITHOUT_CONFIRMATION: usize = 100;
+const MAX_REMOVED_NAMES_IN_LOG: usize = 60;
+const REMOVALS_SAMPLE_LEN: usize = 5;
+
+#[derive(Debug)]
+pub enum DeltaError {
+    /// Aktualizacja chce usunąć podejrzanie dużo plików i nic jeszcze nie zmieniła na dysku.
+    NeedsRemovalConfirmation { count: usize, sample: Vec<String> },
+    Failed(String),
+}
+
+impl From<String> for DeltaError {
+    fn from(err: String) -> Self {
+        Self::Failed(err)
+    }
+}
 
 #[derive(Debug, Clone)]
 pub struct RangeBatch {
@@ -193,6 +212,7 @@ pub async fn fetch_launcher_config(
     let resp = client
         .get(url)
         .header("Cache-Control", "no-cache")
+        .timeout(Duration::from_secs(LAUNCHER_JSON_TIMEOUT_SECS))
         .send()
         .await
         .map_err(|e| format!("Błąd pobierania launcher.json: {}", e))?;
@@ -225,6 +245,7 @@ pub async fn fetch_gzip_manifest(
     let resp = client
         .get(url)
         .header("Cache-Control", "no-cache")
+        .timeout(Duration::from_secs(FILES_GZ_TIMEOUT_SECS))
         .send()
         .await
         .map_err(|e| format!("Błąd pobierania .files.gz: {}", e))?;
@@ -285,6 +306,7 @@ pub async fn fetch_gzip_manifest(
         });
     }
     manifest.files = normalized_files;
+    validate_manifest_completeness(&manifest)?;
 
     if let Some(dirs) = manifest.empty_dirs {
         manifest.empty_dirs = Some(
@@ -295,6 +317,32 @@ pub async fn fetch_gzip_manifest(
     }
 
     Ok(manifest)
+}
+
+/// Odrzuca pustą lub obciętą listę plików — sprzątanie według niej usunęłoby klienta gry.
+fn validate_manifest_completeness(manifest: &FileManifestJson) -> Result<(), String> {
+    if manifest.files.is_empty() {
+        return Err("Lista plików z serwera (.files.gz) jest pusta.".to_string());
+    }
+    let has_init = manifest.files.iter().any(|f| f.p.eq_ignore_ascii_case("init.lua"));
+    let has_exe = manifest
+        .files
+        .iter()
+        .any(|f| !f.p.contains('/') && f.p.to_ascii_lowercase().ends_with(".exe"));
+    if !has_init || !has_exe {
+        return Err(
+            "Lista plików z serwera (.files.gz) jest niekompletna (brak init.lua lub pliku .exe gry)."
+                .to_string(),
+        );
+    }
+    Ok(())
+}
+
+fn to_rel_display(path: &Path, root: &Path) -> String {
+    path.strip_prefix(root)
+        .unwrap_or(path)
+        .to_string_lossy()
+        .replace('\\', "/")
 }
 
 /// Computes which manifest files must be downloaded/updated on disk while skipping
@@ -825,6 +873,7 @@ pub async fn fetch_specific_manifest_entries_to_memory(
 }
 
 /// Runs the full SHA-256 HTTP Range delta update for a server folder.
+/// `confirmed_removals` to liczba usunięć, na którą użytkownik już się zgodził (0 = brak zgody).
 pub async fn run_delta_update<P, L>(
     client: &Client,
     otc: &OtClientConfigJson,
@@ -832,9 +881,10 @@ pub async fn run_delta_update<P, L>(
     dest_root: &Path,
     matcher: Arc<ProtectionMatcher>,
     cancel: Arc<AtomicBool>,
+    confirmed_removals: usize,
     on_progress: P,
     on_log: L,
-) -> Result<DeltaSyncStats, String>
+) -> Result<DeltaSyncStats, DeltaError>
 where
     P: Fn(f64, u64, u64, f64, String) + Send + Sync + 'static,
     L: Fn(String) + Send + Sync + 'static,
@@ -855,7 +905,19 @@ where
     .map_err(|e| format!("Błąd skanowania plików: {}", e))?;
 
     if cancel.load(Ordering::Relaxed) {
-        return Err("CANCELLED".to_string());
+        return Err("CANCELLED".to_string().into());
+    }
+
+    let planned_removals = find_removable_extra_files(manifest, dest_root, &matcher);
+    if planned_removals.len() > REMOVALS_WITHOUT_CONFIRMATION.max(confirmed_removals) {
+        return Err(DeltaError::NeedsRemovalConfirmation {
+            count: planned_removals.len(),
+            sample: planned_removals
+                .iter()
+                .take(REMOVALS_SAMPLE_LEN)
+                .map(|p| to_rel_display(p, dest_root))
+                .collect(),
+        });
     }
 
     if let Some(ref dirs) = manifest.empty_dirs {
@@ -871,7 +933,7 @@ where
     for entry in &needed {
         if entry.s == 0 {
             if !entry.h.eq_ignore_ascii_case(EMPTY_SHA256) {
-                return Err(format!("Zły SHA-256 dla pustego pliku {}", entry.p));
+                return Err(format!("Zły SHA-256 dla pustego pliku {}", entry.p).into());
             }
             let target = join_safe_path(dest_root, &entry.p)?;
             atomic_write_file_windows(&target, &[])?;
@@ -891,7 +953,7 @@ where
 
         for e in non_empty {
             if e.c == 0 {
-                return Err(format!("Nieprawidłowy rozmiar skompresowany (0 B) dla {}", e.p));
+                return Err(format!("Nieprawidłowy rozmiar skompresowany (0 B) dla {}", e.p).into());
             }
             if e.c > BATCH_MAX_SIZE_BYTES {
                 large_entries.push(e);
@@ -949,7 +1011,7 @@ where
 
         let cdn_url = resolve_redirect_url(client, &otc.url).await;
         if cancel.load(Ordering::Relaxed) {
-            return Err("CANCELLED".to_string());
+            return Err("CANCELLED".to_string().into());
         }
 
         let downloaded_acc = Arc::new(AtomicU64::new(0));
@@ -1206,28 +1268,43 @@ where
             }
         }
         if let Some(err) = first_err {
-            return Err(err);
+            return Err(err.into());
         }
         if saw_aborted {
             if cancel.load(Ordering::Relaxed) {
-                return Err("CANCELLED".to_string());
+                return Err("CANCELLED".to_string().into());
             }
-            return Err("Pobieranie przerwane z powodu błędu równoległego zadania.".to_string());
+            return Err("Pobieranie przerwane z powodu błędu równoległego zadania.".to_string().into());
         }
         emit_delta_progress(true);
     }
 
     if cancel.load(Ordering::Relaxed) {
-        return Err("CANCELLED".to_string());
+        return Err("CANCELLED".to_string().into());
     }
 
     // Remove stale files absent from manifest unless protected by do_not_delete / do_not_modify
     let extra_files = find_removable_extra_files(manifest, dest_root, &matcher);
-    let mut removed_files = 0usize;
+    let mut removed_names = Vec::new();
     for path in extra_files {
         if fs::remove_file(&path).is_ok() {
-            removed_files += 1;
+            removed_names.push(to_rel_display(&path, dest_root));
         }
+    }
+    let removed_files = removed_names.len();
+    if removed_files > 0 {
+        let shown = removed_files.min(MAX_REMOVED_NAMES_IN_LOG);
+        let rest = if removed_files > shown {
+            format!(" … i {} więcej", removed_files - shown)
+        } else {
+            String::new()
+        };
+        on_log(format!(
+            "Usunięto pliki spoza listy serwera ({}): {}{}",
+            removed_files,
+            removed_names[..shown].join(", "),
+            rest
+        ));
     }
 
     Ok(DeltaSyncStats {
@@ -1438,3 +1515,95 @@ where
     })
 }
 
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::models::ProtectionRuleSet;
+
+    fn manifest(paths: &[&str]) -> FileManifestJson {
+        FileManifestJson {
+            format: None,
+            zip_sha256: None,
+            zip_size: None,
+            empty_dirs: None,
+            files: paths
+                .iter()
+                .map(|p| RemoteFileEntry {
+                    p: p.to_string(),
+                    s: 0,
+                    h: EMPTY_SHA256.to_string(),
+                    o: 0,
+                    c: 0,
+                    m: 0,
+                })
+                .collect(),
+        }
+    }
+
+    #[test]
+    fn rejects_empty_or_truncated_manifest() {
+        assert!(validate_manifest_completeness(&manifest(&[])).is_err());
+        assert!(validate_manifest_completeness(&manifest(&["init.lua", "data/a.png"])).is_err());
+        assert!(validate_manifest_completeness(&manifest(&["init.lua", "media/Media.exe"])).is_err());
+        assert!(validate_manifest_completeness(&manifest(&["XXXOTS-OTClient.exe"])).is_err());
+        assert!(
+            validate_manifest_completeness(&manifest(&["init.lua", "XXXOTS-OTClient.exe"])).is_ok()
+        );
+    }
+
+    #[tokio::test]
+    async fn mass_removal_needs_confirmation_and_is_logged() {
+        let root = std::env::temp_dir().join(format!("xxxots_upd_{}", Uuid::new_v4()));
+        fs::create_dir_all(root.join("modules")).unwrap();
+        for name in ["init.lua", "XXXOTS-OTClient.exe"] {
+            fs::write(root.join(name), b"").unwrap();
+        }
+        let extra = REMOVALS_WITHOUT_CONFIRMATION + 1;
+        for i in 0..extra {
+            fs::write(root.join("modules").join(format!("{i}.lua")), b"x").unwrap();
+        }
+        let otc = OtClientConfigJson {
+            version: "1".into(),
+            url: "https://example.invalid/client.zip".into(),
+            sha256: String::new(),
+            files_url: None,
+            files_sha256: None,
+            executable: None,
+            folder: None,
+            size_mb: None,
+        };
+        let man = manifest(&["init.lua", "XXXOTS-OTClient.exe"]);
+        let matcher =
+            Arc::new(ProtectionMatcher::compile(&ProtectionRuleSet::default()).unwrap());
+        let logs = Arc::new(Mutex::new(Vec::<String>::new()));
+
+        for confirmed in [0, extra] {
+            let logs_c = logs.clone();
+            let res = run_delta_update(
+                &Client::new(),
+                &otc,
+                &man,
+                &root,
+                matcher.clone(),
+                Arc::new(AtomicBool::new(false)),
+                confirmed,
+                |_, _, _, _, _| {},
+                move |msg| logs_c.lock().unwrap().push(msg),
+            )
+            .await;
+            let left = fs::read_dir(root.join("modules")).unwrap().count();
+            if confirmed == 0 {
+                assert!(matches!(
+                    res,
+                    Err(DeltaError::NeedsRemovalConfirmation { count, .. }) if count == extra
+                ));
+                assert_eq!(left, extra);
+            } else {
+                assert_eq!(res.unwrap().removed_files, extra);
+                assert_eq!(left, 0);
+            }
+        }
+        assert!(logs.lock().unwrap().iter().any(|l| l.contains("modules/")));
+        let _ = fs::remove_dir_all(&root);
+    }
+}

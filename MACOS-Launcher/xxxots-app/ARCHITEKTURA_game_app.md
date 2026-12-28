@@ -47,8 +47,8 @@ Plik celowo ma rozszerzenie `.conf` (nie `.env`), aby nie był filtrowany przez 
 
 Łatki nakładane są w kolejności numerycznej przez `git apply --check` i `git apply` na czystym klonie przypiętego commitu `opentibiabr/otclient`.
 
-### `01-cocoa-window-and-options.patch` *(`cocoawindow.h`, `cocoawindow.mm`)*
-- **Odczyt konfiguracji `mac_options.cfg`:** `otclientEnsureMacOptionsPath()` (wywoływane w konstruktorze `101` z ustawieniem `cwd` oraz leniwie bez `chdir` przy kolejnych odczytach, ze wsparciem dla `XXXOTS-OTClient` i `XXXOTSULTRA-OTClient`) oraz `otclientLoadMacOptions()` wczytują 14 aktywnych kluczy okna, klawiatury i myszy (`fix_mouse_scaling`, `custom_mc_force_exit`, `dynamic_window_title`, `swap_ctrl_cmd`, `rotate_ctrl_only`, `separate_hotkey_mods`, `keep_cmd_text_shortcuts`, `allow_ctrl_text_shortcuts`, `block_ctrl_arrows`, `window_resolution`, `window_monitor_mode`, `window_monitor_id`, `window_monitor_name`, `window_position`). Przestarzały klucz `window_position_multi_monitor` jest jawnie ignorowany (no-op dla kompatybilności wstecznej). Współdzielone między wątkami przełączniki (`dynamic_window_title`, `swap_ctrl_cmd`, `separate_hotkey_mods`, `block_ctrl_arrows`) są przechowywane w `std::atomic<bool>`.
+### `01-cocoa-window-and-options.patch` *(`cocoawindow.*`, `platformwindow.h`, `graphicalapplication.*`, `adaptativeframecounter.*`)*
+- **Odczyt konfiguracji `mac_options.cfg`:** `otclientEnsureMacOptionsPath()` (wywoływane w konstruktorze `101` z ustawieniem `cwd` oraz leniwie bez `chdir` przy kolejnych odczytach, ze wsparciem dla `XXXOTS-OTClient` i `XXXOTSULTRA-OTClient`) oraz `otclientLoadMacOptions()` wczytują 15 aktywnych kluczy okna, klawiatury i myszy (`fix_mouse_scaling`, `custom_mc_force_exit`, `dynamic_window_title`, `swap_ctrl_cmd`, `rotate_ctrl_only`, `separate_hotkey_mods`, `keep_cmd_text_shortcuts`, `allow_ctrl_text_shortcuts`, `block_ctrl_arrows`, `background_fps_limit`, `window_resolution`, `window_monitor_mode`, `window_monitor_id`, `window_monitor_name`, `window_position`). Przestarzały klucz `window_position_multi_monitor` jest jawnie ignorowany (no-op dla kompatybilności wstecznej). Współdzielone między wątkami przełączniki (`dynamic_window_title`, `swap_ctrl_cmd`, `separate_hotkey_mods`, `block_ctrl_arrows`) są przechowywane w `std::atomic<bool>`.
 - **Dynamiczny tytuł okna macOS (`dynamic_window_title`, domyślnie ON):**
   - Format online w UTF-8 (`NSUTF8StringEncoding`): `<Świat> • <Nick> <Level> <Profesja>` (np. `XXXOTS Long • Barbel 450 EK`, środkowa kropka `•` U+2022 / `\xE2\x80\xA2`, fallback świata z `CFBundleDisplayName` / `XXXOTS Long`).
   - Mapowanie skrótów profesji: `EK`/`K`, `RP`/`P`, `ED`/`D`, `MS`/`S`, `EM`/`M`, czysta obsługa braku profesji (Rookgaard) oraz bezpieczny fallback dla nieznanego ID bez wiszącej spacji.
@@ -66,11 +66,16 @@ Plik celowo ma rozszerzenie `.conf` (nie `.env`), aby nie był filtrowany przez 
   - Zapamiętywanie ostatniej pozycji, rozmiaru, monitora i stanu zmaksymalizowania (`OTLastWindowMaximized` w `NSUserDefaults`, `otclientFlushWindowFrameBeforeExit`) bez nadpisywania zapisanej ramki `Auto` przez presety ani przez „Wymuś”.
 - **Blokada skrótów systemowych `Control + Strzałki` (MC-safe):**
   - Wykorzystuje prywatny framework **`SkyLight.framework`** na kolejce szeregowej `com.xxxots.game.hotkeyguard` (lista ID `kOTArrowHotkeyIds[10] = {32..37, 79..82}`, per-użytkownikowa współdzielona maska stanu w `NSTemporaryDirectory()` jako `xxxots_hk_mask_<uid>.bin` oraz 60 ms MC-debounce przy przełączaniu między oknami MC).
-  - Opcjonalny **tryb PRO (`CGEventTap`)**: jeśli aplikacja posiada uprawnienie *Dostępność*, tworzy `CGEventTapCreate(kCGHIDEventTap, ...)` na dedykowanym wątku `std::thread` z własną pętlą `CFRunLoopRunInMode` (z auto-ponownym włączeniem po timeout oraz czystym zatrzymaniem przez `CFRunLoopStop`/`CFRunLoopWakeUp` + `join()`).
-  - Bezpieczne sprzątanie przy wyjściu: `CocoaWindow::terminate()` zwalnia monitor klawiatury (`g_otKeyMonitor`) i token `g_otLatencyActivity`, a pojedynczy obserwator `NSApplicationWillTerminateNotification` zapisuje ramkę okna i przywraca skróty systemowe (`otclientHotkeyGuardRestoreOnExit()`).
+  - Opcjonalny **tryb PRO (`CGEventTap`)**: jeśli aplikacja posiada uprawnienie *Dostępność*, tworzy `CGEventTapCreate(kCGHIDEventTap, ...)` na dedykowanym wątku `std::thread` z własną pętlą `CFRunLoop` bez cyklicznego budzenia (auto-ponowne włączenie po timeout, wyłączenie tapu po utracie fokusu, zatrzymanie przez `CFRunLoopPerformBlock` + `join()`).
+  - Bezpieczne sprzątanie przy wyjściu: `CocoaWindow::terminate()` zwalnia monitor klawiatury (`g_otKeyMonitor`) i token `g_otGameplayActivity`, a pojedynczy obserwator `NSApplicationWillTerminateNotification` zapisuje ramkę okna i przywraca skróty systemowe (`otclientHotkeyGuardRestoreOnExit()`).
 - **Live-Reload bez pollingu (Darwin Notifications):**
   - `com.xxxots.launcher.macOptionsChanged` → wywołuje `reloadMacOptions()`, ponownie wczytuje `mac_options.cfg`, przelicza `internalInitKeyMap()`, synchronizuje strażnika `block_ctrl_arrows`, aktualizuje dynamiczny tytuł okna i wywołuje zarejestrowany hook wątku Lua (`otclientRegisterMacOptionsReloadLuaHook`) dla synchronizacji etykiet hotkeyów.
   - `com.xxxots.launcher.macWindowGeometryApply` → wywołuje `applyConfiguredWindowGeometry(true)` do natychmiastowego przemieszczenia/przeskalowania otwartych okien.
+- **Wydajność okna (`graphicalapplication.*`, `adaptativeframecounter.*`, `platformwindow.h`):**
+  - Rysowanie jest wstrzymane, gdy okna nie widać (minimalizacja, pełne zasłonięcie, inny Space) — `NSWindowDidChangeOcclusionStateNotification` ustawia `m_occluded`, a obie pętle sprawdzają `canRender()`. Sieć i skrypty działają dalej (odpytywanie co 10 ms).
+  - `background_fps_limit` (`0` = bez limitu, `15..240`) ogranicza FPS widocznego okna bez fokusu.
+  - Token `NSProcessInfo` (ochrona przed App Nap) jest trzymany tylko, gdy postać jest online, i nie blokuje usypiania Maca.
+  - Wątek gry zapisuje informację o aktywnym polu tekstowym do `std::atomic<bool>`; obsługa klawiszy nie czyta drzewa UI. `move()`/`resize()`/`maximize()` wywołane z wątku gry są przenoszone na wątek główny.
 - **Poprawki myszy / HiDPI i stanu online:** bezpieczne skalowanie kursora na Retina (`m_displayDensity > 0.0f`) oraz obsługa `otclientSetGameOnline(bool)` i `otclientUpdateDynamicWindowTitle(...)` (wywoływanych przez łatkę `03`) na potrzeby ochrony `⌘Q` i paska tytułu.
 
 ### `02-textedit-mac-focus-and-hotkeys.patch` *(`uitextedit.h`, `uitextedit.cpp`)*
@@ -94,7 +99,8 @@ Plik celowo ma rozszerzenie `.conf` (nie `.env`), aby nie był filtrowany przez 
 
 ### `05-macos-native-perf.patch` *(`spriteappearances.h/.cpp`, `thingtypemanager.cpp`)*
 - **Równoległy preload arkuszy `.bmp.lzma` na Apple Silicon (P-cores):**
-  - Czyta 4 własne klucze z `mac_options.cfg`: `preload_map_sprites` (`auto` / `on` / `off`), `preload_ram_limit_gb` (domyślnie `6 GB`, silnik akceptuje `2..32 GB`; presety UI launchera: `2..12 GB`), `preload_mc_reduce_ram`, `preload_mc_ram_limit_gb` (domyślnie `3 GB`, silnik akceptuje `0..32 GB` z ograniczeniem do limitu głównego okna; presety UI launchera: `0..6 GB`).
+  - Czyta 4 własne klucze z `mac_options.cfg`: `preload_map_sprites` (`auto` / `on` / `off`), `preload_ram_limit_gb` (domyślnie `6 GB`, silnik akceptuje `2..32 GB`; presety UI launchera: `2..12 GB`), `preload_mc_reduce_ram` (domyślnie włączone), `preload_mc_ram_limit_gb` (domyślnie `3 GB`, silnik akceptuje `0..32 GB` z ograniczeniem do limitu głównego okna; presety UI launchera: `0..6 GB`).
+  - Tryb `auto` wczytuje tylko arkusze priorytetowe (ok. 0,7 GB), `on` — wszystkie (ok. 3,5 GB na okno).
   - W trybie `auto` automatycznie pomija preload na maszynach z `< 16 GB RAM` (`kAutoMinSystemRamBytes`) lub przy nieznanym rozmiarze pamięci (`ramBytes == 0`).
   - Wykrywa liczbę rdzeni wydajnościowych (`getPerformanceCoreCount()`), uruchamia wątki robocze w kolejce GCD `QOS_CLASS_USER_INITIATED` i priorytetyzuje arkusze powiązane z **Items / Effects / Missiles** (przekazane z `thingtypemanager.cpp` do `startBackgroundPreload`).
   - Kontroluje zużycie pamięci przez `vmInfo.phys_footprint` / `peak_footprint` z marginesem bezpieczeństwa `64 MiB` (`kSoftStopHeadroomBytes`), a dla kolejnych okien MC (`mc_window=#2+`, wykrywanych po nazwie binarki i pakietu `.app` z wykluczeniem launchera) potrafi obniżyć limit lub wyłączyć preload (`mc_limit=0GB`).
@@ -105,7 +111,7 @@ Plik celowo ma rozszerzenie `.conf` (nie `.env`), aby nie był filtrowany przez 
 
 ---
 
-## 4. Kontrakt `mac_options.cfg` (19 kluczy)
+## 4. Kontrakt `mac_options.cfg` (20 kluczy)
 
 Plik `mac_options.cfg` jest zapisywany atomowo przez launcher do katalogu klienta (`XXXOTS-OTClient/`, `XXXOTSULTRA-OTClient/`) i chroniony regułą `do_not_modify`.
 
@@ -114,6 +120,7 @@ Plik `mac_options.cfg` jest zapisywany atomowo przez launcher do katalogu klient
 | **Mysz, MC i tytuł** | `fix_mouse_scaling`, `custom_mc_force_exit`, `dynamic_window_title` | Łatki `01`, `03` | Tak (`macOptionsChanged`) |
 | **Klawiatura** | `swap_ctrl_cmd`, `rotate_ctrl_only`, `separate_hotkey_mods`, `keep_cmd_text_shortcuts`, `allow_ctrl_text_shortcuts`, `block_ctrl_arrows` | Łatki `01`, `02`, `03` | Tak (`macOptionsChanged`) |
 | **Okno gry** | `window_resolution`, `window_monitor_mode`, `window_monitor_id`, `window_monitor_name`, `window_position`, `window_position_multi_monitor` *(przestarzały, no-op)* | Łatka `01` | Tak — przycisk **„Wymuś na otwartych oknach”** (`macWindowGeometryApply`) |
+| **Wydajność** | `background_fps_limit` | Łatka `01` | Tak (`macOptionsChanged`) |
 | **Preload mapy** | `preload_map_sprites`, `preload_ram_limit_gb`, `preload_mc_reduce_ram`, `preload_mc_ram_limit_gb` | Łatka `05` | Od następnego uruchomienia okna gry |
 
 ---
@@ -126,7 +133,7 @@ Plik `mac_options.cfg` jest zapisywany atomowo przez launcher do katalogu klient
 3. Wykrywa lub klonuje `vcpkg` (`VCPKG_BASELINE`) z obsługą binarnego cache (`VCPKG_DEFAULT_BINARY_CACHE`).
 4. Konfiguruje CMake + Ninja (`Release`, `arm64`, C++23, `MACOSX_DEPLOYMENT_TARGET=14.0`, `BUILD_STATIC_LIBRARY=ON`, `SPEED_UP_BUILD_UNITY=ON`, `TOGGLE_BOT_PROTECTION=OFF`, `ccache` gdy dostępny).
 5. Kompiluje cel `otclient`.
-6. Weryfikuje binarkę (`lipo -archs`, `otool -L` — brak niesystemowych zależności spoza `/System/Library/`, `/usr/lib/`, `@rpath`, `@executable_path`, `@loader_path` oraz `otool -l` — brak `LC_RPATH` wskazujących na `/opt/homebrew` lub `/usr/local`), uzupełnia `Info.plist` (m.in. `XXXOTSBuildDate`, `LSSupportsGameMode = true`, `GCSupportsGameMode = true`, `LSMultipleInstancesProhibited = false`), czyści kwarantannę (`xattr -cr`), podpisuje ad-hoc (`codesign --force --deep --sign -` + `--verify --deep --strict`), pakuje `OTClientTemplate.app.zip` (`ditto`) oraz generuje `mac_client.json` z `templateSha256`, `templateSize` i `patchesSha256`.
+6. Weryfikuje binarkę (`lipo -archs`, `otool -L` — brak niesystemowych zależności spoza `/System/Library/`, `/usr/lib/`, `@rpath`, `@executable_path`, `@loader_path` oraz `otool -l` — brak `LC_RPATH` wskazujących na `/opt/homebrew` lub `/usr/local`), uzupełnia `Info.plist` (m.in. `XXXOTSBuildDate`, `LSSupportsGameMode = true`, `GCSupportsGameMode = true`, `LSMultipleInstancesProhibited = false`), zapisuje kopię z symbolami (`dist/OTClient-symbols.zip`) i odchudza binarkę (`strip -x`), czyści kwarantannę (`xattr -cr`), podpisuje ad-hoc (`codesign --force --deep --sign -` + `--verify --deep --strict`), pakuje `OTClientTemplate.app.zip` (`ditto`) oraz generuje `mac_client.json` z `templateSha256`, `templateSize` i `patchesSha256`.
 
 ### Workflow CI `.github/workflows/build-macos-game-engine.yml`
 - **Wyzwalanie i runner:** `push` na `main` przy zmianach w `MACOS-Launcher/xxxots-app/**` (z wyłączeniem plików dokumentacji `!MACOS-Launcher/xxxots-app/*.md`) lub w pliku workflowa, oraz ręcznie przez `workflow_dispatch` (`publish_release`, `force_clean_cache`, `verify_swift_launcher`). Job kompilacji działa na przypiętym obrazie `macos-15`.

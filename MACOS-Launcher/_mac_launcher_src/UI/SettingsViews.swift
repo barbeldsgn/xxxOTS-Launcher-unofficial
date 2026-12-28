@@ -438,6 +438,7 @@ struct SettingsTabButton: View {
                     isPressed = pressed
                 }
             )
+            .accessibilityName(title)
         )
         .accessibilityElement(children: .combine)
         .accessibilityAddTraits(.isButton)
@@ -458,6 +459,8 @@ struct InlineOptionsView: View {
     let onSelectServerTheme: (String) -> Void
     let onOpenProtectionFile: () -> Void
     let onBrowseProtectionPath: () -> String?
+    let canVerifyFiles: Bool
+    let onVerifyFiles: () -> Void
     let repairServerTitle: String
     let repairServerShortName: String
     let canRepairApp: Bool
@@ -675,6 +678,7 @@ struct InlineOptionsView: View {
                 }
                 onSelectServerTheme(id)
             }
+            .accessibilityName(title)
         )
         .accessibilityElement(children: .combine)
         .accessibilityAddTraits(.isButton)
@@ -895,6 +899,7 @@ struct InlineOptionsView: View {
                                 draft.singleServerMode.toggle()
                             }
                         }
+                        .accessibilityName(draft.singleServerMode ? "Ukryj drugi serwer: włączone" : "Ukryj drugi serwer: wyłączone")
                     )
                     .help(
                         draft.defaultServerId == "ultra"
@@ -1268,6 +1273,7 @@ struct InlineOptionsView: View {
                                 NativeClickOverlay(isEnabled: true) {
                                     restoreProtectionKeepCustom()
                                 }
+                                .accessibilityName("Przywróć domyślne i zostaw własne")
                             )
 
                             VStack(alignment: .leading, spacing: 2) {
@@ -1292,6 +1298,7 @@ struct InlineOptionsView: View {
                                 NativeClickOverlay(isEnabled: true) {
                                     restoreProtectionClearCustom()
                                 }
+                                .accessibilityName("Przywróć domyślne i usuń własne")
                             )
 
                             HStack {

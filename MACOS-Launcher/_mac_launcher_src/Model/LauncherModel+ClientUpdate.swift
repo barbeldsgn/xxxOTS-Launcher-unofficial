@@ -4,13 +4,19 @@ import AppKit
 extension LauncherModel {
     // MARK: - Delta-Update HTTP Range + animacja zakonczenia
 
-    func updateFiles(for p: ServerProfile) {
+    /// `verifyAllFiles` sprawdza sumy wszystkich plików klienta także przy tym samym numerze wersji.
+    func updateFiles(for p: ServerProfile, verifyAllFiles: Bool = false) {
         guard isBaseDirWritable() else {
             log("BŁĄD: Brak praw zapisu w katalogu launchera (\(baseDir)). Przenieś launcher i uruchom xattr -cr.")
             return
         }
         if !NSRunningApplication.runningApplications(withBundleIdentifier: p.bundleId).isEmpty {
             log("Nie można zaktualizować \(p.title) — najpierw zamknij wszystkie uruchomione okna gry.")
+            return
+        }
+        guard reloadProtectionRules() else {
+            log("Aktualizacja \(p.title) wstrzymana: najpierw popraw plik protection_rules.local.json.")
+            showProtectionFileAlert = true
             return
         }
         guard let otc = states[p.id]?.remoteConfig else {
@@ -89,7 +95,7 @@ extension LauncherModel {
             do {
                 let hasFilesOnDisk = fm.fileExists(atPath: destRoot.appendingPathComponent("init.lua").path)
                 let localStateBefore = self.loadLocalState(for: p)
-                let needOfficialCheck = !hasFilesOnDisk || localStateBefore.version != otc.version || initialOfficialDeltaCount > 0
+                let needOfficialCheck = verifyAllFiles || !hasFilesOnDisk || localStateBefore.version != otc.version || initialOfficialDeltaCount > 0
                 let gameAppPendingNow = autoUpdateGameAppEnabled
                     && (initialGameAppNeedsUpdate || !fm.fileExists(atPath: self.appURL(for: p).path))
 
@@ -391,9 +397,12 @@ extension LauncherModel {
                         return
                     }
 
+                    self.removeStaleClientModules(for: p, manifest: manifest, destRoot: destRoot)
                     self.writeRuntimeOptionsConfig(for: p)
                     self.applyRuntimeClientIcon(for: p)
-                    self.saveLocalVersion(otc.version, for: p)
+                    if !needed.isEmpty || localStateBefore.version != otc.version {
+                        self.saveLocalVersion(otc.version, for: p)
+                    }
                 }
 
                 // Faza aktualizacji silnika game.app (gdy wykryto nową wersję w game-release lub brakuje .app)
@@ -527,6 +536,16 @@ extension LauncherModel {
                             }
                         }
 
+                        // Najpierw komplet plików obok, dopiero potem podmiana — błąd w połowie nie zostawia mieszanki wersji
+                        let stagePrefix = ".xxxots_barbel_stage_"
+                        for item in (try? fm.contentsOfDirectory(atPath: destRoot.path)) ?? [] where item.hasPrefix(stagePrefix) {
+                            try? fm.removeItem(at: destRoot.appendingPathComponent(item))
+                        }
+                        let stageRoot = destRoot.appendingPathComponent("\(stagePrefix)\(UUID().uuidString)", isDirectory: true)
+                        let stagedFilesRoot = stageRoot.appendingPathComponent("files", isDirectory: true)
+                        var keepStage = false
+                        defer { if !keepStage { try? fm.removeItem(at: stageRoot) } }
+
                         let bmSem = DispatchSemaphore(value: Tuning.maxConcurrentDownloads)
                         let bmGroup = DispatchGroup()
 
@@ -558,8 +577,9 @@ extension LauncherModel {
                                     guard isInside(dstURL, root: destRoot) else {
                                         throw NSError(domain: "PATH", code: -17, userInfo: [NSLocalizedDescriptionKey: "Ścieżka BarbelMods poza katalogiem klienta: \(item.relPath)"])
                                     }
-                                    try fm.createDirectory(at: dstURL.deletingLastPathComponent(), withIntermediateDirectories: true)
-                                    try rawData.write(to: dstURL, options: .atomic)
+                                    let stagedURL = stagedFilesRoot.appendingPathComponent(item.relPath)
+                                    try fm.createDirectory(at: stagedURL.deletingLastPathComponent(), withIntermediateDirectories: true)
+                                    try rawData.write(to: stagedURL, options: .atomic)
                                     bmAcc.incrementWrittenFiles()
                                 } catch {
                                     bmAcc.recordError(error)
@@ -577,35 +597,42 @@ extension LauncherModel {
                             throw err
                         }
 
-                        for staleRel in bmDiff.stalePaths {
-                            let staleURL = destRoot.appendingPathComponent(staleRel)
-                            if isInside(staleURL, root: destRoot) && fm.fileExists(atPath: staleURL.path) {
-                                try? fm.removeItem(at: staleURL)
+                        // Bez zapisanych sum nie wiadomo, czy gracz zmienił plik w custom/, więc zostaje jego kopia
+                        if localBarbel?.managedHashes == nil {
+                            for item in bmDiff.needed where isBarbelModsUserFile(item.relPath) {
+                                let current = destRoot.appendingPathComponent(item.relPath)
+                                guard fm.fileExists(atPath: current.path) else { continue }
+                                guard let copy = backupCorruptFile(at: current) else {
+                                    throw NSError(domain: "BARBELMODS", code: -19, userInfo: [NSLocalizedDescriptionKey: "Nie udało się zrobić kopii \(item.relPath) przed aktualizacją."])
+                                }
+                                self.log("BarbelMods (\(p.title)): kopia poprzedniego pliku \(item.relPath) → \(copy.lastPathComponent).")
                             }
                         }
 
-                        let managed = bmManifest.files.compactMap { normalizeBarbelModsRelPath($0.path) }
-                        let newState = BarbelModsLocalState(
-                            version: bmManifest.version,
-                            tag: bmManifest.tag,
-                            wikiGenerated: bmManifest.wikiGenerated,
-                            updatedAt: DateFormatters.stateTime(),
-                            managedPaths: managed
-                        )
+                        do {
+                            try commitStagedFiles(
+                                bmDiff.needed.map {
+                                    StagedFile(
+                                        staged: stagedFilesRoot.appendingPathComponent($0.relPath),
+                                        destination: destRoot.appendingPathComponent($0.relPath)
+                                    )
+                                },
+                                removing: bmDiff.stalePaths.map { destRoot.appendingPathComponent($0) }.filter { isInside($0, root: destRoot) },
+                                backupDir: stageRoot.appendingPathComponent("backup", isDirectory: true)
+                            )
+                        } catch {
+                            keepStage = error is StageRollbackError
+                            throw error
+                        }
+
+                        let newState = self.makeBarbelModsLocalState(from: bmManifest, updatedAt: DateFormatters.stateTime())
                         self.saveBarbelModsLocalState(newState, for: p)
                         installedBarbelVersion = bmManifest.version
                         installedBarbelUpdatedAt = newState.updatedAt
                         self.appendUpdateLog("MAC BARBELMODS \(p.id) v\(bmManifest.version): pobrane \(bmDiff.needed.count) (\(formatBytes(totalBmBytes))), usuniete \(bmDiff.stalePaths.count)")
                         self.log("SUKCES BarbelMods (\(p.title) v\(bmManifest.version)): zaktualizowano \(bmDiff.needed.count) plików (\(formatBytes(totalBmBytes))).")
-                    } else if localBarbel?.version != bmManifest.version {
-                        let managed = bmManifest.files.compactMap { normalizeBarbelModsRelPath($0.path) }
-                        let newState = BarbelModsLocalState(
-                            version: bmManifest.version,
-                            tag: bmManifest.tag,
-                            wikiGenerated: bmManifest.wikiGenerated,
-                            updatedAt: DateFormatters.stateTime(),
-                            managedPaths: managed
-                        )
+                    } else if localBarbel?.version != bmManifest.version || localBarbel?.managedHashes == nil {
+                        let newState = self.makeBarbelModsLocalState(from: bmManifest, updatedAt: DateFormatters.stateTime())
                         self.saveBarbelModsLocalState(newState, for: p)
                         installedBarbelVersion = bmManifest.version
                         installedBarbelUpdatedAt = newState.updatedAt
@@ -656,6 +683,30 @@ extension LauncherModel {
                     self.log("BŁĄD aktualizacji \(p.title): \(error.localizedDescription)")
                 }
             }
+        }
+    }
+
+    /// Przenosi do Kosza stare moduły serwera, których nie ma już w manifeście (z poszanowaniem reguł ochrony).
+    private func removeStaleClientModules(for p: ServerProfile, manifest: FileManifestJSON, destRoot: URL) {
+        let stale = findStaleModuleFiles(
+            manifestPaths: manifest.files.map(\.p),
+            root: destRoot,
+            rules: currentLocalProtection()
+        )
+        guard !stale.isEmpty else { return }
+        let stamp = DateFormatters.stateTime().replacingOccurrences(of: ":", with: "-")
+        do {
+            let leftover = try moveFilesToTrash(
+                stale,
+                root: destRoot,
+                holdingParent: URL(fileURLWithPath: baseDir),
+                folderName: "XXXOTS stare moduły \(p.id) \(stamp)"
+            )
+            appendUpdateLog("MAC STARE MODULY \(p.id): \(stale.count)")
+            let place = leftover.map { "folderu \($0.path) (Kosz jest niedostępny)" } ?? "Kosza"
+            log("\(p.title): przeniesiono do \(place) \(stale.count) starych plików z modules/, których serwer już nie używa.")
+        } catch {
+            log("OSTRZEŻENIE (\(p.title)): nie udało się usunąć starych modułów: \(error.localizedDescription)")
         }
     }
 

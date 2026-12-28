@@ -37,50 +37,6 @@ struct VersionStateJSON: Codable {
     var updatedAt: String?
 }
 
-enum SupportedExeSha256Value: Codable, Equatable {
-    case single(String)
-    case map([String: String])
-
-    init(from decoder: Decoder) throws {
-        let container = try decoder.singleValueContainer()
-        if let dict = try? container.decode([String: String].self) {
-            self = .map(dict)
-        } else if let str = try? container.decode(String.self) {
-            self = .single(str)
-        } else {
-            self = .map([:])
-        }
-    }
-
-    func encode(to encoder: Encoder) throws {
-        var container = encoder.singleValueContainer()
-        switch self {
-        case .single(let value):
-            try container.encode(value)
-        case .map(let dict):
-            try container.encode(dict)
-        }
-    }
-
-    func sha256(for serverId: String) -> String? {
-        switch self {
-        case .single(let value):
-            let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
-            return trimmed.isEmpty ? nil : trimmed
-        case .map(let dict):
-            if let direct = dict[serverId]?.trimmingCharacters(in: .whitespacesAndNewlines), !direct.isEmpty {
-                return direct
-            }
-            let lowerId = serverId.lowercased()
-            for (k, v) in dict where k.lowercased() == lowerId {
-                let trimmed = v.trimmingCharacters(in: .whitespacesAndNewlines)
-                if !trimmed.isEmpty { return trimmed }
-            }
-            return nil
-        }
-    }
-}
-
 struct MacClientManifestJSON: Codable, Equatable {
     let version: String
     let buildDate: String?
@@ -91,7 +47,6 @@ struct MacClientManifestJSON: Codable, Equatable {
     let templateUrl: String
     let templateSha256: String
     let templateSize: Int64?
-    let supportedExeSha256: SupportedExeSha256Value?
 }
 
 enum GameAppUpdateStage: Equatable {
@@ -159,6 +114,28 @@ struct LauncherUpdateInfo: Equatable {
 struct PendingUpdateCelebration: Codable, Equatable {
     var fromVersion: String
     var toVersion: String
+}
+
+enum LauncherUpdateStage {
+    case idle
+    case downloading
+    case verifying
+    case installing
+    case completed
+
+    var label: String {
+        switch self {
+        case .idle: return ""
+        case .downloading: return "Pobieranie zmian..."
+        case .verifying: return "Weryfikacja SHA-256..."
+        case .installing: return "Instalowanie..."
+        case .completed: return "ZAKTUALIZOWANO"
+        }
+    }
+
+    var isPastDownload: Bool {
+        self == .verifying || self == .installing
+    }
 }
 
 enum LauncherStartupPhase: Equatable {
@@ -386,6 +363,19 @@ enum MapPreloadPresets {
     }
 }
 
+enum BackgroundFpsPresets {
+    static let options: [Int] = [0, 60, 30]
+
+    static func normalize(_ raw: Int?) -> Int {
+        guard let raw = raw, options.contains(raw) else { return 0 }
+        return raw
+    }
+
+    static func label(for fps: Int) -> String {
+        return fps == 0 ? "Bez limitu" : "\(fps) FPS"
+    }
+}
+
 struct AppPatchOptions: Codable, Equatable {
     var fixMouseScaling: Bool = true
     var customMcForceExit: Bool = true
@@ -415,8 +405,9 @@ struct AppPatchOptions: Codable, Equatable {
     var windowPositionMultiMonitor: Bool = true
     var preloadMapSprites: String = "auto"
     var preloadRamLimitGb: Int = 6
-    var preloadMcReduceRam: Bool = false
+    var preloadMcReduceRam: Bool = true
     var preloadMcRamLimitGb: Int = 3
+    var backgroundFpsLimit: Int = 0
 
     func isBarbelModsEnabled(for serverId: String) -> Bool {
         return (serverId == "ultra") ? enableBarbelModsUltra : enableBarbelModsLong
@@ -437,7 +428,7 @@ struct AppPatchOptions: Codable, Equatable {
     enum CodingKeys: String, CodingKey {
         case fixMouseScaling, customMcForceExit, dynamicWindowTitle, swapCtrlCmd, rotateCtrlOnly, separateHotkeyMods, keepCmdTextShortcuts, allowCtrlTextShortcuts, blockCtrlArrows, autoCloseOnPlay, reactivateOnClientsClosed, relaunchOnClientsClosed, enableAnimations, autoCheckLauncherUpdates, autoInstallLauncherUpdates, autoUpdateGameApp, enableBarbelModsLong, enableBarbelModsUltra, defaultServerId, singleServerMode
         case windowResolutionPreset, windowMonitorMode, windowMonitorId, windowMonitorName, windowPositionMode, windowPositionMultiMonitor
-        case preloadMapSprites, preloadRamLimitGb, preloadMcReduceRam, preloadMcRamLimitGb
+        case preloadMapSprites, preloadRamLimitGb, preloadMcReduceRam, preloadMcRamLimitGb, backgroundFpsLimit
     }
 
     private enum LegacyCodingKeys: String, CodingKey {
@@ -473,8 +464,9 @@ struct AppPatchOptions: Codable, Equatable {
         windowPositionMultiMonitor: Bool = true,
         preloadMapSprites: String = "auto",
         preloadRamLimitGb: Int = 6,
-        preloadMcReduceRam: Bool = false,
-        preloadMcRamLimitGb: Int = 3
+        preloadMcReduceRam: Bool = true,
+        preloadMcRamLimitGb: Int = 3,
+        backgroundFpsLimit: Int = 0
     ) {
         self.fixMouseScaling = fixMouseScaling
         self.customMcForceExit = customMcForceExit
@@ -507,6 +499,7 @@ struct AppPatchOptions: Codable, Equatable {
         self.preloadRamLimitGb = normMainRam
         self.preloadMcReduceRam = preloadMcReduceRam
         self.preloadMcRamLimitGb = MapPreloadPresets.normalizeMcRamGb(preloadMcRamLimitGb, mainLimitGb: normMainRam)
+        self.backgroundFpsLimit = BackgroundFpsPresets.normalize(backgroundFpsLimit)
     }
 
     init(from decoder: Decoder) throws {
@@ -556,10 +549,13 @@ struct AppPatchOptions: Codable, Equatable {
             try c.decodeIfPresent(Int.self, forKey: .preloadRamLimitGb)
         )
         preloadRamLimitGb = normMainRam
-        preloadMcReduceRam = try c.decodeIfPresent(Bool.self, forKey: .preloadMcReduceRam) ?? false
+        preloadMcReduceRam = try c.decodeIfPresent(Bool.self, forKey: .preloadMcReduceRam) ?? true
         preloadMcRamLimitGb = MapPreloadPresets.normalizeMcRamGb(
             try c.decodeIfPresent(Int.self, forKey: .preloadMcRamLimitGb),
             mainLimitGb: normMainRam
+        )
+        backgroundFpsLimit = BackgroundFpsPresets.normalize(
+            try c.decodeIfPresent(Int.self, forKey: .backgroundFpsLimit)
         )
     }
 }
@@ -579,6 +575,7 @@ struct MacMetaJSON: Codable {
     var pendingUpdateCelebration: PendingUpdateCelebration? = nil
     var skippedLauncherVersion: String? = nil
     var pendingLayoutTransition: String? = nil
+    var failedAutoInstallVersion: String? = nil
 
     enum CodingKeys: String, CodingKey {
         case exeSha256
@@ -593,6 +590,7 @@ struct MacMetaJSON: Codable {
         case pendingUpdateCelebration
         case skippedLauncherVersion
         case pendingLayoutTransition
+        case failedAutoInstallVersion
     }
 
     init(
@@ -637,7 +635,13 @@ struct MacMetaJSON: Codable {
         pendingUpdateCelebration = try c.decodeIfPresent(PendingUpdateCelebration.self, forKey: .pendingUpdateCelebration)
         skippedLauncherVersion = try c.decodeIfPresent(String.self, forKey: .skippedLauncherVersion)
         pendingLayoutTransition = try c.decodeIfPresent(String.self, forKey: .pendingLayoutTransition)
+        failedAutoInstallVersion = try c.decodeIfPresent(String.self, forKey: .failedAutoInstallVersion)
     }
+}
+
+struct UserNotice: Equatable {
+    let title: String
+    let message: String
 }
 
 struct LogLine: Identifiable {
@@ -682,6 +686,8 @@ struct BarbelModsLocalState: Codable {
     var wikiGenerated: String?
     var updatedAt: String
     var managedPaths: [String]
+    /// SHA-256 plików z `barbel_wiki/custom/` z chwili instalacji (rozpoznawanie zmian gracza).
+    var managedHashes: [String: String]? = nil
 }
 
 // MARK: - Stan runtime serwerow i paczki Range
