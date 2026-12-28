@@ -350,22 +350,8 @@ final class NonDraggableClickNSView: NSView {
     override var mouseDownCanMoveWindow: Bool { false }
     override var isFlipped: Bool { true }
 
-    // Obsługa klawiatury (Tab + Spacja/Enter) przy włączonej nawigacji klawiaturą w systemie
-    override var acceptsFirstResponder: Bool { isEnabled && NSApp.isFullKeyboardAccessEnabled }
-    override var focusRingMaskBounds: NSRect { bounds }
-
-    override func drawFocusRingMask() {
-        NSBezierPath(roundedRect: bounds, xRadius: 6, yRadius: 6).fill()
-    }
-
-    override func keyDown(with event: NSEvent) {
-        let isActivationKey = event.keyCode == 49 || event.keyCode == 36 || event.keyCode == 76
-        guard isEnabled, isActivationKey, !event.isARepeat else {
-            super.keyDown(with: event)
-            return
-        }
-        onClick?()
-    }
+    // Bez fokusu klawiatury, żeby system nie rysował ramki zaznaczenia na przyciskach
+    override var acceptsFirstResponder: Bool { false }
 
     var accessibilityText: String?
     override func isAccessibilityElement() -> Bool { accessibilityText != nil }
