@@ -1,5 +1,123 @@
+diff --git a/src/framework/core/adaptativeframecounter.cpp b/src/framework/core/adaptativeframecounter.cpp
+index c77c02a..d31f3c4 100644
+--- a/src/framework/core/adaptativeframecounter.cpp
++++ b/src/framework/core/adaptativeframecounter.cpp
+@@ -25,7 +25,11 @@
+ 
+ bool AdaptativeFrameCounter::update()
+ {
+-    const auto maxFps = m_targetFps == 0 ? m_maxFps : std::clamp<uint16_t>(m_targetFps, 1, std::max<uint16_t>(m_maxFps, m_targetFps));
++    auto maxFps = m_targetFps == 0 ? m_maxFps : std::clamp<uint16_t>(m_targetFps, 1, std::max<uint16_t>(m_maxFps, m_targetFps));
++    const uint16_t fpsCap = m_fpsCap.load(std::memory_order_relaxed);
++    if (fpsCap > 0 && (maxFps == 0 || maxFps > fpsCap))
++        maxFps = fpsCap;
++
+     if (maxFps > 0) {
+         const int32_t sleepPeriod = (getMaxPeriod(maxFps) - 1000) - m_timer.elapsed_micros();
+         if (sleepPeriod > 0)
+diff --git a/src/framework/core/adaptativeframecounter.h b/src/framework/core/adaptativeframecounter.h
+index 5c73065..b88008a 100644
+--- a/src/framework/core/adaptativeframecounter.h
++++ b/src/framework/core/adaptativeframecounter.h
+@@ -24,6 +24,8 @@
+ 
+ #include <framework/global.h>
+ 
++#include <atomic>
++
+  /**
+   * Class that help counting and limiting frames per second in a application,
+   */
+@@ -42,6 +44,9 @@ public:
+     void setMaxFps(const uint16_t max) { m_maxFps = max; }
+     void setTargetFps(const uint16_t target) { if (m_targetFps != target) m_targetFps = target; }
+ 
++    void setFpsCap(const uint16_t cap) { m_fpsCap.store(cap, std::memory_order_relaxed); }
++    bool isCapped() const { return m_fpsCap.load(std::memory_order_relaxed) > 0; }
++
+     void resetTargetFps() { m_targetFps = 0; }
+ 
+     float getPercent() const {
+@@ -59,6 +64,8 @@ private:
+     uint16_t m_maxFps{};
+     uint16_t m_targetFps{ 60u };
+ 
++    std::atomic<uint16_t> m_fpsCap{ 0 };
++
+     uint16_t m_fps{};
+     uint16_t m_fpsCount{};
+ 
+diff --git a/src/framework/core/graphicalapplication.cpp b/src/framework/core/graphicalapplication.cpp
+index 5b7bf76..2c044bc 100644
+--- a/src/framework/core/graphicalapplication.cpp
++++ b/src/framework/core/graphicalapplication.cpp
+@@ -47,6 +47,10 @@
+ #include <framework/html/htmlmanager.h>
+ #include <framework/platform/platformwindow.h>
+ 
++#ifdef __APPLE__
++void otclientUpdateEditableTextFocus();
++#endif
++
+ GraphicalApplication g_app;
+ 
+ void GraphicalApplication::init(std::vector<std::string>& args, ApplicationContext* context)
+@@ -208,7 +212,7 @@ void GraphicalApplication::run()
+         while (!m_stopping) {
+             poll();
+ 
+-            if (!g_window.isVisible()) {
++            if (!g_window.canRender()) {
+                 stdext::millisleep(10);
+                 continue;
+             }
+@@ -262,7 +266,7 @@ void GraphicalApplication::run()
+     while (!m_stopping) {
+         mainPoll();
+ 
+-        if (!g_window.isVisible()) {
++        if (!g_window.canRender()) {
+             stdext::millisleep(10);
+             continue;
+         }
+@@ -278,6 +282,7 @@ void GraphicalApplication::run()
+             g_window.swapBuffers();
+         }
+ 
++        m_graphicFrameCounter.setFpsCap(g_window.getFpsCap());
+         if (m_graphicFrameCounter.update()) {
+             g_dispatcher.addEvent([this, fps = FPS()] {
+                 g_lua.callGlobalField("g_app", "onFps", fps);
+@@ -305,9 +310,13 @@ void GraphicalApplication::poll()
+ 
+     g_particles.poll();
+ 
+-    if (!g_window.isVisible()) {
++    if (!g_window.canRender()) {
+         g_textDispatcher.poll();
+     }
++
++#ifdef __APPLE__
++    otclientUpdateEditableTextFocus();
++#endif
+ }
+ void GraphicalApplication::mainPoll()
+ {
+diff --git a/src/framework/core/graphicalapplication.h b/src/framework/core/graphicalapplication.h
+index 1b71acc..fc93ae3 100644
+--- a/src/framework/core/graphicalapplication.h
++++ b/src/framework/core/graphicalapplication.h
+@@ -90,7 +90,7 @@ public:
+     bool isOnInputEvent() { return m_onInputEvent; }
+     bool mustOptimize() {
+ #ifdef NDEBUG
+-        return m_optimize && getMaxFps() >= getFps() && getFps() < 58u;
++        return m_optimize && !m_graphicFrameCounter.isCapped() && getMaxFps() >= getFps() && getFps() < 58u;
+ #else
+         return false;
+ #endif
 diff --git a/src/framework/platform/cocoawindow.h b/src/framework/platform/cocoawindow.h
-index d84d768..ccc160b 100644
+index d84d768..2336d27 100644
 --- a/src/framework/platform/cocoawindow.h
 +++ b/src/framework/platform/cocoawindow.h
 @@ -249,6 +249,12 @@ public:
@@ -15,7 +133,7 @@ index d84d768..ccc160b 100644
  protected:
      /**
       * Loads a custom mouse cursor from an image.
-@@ -259,6 +265,31 @@ protected:
+@@ -259,6 +265,35 @@ protected:
      int internalLoadMouseCursor(const ImagePtr& image, const Point& hotSpot) override;
  
  private:
@@ -44,14 +162,18 @@ index d84d768..ccc160b 100644
 +
 +    void applyWindowFrameGuarded(uint32_t targetDisplayId, double x, double y, double w, double h, bool targetMaximized);
 +    void syncWindowMetricsAndGL(int forceMaximized = -1);
++
++    /** Applies background_fps_limit while the window is not focused. */
++    void updateBackgroundFpsCap();
++
      /**
       * Creates the native NSWindow and initializes all UI components.
       */
 diff --git a/src/framework/platform/cocoawindow.mm b/src/framework/platform/cocoawindow.mm
-index c9ef1a0..d34ed03 100644
+index c9ef1a0..10dd029 100644
 --- a/src/framework/platform/cocoawindow.mm
 +++ b/src/framework/platform/cocoawindow.mm
-@@ -41,9 +41,998 @@
+@@ -41,9 +41,1023 @@
  #undef Rect
  
  #include "cocoawindow.h"
@@ -109,6 +231,7 @@ index c9ef1a0..d34ed03 100644
 +    bool keepCmdTextShortcuts = true;
 +    bool allowCtrlTextShortcuts = true;
 +    bool blockCtrlArrows = true;
++    uint16_t backgroundFpsLimit = 0;
 +    std::string windowResolution = "auto";
 +    std::string windowMonitorMode = "auto";
 +    uint32_t windowMonitorId = 0;
@@ -132,14 +255,16 @@ index c9ef1a0..d34ed03 100644
 +static NSMenuItem* g_otMcMenuItem = nil;
 +static NSMenuItem* g_otForceExitMenuItem = nil;
 +static id g_otKeyMonitor = nil;
-+static id g_otLatencyActivity = nil;
++static id g_otGameplayActivity = nil;
 +static id g_otWillStartLiveResizeObserver = nil;
 +static id g_otEndLiveResizeObserver = nil;
 +static id g_otBackingChangeObserver = nil;
++static id g_otOcclusionObserver = nil;
 +static id g_otAppWillTerminateObserver = nil;
 +static bool g_otSuppressCloseFrameSave = false;
 +static uint64_t g_otFrameSaveGeneration = 0;
 +static std::string g_otMacOptionsPath;
++static std::atomic<bool> g_otEditableTextFocused{false};
 +static bool g_otMacOptionsLoadedFromFile = false;
 +static std::mutex g_otTitleMutex;
 +static std::string g_otBaseWindowTitle;
@@ -205,7 +330,8 @@ index c9ef1a0..d34ed03 100644
 +    (void)proxy;
 +    (void)refcon;
 +    if (type == kCGEventTapDisabledByTimeout || type == kCGEventTapDisabledByUserInput) {
-+        if (g_otEventTapPort) CGEventTapEnable(g_otEventTapPort, true);
++        // Po utracie fokusu tap jest wylaczany celowo, wiec wznawiamy go tylko dla aktywnego okna.
++        if (g_otEventTapPort && g_otWindowFocused.load(std::memory_order_acquire)) CGEventTapEnable(g_otEventTapPort, true);
 +        return event;
 +    }
 +    if (CGEventGetIntegerValueField(event, kCGEventSourceUserData) == 0x5858584F) {
@@ -325,18 +451,18 @@ index c9ef1a0..d34ed03 100644
 +            CFRunLoopRef rl = CFRunLoopGetCurrent();
 +            CFRunLoopSourceRef src = CFMachPortCreateRunLoopSource(kCFAllocatorDefault, tap, 0);
 +            CFRunLoopAddSource(rl, src, kCFRunLoopCommonModes);
-+            CGEventTapEnable(tap, true);
 +
 +            {
 +                std::lock_guard<std::mutex> lk(g_otEventTapMutex);
 +                g_otEventTapPort = tap;
 +                g_otEventTapRunLoop = rl;
++                CGEventTapEnable(tap, g_otWindowFocused.load(std::memory_order_acquire));
 +            }
 +
 +            if (g_otEventTapWantRunning.load(std::memory_order_acquire)) {
 +                g_otUsingEventTap.store(true, std::memory_order_relaxed);
 +                while (g_otEventTapWantRunning.load(std::memory_order_acquire)) {
-+                    CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.25, true);
++                    if (CFRunLoopRunInMode(kCFRunLoopDefaultMode, 1.0e10, false) == kCFRunLoopRunFinished) break;
 +                }
 +            }
 +
@@ -367,7 +493,10 @@ index c9ef1a0..d34ed03 100644
 +        g_otEventTapWantRunning.store(false, std::memory_order_release);
 +        g_otUsingEventTap.store(false, std::memory_order_relaxed);
 +        if (g_otEventTapRunLoop) {
-+            CFRunLoopStop(g_otEventTapRunLoop);
++            // Blok czeka w kolejce petli, wiec zatrzymanie nie zginie, gdy watek jeszcze do niej nie wszedl.
++            CFRunLoopPerformBlock(g_otEventTapRunLoop, kCFRunLoopDefaultMode, ^{
++                CFRunLoopStop(CFRunLoopGetCurrent());
++            });
 +            CFRunLoopWakeUp(g_otEventTapRunLoop);
 +        }
 +        if (g_otEventTapThread.joinable() && g_otEventTapThread.get_id() != std::this_thread::get_id()) {
@@ -450,7 +579,12 @@ index c9ef1a0..d34ed03 100644
 +}
 +
 +static void otclientHotkeyGuardOnFocusChange(bool focused) {
-+    g_otWindowFocused.store(focused, std::memory_order_relaxed);
++    g_otWindowFocused.store(focused, std::memory_order_release);
++
++    {
++        std::lock_guard<std::mutex> lk(g_otEventTapMutex);
++        if (g_otEventTapPort) CGEventTapEnable(g_otEventTapPort, focused);
++    }
 +
 +    if (!g_otBlockCtrlArrows.load(std::memory_order_relaxed) || g_otUsingEventTap.load(std::memory_order_relaxed) || !g_otHotkeyQueue) {
 +        return;
@@ -545,9 +679,9 @@ index c9ef1a0..d34ed03 100644
 +    @autoreleasepool {
 +        NSWindow* win = g_otMainWindow;
 +        if (!win) return;
-+        NSString* nsTitle = [[NSString alloc] initWithBytes:targetTitle.data()
-+                                                     length:targetTitle.size()
-+                                                   encoding:NSUTF8StringEncoding];
++        NSString* nsTitle = [[[NSString alloc] initWithBytes:targetTitle.data()
++                                                      length:targetTitle.size()
++                                                    encoding:NSUTF8StringEncoding] autorelease];
 +        if (nsTitle) {
 +            [win setTitle:nsTitle];
 +        }
@@ -622,8 +756,29 @@ index c9ef1a0..d34ed03 100644
 +    }
 +}
 +
++// Blokada App Nap na czas gry (wywolywac tylko z watku glownego). Plik jest kompilowany bez ARC, wiec token wymaga retain/release.
++static void otclientSetGameplayActivity(bool active) {
++    if (active == (g_otGameplayActivity != nil)) return;
++    @autoreleasepool {
++        if (active) {
++            g_otGameplayActivity = [[[NSProcessInfo processInfo]
++                beginActivityWithOptions:(NSActivityUserInitiatedAllowingIdleSystemSleep | NSActivityLatencyCritical)
++                                  reason:@"XXXOTS Gameplay"] retain];
++        } else {
++            [[NSProcessInfo processInfo] endActivity:g_otGameplayActivity];
++            [g_otGameplayActivity release];
++            g_otGameplayActivity = nil;
++        }
++    }
++}
++
 +extern "C" void otclientSetGameOnline(bool online) {
 +    const bool wasOnline = g_otGameOnline.exchange(online, std::memory_order_acq_rel);
++    if (wasOnline != online) {
++        dispatch_async(dispatch_get_main_queue(), ^{
++            otclientSetGameplayActivity(g_otActiveCocoaWindow && g_otGameOnline.load(std::memory_order_acquire));
++        });
++    }
 +    if (!online) {
 +        std::string restoreTitle;
 +        bool shouldApply = false;
@@ -922,6 +1077,12 @@ index c9ef1a0..d34ed03 100644
 +            else if (k == "keep_cmd_text_shortcuts") next.keepCmdTextShortcuts = on;
 +            else if (k == "allow_ctrl_text_shortcuts") next.allowCtrlTextShortcuts = on;
 +            else if (k == "block_ctrl_arrows") next.blockCtrlArrows = on;
++            else if (k == "background_fps_limit") {
++                uint32_t parsed = 0;
++                if (otclientParseUint32Strict(v, parsed)) {
++                    next.backgroundFpsLimit = parsed == 0 ? 0 : static_cast<uint16_t>(std::clamp<uint32_t>(parsed, 15, 240));
++                }
++            }
 +            else if (k == "window_resolution") next.windowResolution = otclientNormalizeWindowResolution(v);
 +            else if (k == "window_monitor_mode") next.windowMonitorMode = otclientNormalizeWindowMonitorMode(v);
 +            else if (k == "window_monitor_id") {
@@ -995,28 +1156,12 @@ index c9ef1a0..d34ed03 100644
 +    return kc == kVK_ANSI_A || kc == kVK_ANSI_C || kc == kVK_ANSI_V || kc == kVK_ANSI_X || kc == kVK_ANSI_Z;
 +}
 +
-+static bool hasActiveEditableTextEdit(const UIWidgetPtr& node, int depth = 0) {
-+    if (!node || depth > 64 || !node->isVisible() || !node->isEnabled())
-+        return false;
-+
-+    if (auto textEdit = std::dynamic_pointer_cast<UITextEdit>(node)) {
-+        if (textEdit->isEditable() && textEdit->isActive())
-+            return true;
-+    }
-+
-+    for (const auto& child : node->getChildren()) {
-+        if (hasActiveEditableTextEdit(child, depth + 1))
-+            return true;
-+    }
-+    return false;
-+}
-+
 +static bool isEditableTextWidgetFocused() {
 +    auto root = g_ui.getRootWidget();
 +    if (!root)
 +        return false;
 +
-+    // 1. Sprawdz KAZDY wezel na sciezce fokusu (nie tylko ostatni lisc),
++    // Sprawdz KAZDY wezel na sciezce fokusu (nie tylko ostatni lisc),
 +    //    bo zlozone pola typu HiddenTextQtToggleEdit (Email z ikonka oka) moga miec dzieci wewnatrz UITextEdit.
 +    auto w = root;
 +    int depth = 0;
@@ -1032,10 +1177,12 @@ index c9ef1a0..d34ed03 100644
 +        w = next;
 +        ++depth;
 +    }
++    return false;
++}
 +
-+    // 2. Fallback: jesli lancuch getFocusedChild() zatrzymal sie wyzej (np. okno modalne / Tab),
-+    //    sprawdz czy w widocznym drzewie UI istnieje aktywny (z migajacym kursorem) UITextEdit.
-+    return hasActiveEditableTextEdit(root);
++// Wolane z watku gry (GraphicalApplication::poll); obsluga klawiszy na watku glownym czyta tylko flage.
++void otclientUpdateEditableTextFocus() {
++    g_otEditableTextFocused.store(isEditableTextWidgetFocused(), std::memory_order_relaxed);
 +}
 +
 +extern "C" bool otclientShouldSeparateHotkeyMods() {
@@ -1050,7 +1197,7 @@ index c9ef1a0..d34ed03 100644
  
  CocoaWindow::CocoaWindow()
  {
-@@ -59,6 +1048,7 @@ CocoaWindow::CocoaWindow()
+@@ -59,6 +1073,7 @@
      m_minimumSize = Size(600, 480);
      m_size = Size(600, 480);
  
@@ -1058,7 +1205,7 @@ index c9ef1a0..d34ed03 100644
      internalInitKeyMap();
  }
  
-@@ -88,14 +1078,15 @@ void CocoaWindow::internalInitKeyMap()
+@@ -88,14 +1103,15 @@
  
      m_keyMap[kVK_CapsLock] = Fw::KeyCapsLock;
  
@@ -1078,7 +1225,7 @@ index c9ef1a0..d34ed03 100644
  
      m_keyMap[kVK_ANSI_A] = Fw::KeyA;
      m_keyMap[kVK_ANSI_B] = Fw::KeyB;
-@@ -190,13 +1181,157 @@ bool CocoaWindow::isSpecialKey(Fw::Key key)
+@@ -190,13 +1206,154 @@
             (key >= Fw::KeyF1 && key <= Fw::KeyF12);
  }
  
@@ -1157,10 +1304,7 @@ index c9ef1a0..d34ed03 100644
 +        otclientHotkeyGuardInit();
 +        dlopen("/System/Library/Frameworks/GameController.framework/GameController", RTLD_LAZY);
 +        dlopen("/System/Library/Frameworks/Metal.framework/Metal", RTLD_LAZY);
-+        if (!g_otLatencyActivity) {
-+            g_otLatencyActivity = [[NSProcessInfo processInfo] beginActivityWithOptions:(NSActivityUserInitiated | NSActivityLatencyCritical) reason:@"XXXOTS Gameplay"];
-+        }
-+        g_logger.info("OT_MAC_OPTS_V4_ACTIVE (cfgLoaded={}, mouse={}, mc={}, dynTitle={}, swap={}, rotCtrl={}, sepHk={}, cmdText={}, ctrlText={}, blockArrows={}, res={}, mon={}, monId={}, pos={})", g_otMacOptionsLoadedFromFile, g_macOptions.fixMouseScaling, g_macOptions.customMcForceExit, g_macOptions.dynamicWindowTitle, g_macOptions.swapCtrlCmd, g_macOptions.rotateCtrlOnly, g_macOptions.separateHotkeyMods, g_macOptions.keepCmdTextShortcuts, g_macOptions.allowCtrlTextShortcuts, g_macOptions.blockCtrlArrows, g_macOptions.windowResolution, g_macOptions.windowMonitorMode, g_macOptions.windowMonitorId, g_macOptions.windowPosition);
++        g_logger.info("OT_MAC_OPTS_V4_ACTIVE (cfgLoaded={}, mouse={}, mc={}, dynTitle={}, swap={}, rotCtrl={}, sepHk={}, cmdText={}, ctrlText={}, blockArrows={}, bgFps={}, res={}, mon={}, monId={}, pos={})", g_otMacOptionsLoadedFromFile, g_macOptions.fixMouseScaling, g_macOptions.customMcForceExit, g_macOptions.dynamicWindowTitle, g_macOptions.swapCtrlCmd, g_macOptions.rotateCtrlOnly, g_macOptions.separateHotkeyMods, g_macOptions.keepCmdTextShortcuts, g_macOptions.allowCtrlTextShortcuts, g_macOptions.blockCtrlArrows, g_macOptions.backgroundFpsLimit, g_macOptions.windowResolution, g_macOptions.windowMonitorMode, g_macOptions.windowMonitorId, g_macOptions.windowPosition);
 +        {
 +            static OTForceExitTarget *forceExitTarget = [[OTForceExitTarget alloc] init];
 +            static OTMultiClientTarget *mcTarget = [[OTMultiClientTarget alloc] init];
@@ -1237,7 +1381,7 @@ index c9ef1a0..d34ed03 100644
          internalCreateWindow();
          internalCreateGLContext();
  
-@@ -222,7 +1357,20 @@ void CocoaWindow::internalCreateWindow()
+@@ -222,7 +1379,20 @@
                                               backing:NSBackingStoreBuffered
                                                 defer:NO];
  
@@ -1259,7 +1403,7 @@ index c9ef1a0..d34ed03 100644
      [m_window center];
      [m_window setMinSize:NSMakeSize(m_minimumSize.width(), m_minimumSize.height())];
  
-@@ -230,6 +1378,70 @@ void CocoaWindow::internalCreateWindow()
+@@ -230,6 +1400,81 @@
      [m_delegate setPlatformWindow:this];
      [m_window setDelegate:m_delegate];
  
@@ -1327,10 +1471,21 @@ index c9ef1a0..d34ed03 100644
 +                    }
 +                }];
 +
++    // Obejmuje minimalizacje, pelne zasloniecie, inny Space i ukrycie aplikacji.
++    g_otOcclusionObserver = [[NSNotificationCenter defaultCenter]
++        addObserverForName:NSWindowDidChangeOcclusionStateNotification
++                    object:m_window
++                     queue:[NSOperationQueue mainQueue]
++                usingBlock:^(NSNotification* note) {
++                    (void)note;
++                    if (!m_window) return;
++                    m_occluded.store(([m_window occlusionState] & NSWindowOcclusionStateVisible) == 0, std::memory_order_relaxed);
++                }];
++
      NSRect contentRect = [[m_window contentView] frame];
      m_size = Size(static_cast<int>(contentRect.size.width),
                    static_cast<int>(contentRect.size.height));
-@@ -306,7 +1518,64 @@ void CocoaWindow::terminate()
+@@ -306,11 +1551,73 @@
              m_delegate = nil;
          }
  
@@ -1368,6 +1523,10 @@ index c9ef1a0..d34ed03 100644
 +            [[NSNotificationCenter defaultCenter] removeObserver:g_otBackingChangeObserver];
 +            g_otBackingChangeObserver = nil;
 +        }
++        if (g_otOcclusionObserver) {
++            [[NSNotificationCenter defaultCenter] removeObserver:g_otOcclusionObserver];
++            g_otOcclusionObserver = nil;
++        }
 +        if (g_otAppWillTerminateObserver) {
 +            [[NSNotificationCenter defaultCenter] removeObserver:g_otAppWillTerminateObserver];
 +            g_otAppWillTerminateObserver = nil;
@@ -1376,10 +1535,7 @@ index c9ef1a0..d34ed03 100644
 +            [NSEvent removeMonitor:g_otKeyMonitor];
 +            g_otKeyMonitor = nil;
 +        }
-+        if (g_otLatencyActivity) {
-+            [[NSProcessInfo processInfo] endActivity:g_otLatencyActivity];
-+            g_otLatencyActivity = nil;
-+        }
++        otclientSetGameplayActivity(false);
 +        if (g_otActiveCocoaWindow == this) {
 +            g_otActiveCocoaWindow = nullptr;
 +        }
@@ -1395,10 +1551,25 @@ index c9ef1a0..d34ed03 100644
              [m_window close];
              m_window = nil;
          }
-@@ -320,6 +1589,16 @@ void CocoaWindow::move(const Point& pos)
+ 
++        m_currentCursor = m_defaultCursor;
++        for (NSCursor* cursor : m_cursors) {
++            [cursor release];
++        }
+         m_cursors.clear();
+         m_created = false;
+     }
+@@ -320,6 +1627,23 @@
  {
      @autoreleasepool {
          if (!m_window) return;
++        if (![NSThread isMainThread]) {
++            const Point target = pos;
++            dispatch_async(dispatch_get_main_queue(), ^{
++                if (g_otActiveCocoaWindow == this) move(target);
++            });
++            return;
++        }
 +        if (m_startupGeometryGuardActive || m_isApplyingConfiguredGeometry) {
 +            if (!m_loggedLuaGeometrySuppress) {
 +                m_loggedLuaGeometrySuppress = true;
@@ -1412,10 +1583,17 @@ index c9ef1a0..d34ed03 100644
  
          NSScreen* screen = [m_window screen];
          if (!screen) screen = [NSScreen mainScreen];
-@@ -337,6 +1616,16 @@ void CocoaWindow::resize(const Size& size)
+@@ -337,6 +1661,23 @@
  {
      @autoreleasepool {
          if (!m_window) return;
++        if (![NSThread isMainThread]) {
++            const Size target = size;
++            dispatch_async(dispatch_get_main_queue(), ^{
++                if (g_otActiveCocoaWindow == this) resize(target);
++            });
++            return;
++        }
 +        if (m_startupGeometryGuardActive || m_isApplyingConfiguredGeometry) {
 +            if (!m_loggedLuaGeometrySuppress) {
 +                m_loggedLuaGeometrySuppress = true;
@@ -1429,7 +1607,7 @@ index c9ef1a0..d34ed03 100644
  
          NSRect frame = [m_window frame];
          NSRect contentRect = [m_window contentRectForFrameRect:frame];
-@@ -358,9 +1647,18 @@ void CocoaWindow::show()
+@@ -358,9 +1699,18 @@
          }
  
          g_logger.info("CocoaWindow::show() - making window visible");
@@ -1449,7 +1627,7 @@ index c9ef1a0..d34ed03 100644
          [NSApp activateIgnoringOtherApps:YES];
  
          [m_glView setNeedsDisplay:YES];
-@@ -374,6 +1672,65 @@ void CocoaWindow::show()
+@@ -374,6 +1724,65 @@
              [NSApp sendEvent:event];
          }
  
@@ -1515,10 +1693,16 @@ index c9ef1a0..d34ed03 100644
          m_visible = true;
          g_logger.info("CocoaWindow::show() - done, visible={}", m_visible);
      }
-@@ -392,6 +1749,16 @@ void CocoaWindow::maximize()
+@@ -392,6 +1801,22 @@
  {
      @autoreleasepool {
          if (!m_window) return;
++        if (![NSThread isMainThread]) {
++            dispatch_async(dispatch_get_main_queue(), ^{
++                if (g_otActiveCocoaWindow == this) maximize();
++            });
++            return;
++        }
 +        if (m_startupGeometryGuardActive || m_isApplyingConfiguredGeometry) {
 +            if (!m_loggedLuaGeometrySuppress) {
 +                m_loggedLuaGeometrySuppress = true;
@@ -1532,10 +1716,14 @@ index c9ef1a0..d34ed03 100644
  
          if (!m_maximized) {
              updateUnmaximizedCoords();
-@@ -467,10 +1834,28 @@ void CocoaWindow::setTitle(std::string_view title)
+@@ -467,10 +1892,23 @@
  {
      @autoreleasepool {
          if (!m_window) return;
+-        NSString* nsTitle = [[NSString alloc] initWithBytes:title.data()
+-                                                     length:title.size()
+-                                                   encoding:NSUTF8StringEncoding];
+-        [m_window setTitle:nsTitle];
 +        const bool online = g_otGameOnline.load(std::memory_order_relaxed);
 +        {
 +            std::lock_guard<std::mutex> lk(g_otTitleMutex);
@@ -1552,17 +1740,11 @@ index c9ef1a0..d34ed03 100644
 +            }
 +            g_otAppliedWindowTitle.assign(title.data(), title.size());
 +        }
-         NSString* nsTitle = [[NSString alloc] initWithBytes:title.data()
-                                                      length:title.size()
-                                                    encoding:NSUTF8StringEncoding];
--        [m_window setTitle:nsTitle];
-+        if (nsTitle) {
-+            [m_window setTitle:nsTitle];
-+        }
++        otclientApplyNativeWindowTitle(std::string(title));
      }
  }
  
-@@ -512,39 +1897,7 @@ void CocoaWindow::setVerticalSync(bool enable)
+@@ -512,39 +1950,7 @@
  
  void CocoaWindow::setIcon(const std::string& file)
  {
@@ -1603,7 +1785,47 @@ index c9ef1a0..d34ed03 100644
  }
  
  void CocoaWindow::setClipboardText(std::string_view text)
-@@ -620,76 +1973,168 @@ int CocoaWindow::internalLoadMouseCursor(const ImagePtr& image, const Point& hot
+@@ -552,10 +1958,12 @@
+     @autoreleasepool {
+         NSPasteboard* pasteboard = [NSPasteboard generalPasteboard];
+         [pasteboard clearContents];
+-        NSString* nsText = [[NSString alloc] initWithBytes:text.data()
+-                                                    length:text.size()
+-                                                  encoding:NSUTF8StringEncoding];
+-        [pasteboard setString:nsText forType:NSPasteboardTypeString];
++        NSString* nsText = [[[NSString alloc] initWithBytes:text.data()
++                                                     length:text.size()
++                                                   encoding:NSUTF8StringEncoding] autorelease];
++        if (nsText) {
++            [pasteboard setString:nsText forType:NSPasteboardTypeString];
++        }
+     }
+ }
+ 
+@@ -592,7 +2000,7 @@
+         int height = image->getHeight();
+         const uint8_t* pixels = image->getPixelData();
+ 
+-        NSBitmapImageRep* rep = [[NSBitmapImageRep alloc]
++        NSBitmapImageRep* rep = [[[NSBitmapImageRep alloc]
+             initWithBitmapDataPlanes:nullptr
+                           pixelsWide:width
+                           pixelsHigh:height
+@@ -602,11 +2010,11 @@
+                             isPlanar:NO
+                       colorSpaceName:NSDeviceRGBColorSpace
+                          bytesPerRow:width * 4
+-                        bitsPerPixel:32];
++                        bitsPerPixel:32] autorelease];
+ 
+         memcpy([rep bitmapData], pixels, width * height * 4);
+ 
+-        NSImage* nsImage = [[NSImage alloc] initWithSize:NSMakeSize(width, height)];
++        NSImage* nsImage = [[[NSImage alloc] initWithSize:NSMakeSize(width, height)] autorelease];
+         [nsImage addRepresentation:rep];
+ 
+         NSCursor* cursor = [[NSCursor alloc] initWithImage:nsImage
+@@ -620,76 +2028,168 @@
  void CocoaWindow::handleKeyDown(unsigned short keyCode, unsigned int modifiers, const std::string& characters)
  {
      (void)characters;
@@ -1625,7 +1847,7 @@ index c9ef1a0..d34ed03 100644
 +    // 1. Natywne skroty edycji tekstu: Cmd+A/C/V/X/Z oraz opcjonalnie Control+A/C/V/X/Z w aktywnym polu tekstowym
 +    //    (oraz poza swiatem gry, tj. na ekranie logowania / listy postaci)
 +    if (g_macOptions.keepCmdTextShortcuts && isTextEditKeyCode(keyCode)) {
-+        const bool inTextField = isEditableTextWidgetFocused() || !g_otGameOnline.load(std::memory_order_relaxed);
++        const bool inTextField = g_otEditableTextFocused.load(std::memory_order_relaxed) || !g_otGameOnline.load(std::memory_order_relaxed);
 +        if (physCmd && !physCtrl && inTextField) {
 +            g_otModMode = OTModMode::ForceTextPrimary;
 +            updateModifiers(modifiers);
@@ -1803,7 +2025,7 @@ index c9ef1a0..d34ed03 100644
      }
  
      m_lastModifiers = modifiers;
-@@ -697,7 +2142,43 @@ void CocoaWindow::handleFlagsChanged(unsigned int modifiers)
+@@ -697,7 +2197,43 @@
  
  void CocoaWindow::updateModifiers(unsigned int modifiers)
  {
@@ -1848,7 +2070,7 @@ index c9ef1a0..d34ed03 100644
          m_inputEvent.keyboardModifiers |= Fw::KeyboardPrimaryModifier;
      else
          m_inputEvent.keyboardModifiers &= ~Fw::KeyboardPrimaryModifier;
-@@ -707,7 +2188,7 @@ void CocoaWindow::updateModifiers(unsigned int modifiers)
+@@ -707,7 +2243,7 @@
      else
          m_inputEvent.keyboardModifiers &= ~Fw::KeyboardAltModifier;
  
@@ -1857,7 +2079,7 @@ index c9ef1a0..d34ed03 100644
          m_inputEvent.keyboardModifiers |= Fw::KeyboardCtrlModifier;
      else
          m_inputEvent.keyboardModifiers &= ~Fw::KeyboardCtrlModifier;
-@@ -720,7 +2201,12 @@ void CocoaWindow::updateModifiers(unsigned int modifiers)
+@@ -720,7 +2256,12 @@
  
  void CocoaWindow::handleMouseButton(Fw::MouseButton button, bool pressed, const Point& position)
  {
@@ -1871,7 +2093,7 @@ index c9ef1a0..d34ed03 100644
  
      if (pressed) {
          m_mouseButtonStates |= (1u << button);
-@@ -738,9 +2224,14 @@ void CocoaWindow::handleMouseButton(Fw::MouseButton button, bool pressed, const
+@@ -738,9 +2279,14 @@
  
  void CocoaWindow::handleMouseMove(const Point& position)
  {
@@ -1888,7 +2110,7 @@ index c9ef1a0..d34ed03 100644
  
      if (m_onInputEvent)
          m_onInputEvent(m_inputEvent);
-@@ -749,6 +2240,10 @@ void CocoaWindow::handleMouseMove(const Point& position)
+@@ -749,6 +2295,10 @@
  void CocoaWindow::handleMouseScroll(int deltaX, int deltaY)
  {
      (void)deltaX;
@@ -1899,7 +2121,7 @@ index c9ef1a0..d34ed03 100644
      m_inputEvent.reset(Fw::MouseWheelInputEvent);
  
      if (deltaY != 0) {
-@@ -758,6 +2253,253 @@ void CocoaWindow::handleMouseScroll(int deltaX, int deltaY)
+@@ -758,6 +2308,253 @@
      }
  }
  
@@ -2153,7 +2375,7 @@ index c9ef1a0..d34ed03 100644
  void CocoaWindow::handleResize(int width, int height)
  {
      m_size = Size(width, height);
-@@ -768,24 +2510,99 @@ void CocoaWindow::handleResize(int width, int height)
+@@ -768,24 +2565,107 @@
  
      if (m_onResize)
          m_onResize(m_size);
@@ -2228,12 +2450,13 @@ index c9ef1a0..d34ed03 100644
 +        [g_otForceExitMenuItem setEnabled:(g_macOptions.customMcForceExit ? YES : NO)];
 +    }
 +
++    updateBackgroundFpsCap();
 +    otclientHotkeyGuardSyncWithOptions();
 +    otclientSyncDynamicTitleWithOptions();
 +    if (auto hook = g_otMacOptionsReloadLuaHook.load(std::memory_order_acquire)) {
 +        g_dispatcher.addEvent([hook]() { hook(); });
 +    }
-+    g_logger.info("OT_MAC_OPTS_V4_RELOADED (mouse={}, mc={}, dynTitle={}, swap={}, rotCtrl={}, sepHk={}, cmdText={}, ctrlText={}, blockArrows={})",
++    g_logger.info("OT_MAC_OPTS_V4_RELOADED (mouse={}, mc={}, dynTitle={}, swap={}, rotCtrl={}, sepHk={}, cmdText={}, ctrlText={}, blockArrows={}, bgFps={})",
 +                  g_macOptions.fixMouseScaling,
 +                  g_macOptions.customMcForceExit,
 +                  g_macOptions.dynamicWindowTitle,
@@ -2242,15 +2465,53 @@ index c9ef1a0..d34ed03 100644
 +                  g_macOptions.separateHotkeyMods,
 +                  g_macOptions.keepCmdTextShortcuts,
 +                  g_macOptions.allowCtrlTextShortcuts,
-+                  g_macOptions.blockCtrlArrows);
++                  g_macOptions.blockCtrlArrows,
++                  g_macOptions.backgroundFpsLimit);
++}
++
++void CocoaWindow::updateBackgroundFpsCap()
++{
++    m_fpsCap.store(m_focused ? 0 : g_macOptions.backgroundFpsLimit, std::memory_order_relaxed);
 +}
 +
  void CocoaWindow::handleFocusChange(bool focused)
  {
      m_focused = focused;
++    updateBackgroundFpsCap();
 +    otclientHotkeyGuardOnFocusChange(focused);
      if (!focused) {
 +        g_otCtrlKeyDown.fill(false);
          releaseAllKeys();
      }
  }
+diff --git a/src/framework/platform/platformwindow.h b/src/framework/platform/platformwindow.h
+index ee848c3..815f91e 100644
+--- a/src/framework/platform/platformwindow.h
++++ b/src/framework/platform/platformwindow.h
+@@ -27,6 +27,8 @@
+ #include <framework/global.h>
+ #include <framework/graphics/declarations.h>
+ 
++#include <atomic>
++
+  // Forward declaration
+ class Color;
+ 
+@@ -123,6 +125,8 @@ public:
+     bool isMouseButtonPressed(const Fw::MouseButton mouseButton)
+     { if (mouseButton == Fw::MouseNoButton) return m_mouseButtonStates != 0; return (m_mouseButtonStates & (1u << mouseButton)) == (1u << mouseButton); }
+     bool isVisible() { return m_visible; }
++    bool canRender() const { return m_visible && !m_occluded.load(std::memory_order_relaxed); }
++    uint16_t getFpsCap() const { return m_fpsCap.load(std::memory_order_relaxed); }
+     bool isMaximized() { return m_maximized; }
+     bool isFullscreen() { return m_fullscreen; }
+     bool hasFocus() { return m_focused; }
+@@ -169,6 +173,8 @@ protected:
+     bool m_fullscreen{ false };
+     bool m_maximized{ false };
+     bool m_vsync{ false };
++    std::atomic<bool> m_occluded{ false };
++    std::atomic<uint16_t> m_fpsCap{ 0 };
+     float m_displayDensity{ DEFAULT_DISPLAY_DENSITY };
+ 
+     std::function<void()> m_onClose;

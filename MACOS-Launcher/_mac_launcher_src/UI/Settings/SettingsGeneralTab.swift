@@ -18,6 +18,10 @@ extension InlineOptionsView {
 
                         Rectangle().fill(Color.white.opacity(0.08)).frame(height: 1)
 
+                        backgroundFpsRow
+
+                        Rectangle().fill(Color.white.opacity(0.08)).frame(height: 1)
+
                         SettingsOptionRow(
                             isOn: $draft.fixMouseScaling,
                             title: "Skalowanie myszki (Retina / HiDPI)",
@@ -375,6 +379,7 @@ extension InlineOptionsView {
                         draft.windowPositionMode = option.id
                     }
                 }
+                .accessibilityName(option.label)
             )
             .accessibilityElement(children: .combine)
             .accessibilityAddTraits(.isButton)
@@ -585,6 +590,30 @@ extension InlineOptionsView {
         .animation(animOn ? .easeInOut(duration: 0.18) : nil, value: hasMultiMonitor)
     }
 
+    private var backgroundFpsRow: some View {
+        HStack(alignment: .center, spacing: 8) {
+            VStack(alignment: .leading, spacing: 2) {
+                Text("Limit FPS okna w tle")
+                    .font(.system(size: 11.0, weight: .semibold))
+                    .foregroundColor(.white.opacity(0.92))
+                Text("Odciąża Maca przy kilku oknach MC: widoczne, ale nieaktywne okno gry rysuje rzadziej.")
+                    .font(.system(size: 9.4))
+                    .foregroundColor(.white.opacity(0.54))
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            Spacer(minLength: 4)
+            Picker("", selection: $draft.backgroundFpsLimit) {
+                ForEach(BackgroundFpsPresets.options, id: \.self) { fps in
+                    Text(BackgroundFpsPresets.label(for: fps)).tag(fps)
+                }
+            }
+            .labelsHidden()
+            .pickerStyle(.menu)
+            .controlSize(.small)
+            .frame(width: 120, alignment: .trailing)
+        }
+    }
+
     private var preloadMainRamBinding: Binding<Int> {
         Binding<Int>(
             get: { MapPreloadPresets.normalizeMainRamGb(draft.preloadRamLimitGb) },
@@ -636,6 +665,7 @@ extension InlineOptionsView {
                         draft.preloadMapSprites = option.id
                     }
                 }
+                .accessibilityName(option.label)
             )
             .accessibilityElement(children: .combine)
             .accessibilityAddTraits(.isButton)
@@ -692,12 +722,12 @@ extension InlineOptionsView {
                     case "off":
                         return "Arkusze mapy ładują się dopiero w trakcie gry (minimalne użycie RAM)."
                     case "on":
-                        return "Wymusza równoległy preload na P-cores już na ekranie logowania (z zachowaniem limitu RAM poniżej)."
+                        return "Wczytuje wszystkie arkusze już na ekranie logowania (ok. 3,5 GB RAM na okno, z zachowaniem limitu poniżej)."
                     default:
                         if isLowRamMac {
                             return "Wykryto \(sysRamGb) GB RAM (< 16 GB) — tryb Auto wyłącza preload, aby chronić przed swapem. Wybierz Włączony, aby wymusić."
                         }
-                        return "Automatycznie rozpakowuje mapę, efekty i pociski na P-cores już na ekranie logowania."
+                        return "Wczytuje z góry tylko przedmioty, efekty i pociski (ok. 0,7 GB RAM na okno), resztę w trakcie gry."
                     }
                 }()
 

@@ -20,20 +20,20 @@ $requiredIcons = @(
 
 Push-Location $windowsRoot
 try {
+  Write-Host "==> Installing npm dependencies in WINDOWS-Launcher/..." -ForegroundColor Cyan
+  npm ci
+
   $missingIcons = $requiredIcons | Where-Object { -not (Test-Path (Join-Path $iconsDir $_)) }
   if ($missingIcons.Count -gt 0) {
     if (-not (Test-Path $iconSource)) {
       throw "Missing required Tauri icons ($($missingIcons -join ', ')) and icon source not found at $iconSource"
     }
     Write-Host "==> Generating Tauri Windows icon bundle from assets\icon_launcher.png (missing: $($missingIcons -join ', '))..." -ForegroundColor Cyan
-    npx --yes @tauri-apps/cli@^2 icon "$iconSource"
+    npx tauri icon "$iconSource"
   }
 
-  Write-Host "==> Installing npm dependencies in WINDOWS-Launcher/..." -ForegroundColor Cyan
-  npm install
-
   Write-Host "==> Compiling Vite frontend + Tauri v2 Rust Windows binary..." -ForegroundColor Cyan
-  npx --yes @tauri-apps/cli@^2 build --bundles nsis
+  npm run build:win
 
   $outDir = Join-Path $windowsRoot "dist-windows"
   New-Item -ItemType Directory -Force -Path $outDir | Out-Null

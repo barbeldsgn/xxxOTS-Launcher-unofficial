@@ -138,6 +138,7 @@ if [ "$VERIFY_PATCHES_ONLY" -eq 0 ]; then
   require_cmd xattr
   require_cmd otool
   require_cmd lipo
+  require_cmd strip
 fi
 
 mkdir -p "$WORK_DIR" "$OUT_DIR"
@@ -290,6 +291,7 @@ cmake -G Ninja -S "$SRC_DIR" -B "$BUILD_DIR" \
   -DSPEED_UP_BUILD_UNITY=ON \
   -DCMAKE_CXX_FLAGS_RELEASE="-O2 -DNDEBUG" \
   -DCMAKE_C_FLAGS_RELEASE="-O2 -DNDEBUG" \
+  -DCMAKE_EXE_LINKER_FLAGS_RELEASE="-Wl,-dead_strip" \
   -DBUILD_COMMIT="${OTCLIENT_COMMIT:0:12}" \
   -DBUILD_REVISION="${BUILD_VERSION}" \
   "${CMAKE_EXTRA_ARGS[@]}"
@@ -361,6 +363,12 @@ plutil -replace LSApplicationCategoryType -string "public.app-category.role-play
 plutil -replace LSSupportsGameMode -bool true "$PLIST_PATH"
 plutil -replace GCSupportsGameMode -bool true "$PLIST_PATH"
 
+# Kopia binarki z symbolami (do odczytu raportow awarii), potem odchudzenie wersji do paczki
+SYMBOLS_ZIP="${OUT_DIR}/OTClient-symbols.zip"
+rm -f "$SYMBOLS_ZIP"
+ditto -c -k "$BIN_PATH" "$SYMBOLS_ZIP"
+strip -x "$BIN_PATH"
+
 xattr -cr "$STAGED_APP"
 chmod +x "$BIN_PATH"
 codesign --force --deep --sign - "$STAGED_APP"
@@ -429,4 +437,5 @@ echo "=== GOTOWE! ==="
 echo "  Archiwum : ${OUT_ZIP} (${TEMPLATE_SIZE} B)"
 echo "  SHA-256  : ${TEMPLATE_SHA256}"
 echo "  Manifest : ${OUT_MANIFEST}"
+echo "  Symbole  : ${SYMBOLS_ZIP}"
 echo "  Wersja   : ${BUILD_VERSION} (${BUILD_DATE})"

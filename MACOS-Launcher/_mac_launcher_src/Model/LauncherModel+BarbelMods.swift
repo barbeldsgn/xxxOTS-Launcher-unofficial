@@ -79,6 +79,33 @@ extension LauncherModel {
         return manifest
     }
 
+    /// Plik w `barbel_wiki/custom/` zmieniony przez gracza po ostatniej aktualizacji — takich nie nadpisujemy.
+    private func isUserModifiedCustomFile(at url: URL, relPath: String, localState: BarbelModsLocalState?) -> Bool {
+        guard isBarbelModsUserFile(relPath),
+              let installedSha = localState?.managedHashes?[relPath.lowercased()],
+              FileManager.default.fileExists(atPath: url.path),
+              let actualSha = try? sha256File(at: url) else { return false }
+        return actualSha.lowercased() != installedSha.lowercased()
+    }
+
+    func makeBarbelModsLocalState(from manifest: BarbelModsManifestJSON, updatedAt: String) -> BarbelModsLocalState {
+        var managed: [String] = []
+        var hashes: [String: String] = [:]
+        for entry in manifest.files {
+            guard let rel = normalizeBarbelModsRelPath(entry.path) else { continue }
+            managed.append(rel)
+            if isBarbelModsUserFile(rel) { hashes[rel.lowercased()] = entry.sha256.lowercased() }
+        }
+        return BarbelModsLocalState(
+            version: manifest.version,
+            tag: manifest.tag,
+            wikiGenerated: manifest.wikiGenerated,
+            updatedAt: updatedAt,
+            managedPaths: managed,
+            managedHashes: hashes
+        )
+    }
+
     func computeBarbelModsDiff(
         manifest: BarbelModsManifestJSON,
         destRoot: URL,
@@ -109,6 +136,9 @@ extension LauncherModel {
                 needsDownload = false
             }
 
+            if needsDownload && isUserModifiedCustomFile(at: dstURL, relPath: relPath, localState: localState) {
+                needsDownload = false
+            }
             if needsDownload {
                 needed.append((entry: entry, relPath: relPath))
             }
@@ -120,7 +150,8 @@ extension LauncherModel {
                 guard let relPath = normalizeBarbelModsRelPath(rawPath) else { continue }
                 if !manifestRelSet.contains(relPath.lowercased()) {
                     let dstURL = destRoot.appendingPathComponent(relPath)
-                    if isInside(dstURL, root: destRoot) && fm.fileExists(atPath: dstURL.path) {
+                    if isInside(dstURL, root: destRoot) && fm.fileExists(atPath: dstURL.path)
+                        && !isUserModifiedCustomFile(at: dstURL, relPath: relPath, localState: localState) {
                         stalePaths.append(relPath)
                     }
                 }
@@ -179,57 +210,90 @@ extension LauncherModel {
         return fm.fileExists(atPath: barbelModsStateURL(for: p).path)
     }
 
-    func restoreOfficialXxxotsrcIfAvailable(for p: ServerProfile) {
-        let fm = FileManager.default
-        let destRoot = folderURL(for: p)
-        guard fm.fileExists(atPath: destRoot.appendingPathComponent("init.lua").path) else { return }
-
-        guard let configURL = try? validatedHTTPSURL(p.launcherJsonURL),
-              let cfgData = try? fetchWithRetry(url: configURL, allowWhenCancelled: true),
-              let decoded = try? JSONDecoder().decode(LauncherConfigJSON.self, from: cfgData),
-              let fUrl = decoded.otclient.filesUrl,
-              let zipURL = try? validatedHTTPSURL(decoded.otclient.url),
-              let manifest = try? fetchGzipManifest(from: fUrl, expectedSha256: decoded.otclient.filesSha256, allowWhenCancelled: true),
-              let entry = manifest.files.first(where: { $0.p.replacingOccurrences(of: "\\", with: "/").lowercased() == "mods/xxxotsrc.lua" }) else {
-            return
+    /// Pobiera oficjalny `mods/xxxotsrc.lua`. Zwraca `nil`, gdy klient serwera nie ma takiego pliku.
+    private func fetchOfficialXxxotsrc(for p: ServerProfile) throws -> Data? {
+        func failure(_ msg: String) -> NSError {
+            NSError(domain: "BARBELMODS", code: -20, userInfo: [NSLocalizedDescriptionKey: msg])
         }
+        let cfgData = try fetchWithRetry(url: validatedHTTPSURL(p.launcherJsonURL), allowWhenCancelled: true)
+        let otc = try JSONDecoder().decode(LauncherConfigJSON.self, from: cfgData).otclient
+        guard let filesUrl = otc.filesUrl else { throw failure("Brak listy plików serwera.") }
+        let zipURL = try validatedHTTPSURL(otc.url)
+        let manifest = try fetchGzipManifest(from: filesUrl, expectedSha256: otc.filesSha256, allowWhenCancelled: true)
+        guard let entry = manifest.files.first(where: { $0.p.lowercased() == "mods/xxxotsrc.lua" }) else { return nil }
 
-        let dstURL = destRoot.appendingPathComponent("mods/xxxotsrc.lua")
-        guard isInside(dstURL, root: destRoot) else { return }
-
-        do {
-            try fm.createDirectory(at: dstURL.deletingLastPathComponent(), withIntermediateDirectories: true)
-            if entry.s == 0 {
-                if entry.h.lowercased() == Tuning.emptySHA256 {
-                    try Data().write(to: dstURL, options: .atomic)
-                    log("BarbelMods (\(p.title)): przywrócono podstawowy mods/xxxotsrc.lua z manifestu serwera.")
-                }
-                return
-            }
-            let cdnURL = httpClient.resolve(zipURL)
-            let endOffset = entry.o + Int64(entry.c) - 1
+        var rawData = Data()
+        if entry.s > 0 {
             let slice = try fetchWithRetry(
-                url: cdnURL,
+                url: httpClient.resolve(zipURL),
                 resolveSourceURL: zipURL,
-                range: (entry.o, endOffset),
+                range: (entry.o, entry.o + Int64(entry.c) - 1),
                 maxBytes: Int64(entry.c),
                 allowWhenCancelled: true
             )
-            let rawData: Data
             if entry.m == 0 {
                 rawData = slice
-            } else if entry.m == 8 {
-                guard let inflated = inflateRawDeflate(slice, expectedSize: entry.s) else { return }
+            } else if let inflated = inflateRawDeflate(slice, expectedSize: entry.s) {
                 rawData = inflated
             } else {
-                return
+                throw failure("Błąd dekompresji mods/xxxotsrc.lua.")
             }
-            guard sha256Data(rawData).lowercased() == entry.h.lowercased() else { return }
-            try rawData.write(to: dstURL, options: .atomic)
-            log("BarbelMods (\(p.title)): przywrócono podstawowy mods/xxxotsrc.lua z manifestu serwera.")
-        } catch {
-            log("OSTRZEŻENIE BarbelMods (\(p.title)): nie udało się przywrócić podstawowego mods/xxxotsrc.lua: \(error.localizedDescription)")
         }
+        guard sha256Data(rawData).lowercased() == entry.h.lowercased() else {
+            throw failure("Zły SHA-256 dla mods/xxxotsrc.lua.")
+        }
+        return rawData
+    }
+
+    /// Przenosi nakładkę do Kosza i przywraca oficjalny plik startowy. Zwraca opis wyniku i listę problemów.
+    private func removeBarbelModsFiles(for p: ServerProfile) -> (removed: Bool, details: String, problems: [String]) {
+        let fm = FileManager.default
+        let destRoot = folderURL(for: p)
+        let barbelDir = destRoot.appendingPathComponent("mods/barbel_mods", isDirectory: true)
+        let rcURL = destRoot.appendingPathComponent("mods/xxxotsrc.lua")
+        var problems: [String] = []
+
+        if fm.fileExists(atPath: barbelDir.path) {
+            guard isInside(barbelDir, root: destRoot) else {
+                return (false, "", ["\(p.title): folder mods/barbel_mods prowadzi poza klienta, więc go nie ruszono."])
+            }
+            do {
+                try fm.trashItem(at: barbelDir, resultingItemURL: nil)
+            } catch {
+                return (false, "", ["\(p.title): nie udało się przenieść mods/barbel_mods do Kosza (\(error.localizedDescription))."])
+            }
+        }
+
+        var details = "pliki nakładki są w Koszu"
+        if fm.fileExists(atPath: rcURL.path), isInside(rcURL, root: destRoot), isBarbelModsXxxotsrcFile(at: rcURL) {
+            do {
+                try fm.trashItem(at: rcURL, resultingItemURL: nil)
+                if fm.fileExists(atPath: destRoot.appendingPathComponent("init.lua").path) {
+                    do {
+                        if let official = try fetchOfficialXxxotsrc(for: p) {
+                            try official.write(to: rcURL, options: .atomic)
+                            details += ", przywrócono oficjalny mods/xxxotsrc.lua"
+                        } else {
+                            details += " (oficjalny klient nie używa mods/xxxotsrc.lua, więc nie było czego przywracać)"
+                        }
+                    } catch {
+                        problems.append("\(p.title): nie udało się przywrócić oficjalnego mods/xxxotsrc.lua (\(error.localizedDescription)). Gdy wróci sieć, użyj „Sprawdź pliki” w Ustawienia → Aktualizacje.")
+                    }
+                }
+            } catch {
+                problems.append("\(p.title): nie udało się przenieść mods/xxxotsrc.lua do Kosza (\(error.localizedDescription)).")
+            }
+        }
+
+        let stateURL = barbelModsStateURL(for: p)
+        if fm.fileExists(atPath: stateURL.path) {
+            do {
+                try fm.removeItem(at: stateURL)
+            } catch {
+                problems.append("\(p.title): nie udało się usunąć \(stateURL.lastPathComponent) (\(error.localizedDescription)).")
+            }
+        }
+        return (true, "\(p.title): \(details)", problems)
     }
 
     func disableBarbelModsAndCleanup(
@@ -266,37 +330,37 @@ extension LauncherModel {
             }
         }
 
+        guard !hasInvalidProtectionFile() else {
+            showProtectionFileAlert = true
+            completion(false)
+            return
+        }
+        guard tryAcquireBusy() else {
+            showNotice(title: "Nie usunięto BarbelMods", message: "Trwa inna operacja na plikach. Poczekaj, aż się skończy, i spróbuj ponownie.")
+            completion(false)
+            return
+        }
+
         applyAndSaveAppOptions(opts)
-        let updatedRules = removeSharedRules
-            ? newProtection.removingBarbelModsRules()
-            : newProtection.ensuringBarbelModsRules()
-        saveLocalProtectionRules(updatedRules)
+        saveLocalProtectionRules(newProtection.ensuringBarbelModsRules(), silent: true)
 
         DispatchQueue.global(qos: .userInitiated).async {
-            let fm = FileManager.default
-            for p in targetProfiles {
-                let destRoot = self.folderURL(for: p)
-                let barbelDir = destRoot.appendingPathComponent("mods/barbel_mods", isDirectory: true)
-                let rcURL = destRoot.appendingPathComponent("mods/xxxotsrc.lua")
-                let stateURL = self.barbelModsStateURL(for: p)
+            let results = targetProfiles.map { self.removeBarbelModsFiles(for: $0) }
+            let allRemoved = results.allSatisfy(\.removed)
+            let problems = results.flatMap(\.problems)
 
-                if isInside(barbelDir, root: destRoot) && fm.fileExists(atPath: barbelDir.path) {
-                    try? fm.removeItem(at: barbelDir)
-                }
-                if isInside(rcURL, root: destRoot) && fm.fileExists(atPath: rcURL.path) {
-                    try? fm.removeItem(at: rcURL)
-                }
-                if fm.fileExists(atPath: stateURL.path) {
-                    try? fm.removeItem(at: stateURL)
-                }
-
-                self.restoreOfficialXxxotsrcIfAvailable(for: p)
+            // Reguły zdejmujemy dopiero wtedy, gdy nie ma już czego chronić
+            if removeSharedRules && allRemoved {
+                self.saveLocalProtectionRules(newProtection.removingBarbelModsRules())
             }
+            self.releaseBusy()
 
-            if removeSharedRules {
-                self.log("SUKCES BarbelMods (\(targetNames)): usunięto pliki nakładki, reguły ochrony oraz przywrócono podstawowy plik mods/xxxotsrc.lua.")
+            let summary = results.filter(\.removed).map(\.details).joined(separator: "; ")
+            if problems.isEmpty {
+                self.log("SUKCES BarbelMods (\(targetNames)): \(summary).")
             } else {
-                self.log("SUKCES BarbelMods (\(targetNames)): usunięto pliki nakładki i przywrócono podstawowy mods/xxxotsrc.lua (wspólne reguły ochrony zachowano dla drugiego serwera).")
+                if !summary.isEmpty { self.log("BarbelMods: \(summary).") }
+                self.showNotice(title: "BarbelMods usunięto tylko częściowo", message: problems.joined(separator: "\n"))
             }
             DispatchQueue.main.async {
                 self.refreshAll(includeLauncherUpdate: false)

@@ -14,6 +14,7 @@ import {
   hasBarbelModsProtectionRules,
   isAllowedBarbelModsUrl,
   mergeMonotonicProgress,
+  mergeProtectionRules,
   migrateProtectionRulesV4,
   normalizeBarbelModsRelPath,
   removeBarbelModsProtectionRules,
@@ -580,5 +581,41 @@ describe('Monotonic download progress guard', () => {
     });
     assert.equal(finished.isBusy, false);
     assert.equal(finished.progressValue, 0);
+  });
+});
+
+describe('Ochrona plików użytkownika', () => {
+  const customPath = 'mods/barbel_mods/barbel_wiki/custom/custom_manifest.lua';
+  const entry: BarbelModsManifestEntry = {
+    path: customPath,
+    sha256: 'b'.repeat(64),
+    size: 10,
+    url: 'https://raw.githubusercontent.com/barbeldsgn/xxxOTS-Client-unofficial/v2/x.lua',
+  };
+  const local = new Map<string, LocalFileSnapshot>([
+    [customPath, { sha256: 'a'.repeat(64), size: 12 }],
+  ]);
+
+  it('nie nadpisuje ani nie usuwa zmienionych plików z custom/', () => {
+    assert.equal(computeBarbelModsDiff([entry], local).needed.length, 0);
+    assert.equal(computeBarbelModsDiff([], local, [customPath]).stalePaths.length, 0);
+  });
+
+  it('pobiera brakujące i aktualizuje nietknięte pliki z custom/', () => {
+    assert.equal(computeBarbelModsDiff([entry], new Map()).needed.length, 1);
+    const hashes = { [customPath]: 'a'.repeat(64) };
+    assert.equal(computeBarbelModsDiff([entry], local, [], hashes).needed.length, 1);
+  });
+
+  it('łączy zmiany z okna z regułami dopisanymi ręcznie w pliku', () => {
+    const base = { doNotModify: ['config.otml', 'stara.lua'], doNotDelete: ['mods/**'] };
+    const draft = { doNotModify: ['config.otml', 'z-okna.lua'], doNotDelete: ['mods/**'] };
+    const disk = {
+      doNotModify: ['config.otml', 'stara.lua', 'z-notatnika.lua'],
+      doNotDelete: ['mods/**', 'moje/**'],
+    };
+    const merged = mergeProtectionRules(base, draft, disk);
+    assert.deepEqual(merged.doNotModify, ['config.otml', 'z-notatnika.lua', 'z-okna.lua']);
+    assert.deepEqual(merged.doNotDelete, ['mods/**', 'moje/**']);
   });
 });

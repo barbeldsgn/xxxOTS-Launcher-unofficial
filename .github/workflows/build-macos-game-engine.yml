@@ -404,6 +404,7 @@ jobs:
           path: |
             ${{ runner.temp }}/xxxots-dist/${{ steps.upstream.outputs.template_archive_name }}
             ${{ runner.temp }}/xxxots-dist/${{ steps.upstream.outputs.manifest_file_name }}
+            ${{ runner.temp }}/xxxots-dist/OTClient-symbols.zip
           retention-days: 14
           if-no-files-found: error
 

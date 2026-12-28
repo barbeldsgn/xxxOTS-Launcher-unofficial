@@ -17,7 +17,7 @@ concurrency:
 
 jobs:
   resolve-versions:
-    name: Resolve macOS / Windows Release Versions
+    name: Resolve Release Version (macOS & Windows)
     runs-on: ubuntu-latest
     outputs:
       build_macos: ${{ steps.ver.outputs.build_macos }}
@@ -34,7 +34,7 @@ jobs:
         with:
           fetch-depth: 0
 
-      - name: Detect new platform versions from CHANGELOG.md
+      - name: Detect new version from CHANGELOG.md
         id: ver
         run: python3 .github/scripts/changelog_tool.py resolve --changelog CHANGELOG.md
 
@@ -67,7 +67,7 @@ jobs:
         with:
           workspaces: './WINDOWS-Launcher/src-tauri -> target'
 
-      - name: Inject APP_VERSION into package.json, tauri.conf.json, and Cargo.toml
+      - name: Inject APP_VERSION into package.json, tauri.conf.json, Cargo.toml, and Cargo.lock
         shell: pwsh
         env:
           APP_VERSION: ${{ needs.resolve-versions.outputs.win_version }}
@@ -91,16 +91,25 @@ jobs:
               throw new Error("Failed to update [package] version in src-tauri/Cargo.toml");
             }
             fs.writeFileSync(cargoPath, updated, "utf8");
+
+            // Wersja pakietu jest też w Cargo.lock; bez tego `--locked` przerwałoby build.
+            const lockPath = "src-tauri/Cargo.lock";
+            const lock = fs.readFileSync(lockPath, "utf8");
+            const lockRe = /(name = "xxxots-launcher"\r?\nversion = ")([^"]+)(")/;
+            if (!lockRe.test(lock)) {
+              throw new Error("Failed to find xxxots-launcher in src-tauri/Cargo.lock");
+            }
+            fs.writeFileSync(lockPath, lock.replace(lockRe, `$1${ver}$3`), "utf8");
           '
 
       - name: Install Windows launcher dependencies
-        run: npm install
+        run: npm ci
 
       - name: Ensure Windows icon bundle exists
         shell: pwsh
         run: |
           if (-not (Test-Path "src-tauri/icons/icon.ico") -and (Test-Path "../assets/icon_launcher.png")) {
-            npx --yes @tauri-apps/cli@^2 icon "../assets/icon_launcher.png"
+            npx tauri icon "../assets/icon_launcher.png"
           }
 
       - name: Sync shared assets for Windows
@@ -119,15 +128,18 @@ jobs:
           Get-ChildItem -Path $dst -Recurse -Force -Include '.DS_Store','._*' -ErrorAction SilentlyContinue | Remove-Item -Force
           Get-ChildItem $dst | Select-Object Name, Length
 
-      - name: Typecheck and run Windows tests (Frontend + Rust)
-        shell: pwsh
-        run: |
-          npx tsc --noEmit
-          npx --yes tsx --test src/utils/barbelMods.test.ts src/utils/changelogParser.test.ts
-          cargo test --manifest-path src-tauri/Cargo.toml
+      # Osobne kroki: w jednym bloku pwsh o wyniku decyduje tylko ostatnie polecenie
+      - name: Typecheck Windows frontend
+        run: npx tsc --noEmit
+
+      - name: Test Windows frontend
+        run: npm test
+
+      - name: Test Windows backend (Rust)
+        run: cargo test --locked --manifest-path src-tauri/Cargo.toml
 
       - name: Build Tauri v2 Windows application
-        run: npx --yes @tauri-apps/cli@^2 build --bundles nsis
+        run: npm run build:win
 
       - name: Prepare Windows release artifacts (PORTABLE + Setup)
         shell: pwsh
@@ -620,19 +632,20 @@ jobs:
             --version "${{ needs.resolve-versions.outputs.release_version }}" \
             --out /tmp/release_notes.md
 
-      - name: Push unified release tag
-        run: |
-          git tag "${{ needs.resolve-versions.outputs.release_tag }}"
-          git push origin "${{ needs.resolve-versions.outputs.release_tag }}"
-
+      # `gh release create` najpierw wysyła pliki do szkicu i dopiero potem publikuje wydanie
+      # razem z tagiem. Nieudana wysyłka nie zostawia taga, więc workflow można ponowić.
       - name: Publish unified GitHub Release (macOS + Windows)
-        uses: softprops/action-gh-release@v2
-        with:
-          tag_name: ${{ needs.resolve-versions.outputs.release_tag }}
-          name: ${{ needs.resolve-versions.outputs.release_name }}
-          body_path: /tmp/release_notes.md
-          make_latest: true
-          files: release-combined/*
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ needs.resolve-versions.outputs.release_tag }}
+          RELEASE_NAME: ${{ needs.resolve-versions.outputs.release_name }}
+        run: |
+          gh release create "$RELEASE_TAG" release-combined/* \
+            --target "$(git rev-parse HEAD)" \
+            --title "$RELEASE_NAME" \
+            --notes-file /tmp/release_notes.md \
+            --latest
+          git fetch --tags origin
 
       - name: Update README.md
         run: |

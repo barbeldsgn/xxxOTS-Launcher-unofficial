@@ -107,7 +107,7 @@ final class LauncherModel: ObservableObject {
     @Published var availableLauncherUpdate: LauncherUpdateInfo? = nil
     @Published var isApplyingLauncherUpdate = false
     @Published var launcherUpdateProgress: Double = 0
-    @Published var launcherUpdateStatus: String = ""
+    @Published var launcherUpdateStage: LauncherUpdateStage = .idle
     @Published var launcherUpdateBytesDone: Int64 = 0
     @Published var launcherUpdateBytesTotal: Int64 = 0
     @Published var launcherUpdateSpeedMBps: Double = 0
@@ -116,6 +116,8 @@ final class LauncherModel: ObservableObject {
     @Published var launcherUpdateDismissedVersion: String? = nil
     @Published var skippedLauncherVersion: String? = nil
     @Published var startupPhase: LauncherStartupPhase = .checking
+    /// `true`, gdy sieć działa, ale serwer aktualizacji nie odpowiada na czas.
+    @Published var startupServerUnreachable = false
     @Published var celebrationVersion: String = ""
     @Published var pendingLayoutTransition: String? = nil
     @Published var gameAppUpdateStage: GameAppUpdateStage = .idle
@@ -133,6 +135,9 @@ final class LauncherModel: ObservableObject {
     @Published var activeChangelogSource: ChangelogSource = .launcher
     @Published var changelogLoadState: ChangelogLoadState = .idle
     @Published var connectedScreens: [ConnectedDisplayInfo] = []
+    @Published var userNotice: UserNotice? = nil
+    @Published var protectionFileError: String? = nil
+    @Published var showProtectionFileAlert = false
 
     let httpClient = RangeHTTPClient()
     let launchedFromGameExit: Bool = CommandLine.arguments.contains("--from-game-exit")
@@ -149,6 +154,7 @@ final class LauncherModel: ObservableObject {
 
     private let protectionLock = NSLock()
     private var protectionMirror = ProtectionRuleSet()
+    private var isProtectionFileInvalid = false
 
     private let busyLock = NSLock()
     private var isBusyMirror = false
@@ -170,6 +176,8 @@ final class LauncherModel: ObservableObject {
     let startupCheckLock = NSLock()
     var isRunningStartupCheck = false
     var hasStartedInitialServerRefresh = false
+    /// Gracz wybrał „Kontynuuj mimo to” — wynik trwającego sprawdzania startowego jest pomijany.
+    var hasBypassedStartupCheck = false
     let changelogCacheLock = NSLock()
     var changelogRawCache: [ChangelogSource: String] = [:]
     var changelogLoadGeneration: UInt64 = 0
@@ -185,6 +193,7 @@ final class LauncherModel: ObservableObject {
 
     var workspaceTokens: [NSObjectProtocol] = []
     private var screenParametersToken: NSObjectProtocol? = nil
+    private var didBecomeActiveToken: NSObjectProtocol? = nil
     var runningFallbackTimer: Timer? = nil
     var offlineRetryTimer: Timer? = nil
     var pendingRunningWorkItem: DispatchWorkItem? = nil
@@ -211,6 +220,7 @@ final class LauncherModel: ObservableObject {
     }
 
     init() {
+        TerminationGuard.shared.model = self
         for p in profiles {
             states[p.id] = ServerRuntimeState()
             runningCounts[p.id] = 0
@@ -222,14 +232,16 @@ final class LauncherModel: ObservableObject {
             log("Przenieś launcher do zwykłego folderu (np. Applications / Pulpit) i wykonaj w Terminalu: xattr -cr \"\(Bundle.main.bundleURL.path)\"")
         }
         loadAppOptions()
-        loadProtectionRules()
+        reloadProtectionRules()
         selectedId = (appOptions.defaultServerId == "ultra") ? "ultra" : "long"
         refreshConnectedScreens()
         setupScreenParametersObserver()
+        setupProtectionReloadObserver()
         refreshLocalGameAppVersionDisplay()
         updateRunningCounts(notifyOnAllClosed: false)
         setupRunningObservers()
 
+        consumeSelfUpdateError()
         let initialMeta = readMacMeta()
         pendingLayoutTransition = initialMeta.pendingLayoutTransition
         var shouldShowCelebration = false
@@ -241,9 +253,12 @@ final class LauncherModel: ObservableObject {
                 shouldShowCelebration = true
                 celebrationVersion = targetVer
                 startupPhase = .celebration
+                updateMeta { $0.failedAutoInstallVersion = nil }
                 log("SUKCES: Launcher zaktualizowano do v\(targetVer) (z v\(pending.fromVersion)).")
             } else {
                 log("OSTRZEŻENIE: Niezgodność wersji po aktualizacji (oczekiwano v\(targetVer), uruchomiono v\(Tuning.currentLauncherVersion)) — pomijam ekran sukcesu.")
+                // Bez tego automatyczna instalacja ponawiałaby tę samą aktualizację przy każdym starcie
+                updateMeta { $0.failedAutoInstallVersion = targetVer }
             }
         }
 
@@ -281,6 +296,9 @@ final class LauncherModel: ObservableObject {
         if let screenTok = screenParametersToken {
             NotificationCenter.default.removeObserver(screenTok)
         }
+        if let activeTok = didBecomeActiveToken {
+            NotificationCenter.default.removeObserver(activeTok)
+        }
     }
 
     private func setupScreenParametersObserver() {
@@ -290,6 +308,17 @@ final class LauncherModel: ObservableObject {
             queue: .main
         ) { [weak self] _ in
             self?.refreshConnectedScreens()
+        }
+    }
+
+    /// Po powrocie do launchera wczytuje reguły zmienione w zewnętrznym edytorze.
+    private func setupProtectionReloadObserver() {
+        didBecomeActiveToken = NotificationCenter.default.addObserver(
+            forName: NSApplication.didBecomeActiveNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            self?.reloadProtectionRules()
         }
     }
 
@@ -402,6 +431,7 @@ final class LauncherModel: ObservableObject {
             || raw.contains("\\")
             || raw.contains(":")
             || raw.contains("\0")
+            || (raw != fallback && !isAllowedClientFolderName(raw))
         if isInvalid {
             var shouldLog = false
             invalidFolderLogLock.lock()
@@ -434,36 +464,91 @@ final class LauncherModel: ObservableObject {
     }
 
     private func loadAppOptions() {
-        if let data = try? Data(contentsOf: optionsMetaURL),
-           let loaded = try? JSONDecoder().decode(AppPatchOptions.self, from: data) {
-            appOptions = loaded
+        guard FileManager.default.fileExists(atPath: optionsMetaURL.path) else { return }
+        do {
+            appOptions = try JSONDecoder().decode(AppPatchOptions.self, from: Data(contentsOf: optionsMetaURL))
+        } catch {
+            let backup = backupCorruptFile(at: optionsMetaURL)
+            let backupInfo = backup.map { "Kopia uszkodzonego pliku: \($0.lastPathComponent)." }
+                ?? "Nie udało się zrobić kopii uszkodzonego pliku."
+            showNotice(
+                title: "Nie udało się wczytać ustawień",
+                message: "Plik launcher_mac_options.json jest uszkodzony, więc użyto ustawień domyślnych. \(backupInfo)"
+            )
         }
     }
 
-    private func loadProtectionRules() {
-        let fm = FileManager.default
-        if fm.fileExists(atPath: localProtectionURL.path),
-           let data = try? Data(contentsOf: localProtectionURL),
-           let loaded = try? JSONDecoder().decode(ProtectionRuleSet.self, from: data) {
-            if loaded.version < ProtectionRuleSet.currentVersion {
-                // Migracja ze starszej wersji schematu (np. v1/v2/v3) do v4 z dopisaniem brakujących reguł i usunięciem legacy
-                let migrated = loaded.mergingMissingDefaults()
-                saveLocalProtectionRules(migrated, silent: true)
-            } else {
-                let hasLegacy = (loaded.doNotModify + loaded.doNotDelete).contains { ProtectionRuleSet.isLegacyBarbelPattern($0) }
-                if hasLegacy {
-                    saveLocalProtectionRules(loaded, silent: true)
-                } else {
-                    localProtection = loaded
-                }
+    func hasInvalidProtectionFile() -> Bool {
+        protectionLock.lock()
+        defer { protectionLock.unlock() }
+        return isProtectionFileInvalid
+    }
+
+    private func setProtectionFileError(_ message: String?) {
+        protectionLock.lock()
+        let wasInvalid = isProtectionFileInvalid
+        isProtectionFileInvalid = (message != nil)
+        protectionLock.unlock()
+        if protectionFileError != message { protectionFileError = message }
+        if let message = message {
+            if !wasInvalid {
+                log("BŁĄD protection_rules.local.json: \(message). Plik pozostawiono bez zmian, a aktualizacje plików są wstrzymane do czasu poprawienia.")
+                showProtectionFileAlert = true
             }
-        } else {
-            // Brak pliku — utwórz protection_rules.local.json od razu z pełną listą reguł podstawowych
-            saveLocalProtectionRules(ProtectionRuleSet.builtInDefaults, silent: true)
+        } else if wasInvalid {
+            log("Reguły ochrony wczytano poprawnie — aktualizacje są znowu możliwe.")
+            showProtectionFileAlert = false
         }
+    }
+
+    /// Wczytuje reguły z dysku (główny wątek). Zwraca `false`, gdy pliku nie da się odczytać — wtedy nic nie nadpisuje.
+    @discardableResult
+    func reloadProtectionRules() -> Bool {
+        let defaults = ProtectionRuleSet.builtInDefaults
+        guard FileManager.default.fileExists(atPath: localProtectionURL.path) else {
+            setProtectionFileError(nil)
+            saveLocalProtectionRules(localProtection.totalCount > 0 ? localProtection : defaults, silent: true)
+            return true
+        }
+
+        let loaded: ProtectionRuleSet
+        do {
+            loaded = try ProtectionRuleSet.decode(from: Data(contentsOf: localProtectionURL))
+        } catch {
+            if localProtection.totalCount == 0 { localProtection = defaults }
+            setProtectionFileError(ProtectionRuleSet.describeReadError(error))
+            return false
+        }
+
+        setProtectionFileError(nil)
+        let hasLegacy = (loaded.doNotModify + loaded.doNotDelete).contains { ProtectionRuleSet.isLegacyBarbelPattern($0) }
+        if loaded.version < ProtectionRuleSet.currentVersion {
+            // Migracja ze starszej wersji schematu z dopisaniem brakujących reguł
+            saveLocalProtectionRules(loaded.mergingMissingDefaults(), silent: true)
+        } else if hasLegacy {
+            saveLocalProtectionRules(loaded, silent: true)
+        } else if loaded != localProtection {
+            localProtection = loaded
+        }
+        return true
+    }
+
+    /// Świadome zastąpienie uszkodzonego pliku regułami domyślnymi (z kopią zapasową).
+    func restoreDefaultProtectionFile() {
+        guard let backup = backupCorruptFile(at: localProtectionURL) else {
+            showNotice(title: "Nie zmieniono reguł ochrony", message: "Nie udało się zrobić kopii uszkodzonego pliku, więc został bez zmian.")
+            return
+        }
+        setProtectionFileError(nil)
+        saveLocalProtectionRules(ProtectionRuleSet.builtInDefaults)
+        log("Przywrócono domyślne reguły ochrony. Kopia poprzedniego pliku: \(backup.lastPathComponent).")
     }
 
     func saveLocalProtectionRules(_ rules: ProtectionRuleSet, silent: Bool = false) {
+        guard !hasInvalidProtectionFile() else {
+            log("Nie zapisano reguł ochrony — najpierw popraw uszkodzony plik protection_rules.local.json.")
+            return
+        }
         var clean = ProtectionRuleSet(version: ProtectionRuleSet.currentVersion, doNotDelete: [], doNotModify: [])
         var seenMod = Set<String>()
         for r in rules.doNotModify {
@@ -520,8 +605,7 @@ final class LauncherModel: ObservableObject {
         let preferredProfile = profiles.first(where: { $0.id == preferredServerId }) ?? profiles.first
         var startURL = baseURL
         if let prof = preferredProfile {
-            let folderName = states[prof.id]?.remoteConfig?.folder ?? prof.defaultFolderName
-            let candidate = baseURL.appendingPathComponent(folderName)
+            let candidate = folderURL(for: prof)
             if fm.fileExists(atPath: candidate.path) {
                 startURL = candidate
             }
@@ -550,22 +634,17 @@ final class LauncherModel: ObservableObject {
         fm.fileExists(atPath: pickedPath, isDirectory: &isDirObj)
         let isDirectory = isDirObj.boolValue
 
-        // Zbuduj listę kandydatów na katalog główny (najpierw foldery serwerów, potem sam baseDir)
-        var candidateRoots: [URL] = []
-        for prof in profiles {
-            let dynFolder = states[prof.id]?.remoteConfig?.folder ?? prof.defaultFolderName
-            candidateRoots.append(baseURL.appendingPathComponent(dynFolder).standardizedFileURL)
-            if dynFolder != prof.defaultFolderName {
-                candidateRoots.append(baseURL.appendingPathComponent(prof.defaultFolderName).standardizedFileURL)
-            }
-        }
-        candidateRoots.append(baseURL)
+        // Reguły są liczone względem folderu klienta, więc wybór spoza niego nie ma sensu
+        let candidateRoots = profiles.map { folderURL(for: $0).standardizedFileURL }
 
         var relative: String? = nil
         for root in candidateRoots {
             let rootPrefix = root.path.hasSuffix("/") ? root.path : root.path + "/"
             if pickedPath == root.path {
-                log("Wskazano główny folder launchera/klienta — wybierz konkretny plik lub podfolder wewnątrz.")
+                showNotice(
+                    title: "Nie dodano reguły",
+                    message: "Wskazano cały folder klienta. Wybierz konkretny plik lub podfolder w środku."
+                )
                 return nil
             }
             if pickedPath.hasPrefix(rootPrefix) {
@@ -574,13 +653,14 @@ final class LauncherModel: ObservableObject {
             }
         }
 
-        let basePattern: String
-        if let rel = relative {
-            basePattern = normalizeProtectionPattern(rel)
-        } else {
-            // Jeśli użytkownik wybrał spoza katalogu launchera, użyj samej nazwy pliku/folderu
-            basePattern = normalizeProtectionPattern(picked.lastPathComponent)
+        guard let rel = relative else {
+            showNotice(
+                title: "Nie dodano reguły",
+                message: "Wybrany plik nie leży w folderze klienta gry. Ochrona działa tylko dla plików w folderach \(candidateRoots.map(\.lastPathComponent).joined(separator: " i "))."
+            )
+            return nil
         }
+        let basePattern = normalizeProtectionPattern(rel)
 
         guard !basePattern.isEmpty else { return nil }
         return isDirectory ? "\(basePattern)/**" : basePattern
@@ -677,7 +757,7 @@ final class LauncherModel: ObservableObject {
         do {
             let data = try enc.encode(optsSnapshot)
             try data.write(to: optionsMetaURL, options: .atomic)
-            log("Zapisano ustawienia (mysz=\(optsSnapshot.fixMouseScaling ? "ON" : "OFF"), MC/XLog=\(optsSnapshot.customMcForceExit ? "ON" : "OFF"), dynTitle=\(optsSnapshot.dynamicWindowTitle ? "ON" : "OFF"), Ctrl↔Cmd=\(optsSnapshot.swapCtrlCmd ? "ON" : "OFF"), rotCtrl=\(optsSnapshot.rotateCtrlOnly ? "ON" : "OFF"), sepHK=\(optsSnapshot.separateHotkeyMods ? "ON" : "OFF"), ⌘Text=\(optsSnapshot.keepCmdTextShortcuts ? "ON" : "OFF"), ⌃Text=\(optsSnapshot.allowCtrlTextShortcuts ? "ON" : "OFF"), Ctrl+Strzałki=\(optsSnapshot.blockCtrlArrows ? "ON" : "OFF"), okno=\(optsSnapshot.windowResolutionPreset)/\(optsSnapshot.windowMonitorMode)/\(optsSnapshot.windowPositionMode), preload=\(optsSnapshot.preloadMapSprites)/\(optsSnapshot.preloadRamLimitGb)GB/mcRed=\(optsSnapshot.preloadMcReduceRam ? "\(optsSnapshot.preloadMcRamLimitGb)GB" : "OFF"), autoClose=\(optsSnapshot.autoCloseOnPlay ? "ON" : "OFF"), relaunch=\(optsSnapshot.relaunchOnClientsClosed ? "ON" : "OFF"), reactivate=\(optsSnapshot.reactivateOnClientsClosed ? "ON" : "OFF"), autoUpd=\(optsSnapshot.autoCheckLauncherUpdates ? "ON" : "OFF"), autoInstallUpd=\(optsSnapshot.autoInstallLauncherUpdates ? "ON" : "OFF"), autoGameApp=\(optsSnapshot.autoUpdateGameApp ? "ON" : "OFF"), barbelLong=\(optsSnapshot.enableBarbelModsLong ? "ON" : "OFF"), barbelUltra=\(optsSnapshot.enableBarbelModsUltra ? "ON" : "OFF"), def=\(optsSnapshot.defaultServerId), single=\(optsSnapshot.singleServerMode ? "ON" : "OFF"))")
+            log("Zapisano ustawienia (mysz=\(optsSnapshot.fixMouseScaling ? "ON" : "OFF"), MC/XLog=\(optsSnapshot.customMcForceExit ? "ON" : "OFF"), dynTitle=\(optsSnapshot.dynamicWindowTitle ? "ON" : "OFF"), Ctrl↔Cmd=\(optsSnapshot.swapCtrlCmd ? "ON" : "OFF"), rotCtrl=\(optsSnapshot.rotateCtrlOnly ? "ON" : "OFF"), sepHK=\(optsSnapshot.separateHotkeyMods ? "ON" : "OFF"), ⌘Text=\(optsSnapshot.keepCmdTextShortcuts ? "ON" : "OFF"), ⌃Text=\(optsSnapshot.allowCtrlTextShortcuts ? "ON" : "OFF"), Ctrl+Strzałki=\(optsSnapshot.blockCtrlArrows ? "ON" : "OFF"), okno=\(optsSnapshot.windowResolutionPreset)/\(optsSnapshot.windowMonitorMode)/\(optsSnapshot.windowPositionMode), preload=\(optsSnapshot.preloadMapSprites)/\(optsSnapshot.preloadRamLimitGb)GB/mcRed=\(optsSnapshot.preloadMcReduceRam ? "\(optsSnapshot.preloadMcRamLimitGb)GB" : "OFF"), fpsTło=\(optsSnapshot.backgroundFpsLimit == 0 ? "OFF" : "\(optsSnapshot.backgroundFpsLimit)"), autoClose=\(optsSnapshot.autoCloseOnPlay ? "ON" : "OFF"), relaunch=\(optsSnapshot.relaunchOnClientsClosed ? "ON" : "OFF"), reactivate=\(optsSnapshot.reactivateOnClientsClosed ? "ON" : "OFF"), autoUpd=\(optsSnapshot.autoCheckLauncherUpdates ? "ON" : "OFF"), autoInstallUpd=\(optsSnapshot.autoInstallLauncherUpdates ? "ON" : "OFF"), autoGameApp=\(optsSnapshot.autoUpdateGameApp ? "ON" : "OFF"), barbelLong=\(optsSnapshot.enableBarbelModsLong ? "ON" : "OFF"), barbelUltra=\(optsSnapshot.enableBarbelModsUltra ? "ON" : "OFF"), def=\(optsSnapshot.defaultServerId), single=\(optsSnapshot.singleServerMode ? "ON" : "OFF"))")
         } catch {
             log("BŁĄD zapisu launcher_mac_options.json: \(error.localizedDescription)")
         }
@@ -742,6 +822,7 @@ separate_hotkey_mods=\(opts.separateHotkeyMods ? 1 : 0)
 keep_cmd_text_shortcuts=\(opts.keepCmdTextShortcuts ? 1 : 0)
 allow_ctrl_text_shortcuts=\(opts.allowCtrlTextShortcuts ? 1 : 0)
 block_ctrl_arrows=\(opts.blockCtrlArrows ? 1 : 0)
+background_fps_limit=\(BackgroundFpsPresets.normalize(opts.backgroundFpsLimit))
 window_resolution=\(res)
 window_monitor_mode=\(monMode)
 window_monitor_id=\(monId)
@@ -757,6 +838,18 @@ preload_mc_ram_limit_gb=\(preloadMcGb)
             try cfg.write(to: dir.appendingPathComponent("mac_options.cfg"), atomically: true, encoding: .utf8)
         } catch {
             log("BŁĄD zapisu mac_options.cfg (\(p.title)): \(error.localizedDescription)")
+        }
+    }
+
+    /// Pokazuje graczowi okno z komunikatem i zapisuje go w logu.
+    func showNotice(title: String, message: String) {
+        log("\(title): \(message)")
+        DispatchQueue.main.async {
+            if let current = self.userNotice {
+                self.userNotice = UserNotice(title: "Uwaga", message: "\(current.message)\n\n\(title): \(message)")
+            } else {
+                self.userNotice = UserNotice(title: title, message: message)
+            }
         }
     }
 

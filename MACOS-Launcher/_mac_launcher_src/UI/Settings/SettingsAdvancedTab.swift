@@ -160,6 +160,7 @@ extension InlineOptionsView {
                                         newRulePattern.wrappedValue = picked
                                     }
                                 }
+                                .accessibilityName("Przeglądaj plik lub folder")
                             )
                             .help("Otwórz folder klienta i wskaż plik lub podfolder do ochrony")
                         }
@@ -179,6 +180,7 @@ extension InlineOptionsView {
                                         NativeClickOverlay(isEnabled: true) {
                                             newRuleMode.wrappedValue = 0
                                         }
+                                        .accessibilityName("Nowa reguła: nie zmieniaj")
                                     )
 
                                 Text("Nie usuwaj")
@@ -194,6 +196,7 @@ extension InlineOptionsView {
                                         NativeClickOverlay(isEnabled: true) {
                                             newRuleMode.wrappedValue = 1
                                         }
+                                        .accessibilityName("Nowa reguła: nie usuwaj")
                                     )
                             }
                             .padding(2)
@@ -237,6 +240,7 @@ extension InlineOptionsView {
                             NativeClickOverlay(isEnabled: canAddRule) {
                                 addProtectionRule(pattern: newRulePattern, mode: newRuleMode.wrappedValue, animOn: animOn)
                             }
+                            .accessibilityName("Dodaj regułę")
                         )
 
                         HStack(alignment: .top, spacing: 6) {
@@ -290,6 +294,7 @@ extension InlineOptionsView {
                                 NativeClickOverlay(isEnabled: true) {
                                     onOpenProtectionFile()
                                 }
+                                .accessibilityName("Otwórz reguły")
                             )
                             .launcherHover(accentColor)
                             .help("Otwórz protection_rules.local.json")
@@ -347,6 +352,7 @@ extension InlineOptionsView {
                                                 NativeClickOverlay(isEnabled: true) {
                                                     toggleProtectionRuleMode(item, animOn: animOn)
                                                 }
+                                                .accessibilityName("\(item.isDeleteRule ? "Nie usuwaj" : "Nie zmieniaj"), zmień tryb reguły \(item.pattern)")
                                             )
                                             .help("Kliknij, aby przełączyć między „Nie zmieniaj” a „Nie usuwaj”")
 
@@ -398,6 +404,7 @@ extension InlineOptionsView {
                                                 NativeClickOverlay(isEnabled: true) {
                                                     removeProtectionRule(item, animOn: animOn)
                                                 }
+                                                .accessibilityName("Usuń regułę \(item.pattern)")
                                             )
                                             .help("Usuń regułę")
                                     }

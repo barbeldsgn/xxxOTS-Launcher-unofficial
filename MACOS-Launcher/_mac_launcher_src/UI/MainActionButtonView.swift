@@ -762,8 +762,7 @@ struct MainActionButtonView: View {
                 )
                 .opacity(mode == .working ? 0 : (mode == .checking ? 0.92 : (isUpdateLockedByRunningClient ? 0.78 : 1.0)))
                 .allowsHitTesting(false)
-                .accessibilityElement(children: .combine)
-                .accessibilityAddTraits(.isButton)
+                .accessibilityHidden(true)
 
                 if mode != .working {
                     NativeClickOverlay(
@@ -789,6 +788,7 @@ struct MainActionButtonView: View {
                             }
                         }
                     )
+                    .accessibilityName(label)
                 }
 
                 if mode == .working {

@@ -1546,10 +1546,20 @@ export const InlineSettingsView: React.FC<InlineSettingsViewProps> = ({
             </div>
 
             <div className="flex flex-col gap-[5px] px-[11px] py-[6px] flex-1 min-h-0 overflow-hidden">
-              <p className="text-[8.9px] text-white/62 leading-[1.22] shrink-0">
-                Wpisz ścieżkę lub wybierz z folderu klienta (zapis do{' '}
-                <span className="font-mono-tabular text-white/78">protection_rules.local.json</span>).
-              </p>
+              {protectionMeta.loadError ? (
+                <div
+                  role="alert"
+                  title={protectionMeta.loadError}
+                  className="text-[8.8px] text-red-200 bg-red-500/15 border border-red-400/45 rounded-[5px] px-[7px] py-[3px] leading-snug shrink-0 line-clamp-3"
+                >
+                  {protectionMeta.loadError}
+                </div>
+              ) : (
+                <p className="text-[8.9px] text-white/62 leading-[1.22] shrink-0">
+                  Wpisz ścieżkę lub wybierz z folderu klienta (zapis do{' '}
+                  <span className="font-mono-tabular text-white/78">protection_rules.local.json</span>).
+                </p>
+              )}
 
               {/* Path Input + Windows Picker Buttons */}
               <div className="flex flex-col gap-[4px] shrink-0">
@@ -1654,16 +1664,18 @@ export const InlineSettingsView: React.FC<InlineSettingsViewProps> = ({
               </button>
 
               {/* Subtle Launch Mode Hint (LPM vs PPM) */}
-              <div className="flex items-center gap-[6px] px-[7px] py-[4px] rounded-[5px] bg-white/[0.04] border border-white/[0.09] shrink-0">
-                <MousePointerClick
-                  className="w-[11px] h-[11px] shrink-0"
-                  style={{ color: accentColor, transition: themeTransition }}
-                />
-                <span className="text-[8.6px] text-white/58 leading-[1.24] min-w-0">
-                  <span className="text-white/84 font-semibold">Graj — LPM:</span> BarbelMods ·{' '}
-                  <span className="text-white font-semibold">PPM:</span> Czysty klient (bez modów)
-                </span>
-              </div>
+              {!protectionMeta.loadError && (
+                <div className="flex items-center gap-[6px] px-[7px] py-[4px] rounded-[5px] bg-white/[0.04] border border-white/[0.09] shrink-0">
+                  <MousePointerClick
+                    className="w-[11px] h-[11px] shrink-0"
+                    style={{ color: accentColor, transition: themeTransition }}
+                  />
+                  <span className="text-[8.6px] text-white/58 leading-[1.24] min-w-0">
+                    <span className="text-white/84 font-semibold">Graj — LPM:</span> BarbelMods ·{' '}
+                    <span className="text-white font-semibold">PPM:</span> Czysty klient (bez modów)
+                  </span>
+                </div>
+              )}
 
               <div className="flex-1 min-h-[1px]" />
 

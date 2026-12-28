@@ -56,27 +56,83 @@ fn normalize_cmp_path(p: &Path) -> String {
     s.trim_start_matches(r"\\?\").to_ascii_lowercase()
 }
 
+/// Zwraca tekst jako literał PowerShell. Podwajane są wszystkie znaki, które PowerShell uznaje
+/// za pojedynczy cudzysłów (także typograficzne).
 #[cfg(any(target_os = "windows", test))]
 fn ps_single_quote_str(raw: &str) -> String {
-    let clean = raw.trim_start_matches(r"\\?\").replace('\'', "''");
-    format!("'{}'", clean)
+    let mut out = String::from("'");
+    for c in raw.trim_start_matches(r"\\?\").chars() {
+        out.push(c);
+        if matches!(c, '\'' | '\u{2018}' | '\u{2019}' | '\u{201A}' | '\u{201B}') {
+            out.push(c);
+        }
+    }
+    out.push('\'');
+    out
 }
 
 #[cfg(any(target_os = "windows", test))]
-fn ps_single_quote(path: &Path) -> String {
+pub(crate) fn ps_single_quote(path: &Path) -> String {
     ps_single_quote_str(&path.to_string_lossy())
 }
 
 #[cfg(any(target_os = "windows", test))]
-fn build_relaunch_watcher_mutex_name(portable_root: &Path) -> String {
+fn portable_root_id(portable_root: &Path) -> String {
     let canonical = portable_root
         .canonicalize()
         .unwrap_or_else(|_| portable_root.to_path_buf());
     let norm = normalize_windows_style_path(&canonical.to_string_lossy());
     let mut hasher = Sha256::new();
     hasher.update(norm.as_bytes());
-    let digest = hex::encode(hasher.finalize());
-    format!(r"Local\XXXOTS_RelaunchWatcher_{}", &digest[..16])
+    hex::encode(hasher.finalize())[..16].to_string()
+}
+
+#[cfg(any(target_os = "windows", test))]
+fn build_relaunch_watcher_mutex_name(portable_root: &Path) -> String {
+    format!(r"Local\XXXOTS_RelaunchWatcher_{}", portable_root_id(portable_root))
+}
+
+/// Uchwyt trzymany do końca procesu; dopóki istnieje, druga kopia launchera z tego samego
+/// folderu się nie uruchomi.
+pub struct InstanceLock {
+    _file: Option<fs::File>,
+}
+
+/// Zwraca `None`, gdy launcher z tego folderu już działa. Każdy inny problem z plikiem blokady
+/// nie może zatrzymać programu, więc wtedy działamy bez niej.
+pub fn acquire_instance_lock(portable_root: &Path) -> Option<InstanceLock> {
+    #[cfg(target_os = "windows")]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        const ERROR_SHARING_VIOLATION: i32 = 32;
+
+        let path = std::env::temp_dir()
+            .join(format!("xxxots_launcher_{}.lock", portable_root_id(portable_root)));
+        // Kilka prób, bo poprzedni proces może się jeszcze zamykać po aktualizacji.
+        for attempt in 0..15 {
+            if attempt > 0 {
+                std::thread::sleep(std::time::Duration::from_millis(200));
+            }
+            match fs::OpenOptions::new()
+                .write(true)
+                .create(true)
+                .truncate(false)
+                .share_mode(0)
+                .open(&path)
+            {
+                Ok(file) => return Some(InstanceLock { _file: Some(file) }),
+                Err(e) if e.raw_os_error() == Some(ERROR_SHARING_VIOLATION) => continue,
+                Err(_) => return Some(InstanceLock { _file: None }),
+            }
+        }
+        None
+    }
+
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = portable_root;
+        Some(InstanceLock { _file: None })
+    }
 }
 
 #[cfg(any(target_os = "windows", test))]
@@ -499,6 +555,7 @@ pub fn execute_full_uninstall_windows(
                 dir_targets.push(root_canonical.join(name));
             }
         }
+        dir_targets.push(root_canonical.join(crate::barbel_mods::BARBEL_BACKUP_DIR));
 
         let mut file_targets: Vec<PathBuf> = vec![
             root_canonical.join("launcher_settings.json"),
@@ -509,6 +566,14 @@ pub fn execute_full_uninstall_windows(
             root_canonical.join("launcher_barbel_mods_long.json"),
             root_canonical.join("launcher_barbel_mods_ultra.json"),
         ];
+        if let Ok(entries) = fs::read_dir(&root_canonical) {
+            for entry in entries.flatten() {
+                let name = entry.file_name().to_string_lossy().to_string();
+                if name.starts_with(crate::protection::INVALID_RULES_BACKUP_PREFIX) {
+                    file_targets.push(entry.path());
+                }
+            }
+        }
         if let Some(ref exe_path) = current_exe {
             file_targets.push(exe_path.clone());
             if let Some(exe_name) = exe_path.file_name().and_then(|n| n.to_str()) {
@@ -665,5 +730,11 @@ mod tests {
         assert!(script.contains(r"Local\XXXOTS_RelaunchWatcher_"));
         assert!(script.contains("łukasz"));
         assert!(script.contains("$PSCommandPath"));
+    }
+
+    #[test]
+    fn powershell_literals_double_every_single_quote_variant() {
+        assert_eq!(ps_single_quote_str(r"C:\Gry\O'Neil"), r"'C:\Gry\O''Neil'");
+        assert_eq!(ps_single_quote_str("C:\\Gracz’s"), "'C:\\Gracz’’s'");
     }
 }

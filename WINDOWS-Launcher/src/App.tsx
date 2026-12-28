@@ -26,6 +26,7 @@ import {
   LogLine,
   ProtectionRuleSet,
   ProtectionState,
+  RemovalConfirmationRequest,
   RunningCounts,
   SERVER_PROFILES,
   ServerId,
@@ -42,11 +43,10 @@ import { isTauriRuntime, launcherApi, subscribeLauncherEvents } from './services
 import {
   CURRENT_PROTECTION_RULES_VERSION,
   canStartUpdateForServer,
-  ensureBarbelModsProtectionRules,
   formatBarbelModsServerList,
   getBarbelModsToggleChanges,
   mergeMonotonicProgress,
-  removeBarbelModsProtectionRules,
+  mergeProtectionRules,
   resolveLauncherStatusDisplay,
   shouldRemoveSharedBarbelModsProtection,
 } from './utils/barbelMods';
@@ -156,6 +156,8 @@ export default function App() {
 
   const [showUninstallModal, setShowUninstallModal] = useState(false);
   const [showFullUninstallModal, setShowFullUninstallModal] = useState(false);
+  const [removalRequest, setRemovalRequest] = useState<RemovalConfirmationRequest | null>(null);
+  const [actionNotice, setActionNotice] = useState<string | null>(null);
   const [showDiscardModal, setShowDiscardModal] = useState(false);
   const [showRestoreProtectionModal, setShowRestoreProtectionModal] = useState(false);
   const [changelogRequest, setChangelogRequest] = useState<ChangelogModalRequest | null>(null);
@@ -179,6 +181,9 @@ export default function App() {
   } | null>(null);
 
   const mountedRef = useRef(true);
+  const protectionMetaRef = useRef<ProtectionState>(EMPTY_PROTECTION_STATE);
+  const protectionSyncGenRef = useRef(0);
+  const continueOfflineRef = useRef(false);
   const anyOperationBusyRef = useRef(false);
   const settingsRef = useRef<LauncherSettings>(DEFAULT_LAUNCHER_SETTINGS);
   const hasStartedInitialRefreshRef = useRef(false);
@@ -378,7 +383,11 @@ export default function App() {
           if (showOverlayIfAvailable && info && !anyOperationBusyRef.current) {
             setShowSettings(false);
             setSelfUpdateProgress((prev) => ({ ...prev, errorText: null }));
-            if (settingsRef.current.autoInstallLauncherUpdates && info.canWrite) {
+            if (
+              settingsRef.current.autoInstallLauncherUpdates &&
+              info.canWrite &&
+              !info.installFailedBefore
+            ) {
               void startLauncherSelfUpdate(info);
             } else {
               setStartupPhase('updateAvailable');
@@ -403,7 +412,7 @@ export default function App() {
       }
       try {
         const res = await launcherApi.startupCheckLauncherUpdate();
-        if (!mountedRef.current) return;
+        if (!mountedRef.current || continueOfflineRef.current) return;
         if (res.status === 'offline') {
           setStartupPhase('offline');
         } else if (res.status === 'update_available' && res.update) {
@@ -415,12 +424,21 @@ export default function App() {
                 : null;
             const shouldAutoInstall =
               res.update.canWrite &&
+              !res.update.installFailedBefore &&
               (previewPhase === 'updating' ||
                 (settingsRef.current.autoCheckLauncherUpdates &&
                   settingsRef.current.autoInstallLauncherUpdates));
             if (shouldAutoInstall) {
               void startLauncherSelfUpdate(res.update);
             } else {
+              if (res.update.installFailedBefore) {
+                setSelfUpdateProgress((prev) => ({
+                  ...prev,
+                  isApplying: false,
+                  stage: 'error',
+                  errorText: `Poprzednia instalacja v${res.update?.version} się nie powiodła (plik mógł zablokować np. antywirus). Spróbuj ponownie lub pobierz launcher ręcznie.`,
+                }));
+              }
               setStartupPhase('updateAvailable');
             }
           } else {
@@ -436,7 +454,7 @@ export default function App() {
           triggerInitialServerRefresh();
         }
       } catch {
-        if (!mountedRef.current) return;
+        if (!mountedRef.current || continueOfflineRef.current) return;
         setStartupPhase('offline');
       } finally {
         startupCheckInFlightRef.current = false;
@@ -447,6 +465,12 @@ export default function App() {
     },
     [startLauncherSelfUpdate, triggerInitialServerRefresh]
   );
+
+  const handleContinueOffline = useCallback(() => {
+    continueOfflineRef.current = true;
+    setStartupPhase('ready');
+    triggerInitialServerRefresh();
+  }, [triggerInitialServerRefresh]);
 
   useEffect(() => {
     mountedRef.current = true;
@@ -499,6 +523,10 @@ export default function App() {
             if (cancelled || !mountedRef.current) return;
             setRecentlyCompletedId((cur) => (cur === serverId ? null : cur));
           }, 2150);
+        },
+        onConfirmRemovals: (request) => {
+          if (cancelled || !mountedRef.current) return;
+          setRemovalRequest(request);
         },
       });
       if (cancelled) {
@@ -615,12 +643,59 @@ export default function App() {
     !settingsEqual(settingsDraft, settings) ||
     !protectionEqual(protectionDraft, protectionMeta.local);
 
+  protectionMetaRef.current = protectionMeta;
+
+  /** Pobiera reguły z dysku, zachowując zmiany zrobione w oknie i jeszcze niezapisane. */
+  const syncProtectionFromDisk = useCallback(async () => {
+    const gen = ++protectionSyncGenRef.current;
+    try {
+      const fresh = await launcherApi.getProtectionState();
+      if (!mountedRef.current || protectionSyncGenRef.current !== gen) return;
+      const base = protectionMetaRef.current.local;
+      // Przy błędnym pliku `fresh.local` to reguły domyślne — nie podmieniamy nimi listy.
+      const disk = fresh.loadError ? base : fresh.local;
+      setProtectionDraft((draft) => mergeProtectionRules(base, draft, disk));
+      setProtectionMeta({ ...fresh, local: disk });
+    } catch {
+      // Zostają reguły wczytane wcześniej
+    }
+  }, []);
+
   const openSettings = useCallback(() => {
     setSettingsDraft(settings);
     setProtectionDraft(protectionMeta.local);
     setSettingsThemeId(selectedId);
     setShowSettings(true);
-  }, [settings, protectionMeta.local, selectedId]);
+    void syncProtectionFromDisk();
+  }, [settings, protectionMeta.local, selectedId, syncProtectionFromDisk]);
+
+  // Powrót do launchera np. z Notatnika — plik reguł mógł zostać zmieniony ręcznie
+  useEffect(() => {
+    if (!showSettings) return;
+    const onFocus = () => void syncProtectionFromDisk();
+    window.addEventListener('focus', onFocus);
+    return () => window.removeEventListener('focus', onFocus);
+  }, [showSettings, syncProtectionFromDisk]);
+
+  /**
+   * Zapisuje reguły tylko wtedy, gdy zmieniono je w oknie, i nakłada te zmiany na aktualny
+   * plik z dysku.
+   */
+  const saveChangedProtection = async () => {
+    protectionSyncGenRef.current += 1;
+    const base = protectionMeta.local;
+    if (protectionEqual(protectionDraft, base)) return;
+    const fresh = await launcherApi.getProtectionState();
+    await launcherApi.saveLocalProtection(
+      mergeProtectionRules(base, protectionDraft, fresh.loadError ? base : fresh.local)
+    );
+  };
+
+  const reloadSavedProtection = async () => {
+    const saved = await launcherApi.getProtectionState();
+    setProtectionMeta(saved);
+    setProtectionDraft(saved.local);
+  };
 
   const finishCloseSettings = useCallback(() => {
     setShowRestoreProtectionModal(false);
@@ -750,7 +825,11 @@ export default function App() {
           return;
         }
         if (startupPhase !== 'ready') return;
-        if (showBarbelModsCleanupModal && !isApplyingBarbelModsCleanup) {
+        if (removalRequest) {
+          setRemovalRequest(null);
+        } else if (actionNotice) {
+          setActionNotice(null);
+        } else if (showBarbelModsCleanupModal && !isApplyingBarbelModsCleanup) {
           setPendingBarbelModsDisableServers([]);
         } else if (showRestoreProtectionModal) {
           setShowRestoreProtectionModal(false);
@@ -770,6 +849,8 @@ export default function App() {
   }, [
     changelogRequest,
     closeChangelogModal,
+    removalRequest,
+    actionNotice,
     startupPhase,
     showSettings,
     showDiscardModal,
@@ -876,16 +957,11 @@ export default function App() {
         }
       }
 
-      const effectiveProtection =
-        toggleChanges.enabledServers.length > 0
-          ? ensureBarbelModsProtectionRules(protectionDraft)
-          : protectionDraft;
-
+      // Reguły BarbelMods przy włączaniu dopisuje backend w saveSettings.
+      await saveChangedProtection();
       await launcherApi.saveSettings(settingsDraft);
-      const updatedProtection = await launcherApi.saveLocalProtection(effectiveProtection);
+      await reloadSavedProtection();
       setSettings(settingsDraft);
-      setProtectionMeta(updatedProtection);
-      setProtectionDraft(updatedProtection.local);
       applyPostSaveEffects(prevSettings, settingsDraft);
 
       if (toggleChanges.enabledServers.length > 0 || toggleChanges.disabledServers.length > 0) {
@@ -914,26 +990,21 @@ export default function App() {
       // partially persisted settings/protection rules on disk out of sync with UI state.
       const res = await launcherApi.disableBarbelModsAndCleanup(targetServers, removeFiles);
 
-      let finalProtection =
-        toggleChanges.enabledServers.length > 0
-          ? ensureBarbelModsProtectionRules(protectionDraft)
-          : protectionDraft;
-      if (removeFiles && shouldRemoveSharedBarbelModsProtection(nextDraft)) {
-        finalProtection = removeBarbelModsProtectionRules(finalProtection);
-      }
-
+      // Reguły BarbelMods usuwa i dopisuje backend; tu zapisujemy tylko zmiany z okna.
+      await saveChangedProtection();
       await launcherApi.saveSettings(nextDraft);
-      const savedProtection = await launcherApi.saveLocalProtection(finalProtection);
+      await reloadSavedProtection();
 
       setSettings(nextDraft);
       setSettingsDraft(nextDraft);
-      setProtectionMeta(savedProtection);
-      setProtectionDraft(savedProtection.local);
       applyPostSaveEffects(prevSettings, nextDraft);
       setPendingBarbelModsDisableServers([]);
       setSaveAckToken((t) => t + 1);
       if (res.warnings && res.warnings.length > 0) {
         reportActionError(res.warnings.join(' '), res.warnings[0]);
+      }
+      if (res.notices && res.notices.length > 0) {
+        setActionNotice(res.notices.join(' '));
       }
       runSafeAction(
         launcherApi.refreshAll(),
@@ -1811,6 +1882,7 @@ export default function App() {
             isRetryingOffline={isRetryingOffline}
             animOn={animOn}
             onRetryOffline={() => runStartupCheck(true)}
+            onContinueOffline={handleContinueOffline}
             onStartUpdate={handleApplyLauncherUpdate}
             onCancelUpdate={handleCancelLauncherUpdate}
             onSkipUpdate={handleSkipLauncherUpdate}
@@ -1866,6 +1938,37 @@ export default function App() {
               `Nie udało się odinstalować ${uninstallProfile.title}.`
             );
           }}
+        />
+
+        <ConfirmModal
+          open={removalRequest !== null}
+          title={`Usunąć ${removalRequest?.count ?? 0} plików z folderu gry?`}
+          message="Tych plików nie ma na liście serwera. To może być normalna duża aktualizacja albo błąd po stronie serwera. Jeśli masz tam własne pliki, anuluj i dodaj je do ochrony w ustawieniach. Nic jeszcze nie zostało usunięte. Przykłady:"
+          warningList={removalRequest?.sample}
+          confirmLabel="Usuń i kontynuuj"
+          destructive
+          onCancel={() => setRemovalRequest(null)}
+          onConfirm={() => {
+            if (!removalRequest) return;
+            const { serverId, repair, count } = removalRequest;
+            setRemovalRequest(null);
+            runSafeAction(
+              repair
+                ? launcherApi.repairExecutable(serverId, count)
+                : launcherApi.startUpdate(serverId, count),
+              'Nie udało się wznowić aktualizacji.'
+            );
+          }}
+        />
+
+        <ConfirmModal
+          open={actionNotice !== null}
+          title="Zachowano Twoje pliki"
+          message={actionNotice ?? ''}
+          confirmLabel="OK"
+          cancelLabel="Zamknij"
+          onCancel={() => setActionNotice(null)}
+          onConfirm={() => setActionNotice(null)}
         />
 
         <ConfirmModal
@@ -1966,6 +2069,8 @@ export default function App() {
                           : willRemoveSharedRules
                             ? `Usuwa mods/barbel_mods, mods/xxxotsrc.lua (${targetLabel}) oraz reguły ochrony BarbelMods i przywraca oryginalny plik serwera.`
                             : `Usuwa mods/barbel_mods i mods/xxxotsrc.lua tylko dla ${targetLabel} (reguły ochrony zostają dla drugiego serwera).`}
+                        {targetRunning === 0 &&
+                          ' Twoje własne i zmienione pliki trafią do kopii obok launchera.'}
                       </span>
                     </div>
                   </button>

@@ -64,6 +64,12 @@ pub struct LauncherMetaJson {
     pub skipped_launcher_version: Option<String>,
     #[serde(default)]
     pub pending_layout_transition: Option<String>,
+    /// Wersja launchera, której podmiana się nie powiodła — nie instalujemy jej automatycznie.
+    #[serde(default)]
+    pub failed_launcher_version: Option<String>,
+    /// Serwery, na których po wyłączeniu BarbelMods został nieprzywrócony `mods/xxxotsrc.lua`.
+    #[serde(default)]
+    pub pending_baseline_restore: Vec<String>,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -290,6 +296,9 @@ pub struct DisableBarbelModsResult {
     pub restored_baseline_files: usize,
     #[serde(default)]
     pub warnings: Vec<String>,
+    /// Informacje niebędące błędem, np. gdzie leży kopia plików użytkownika.
+    #[serde(default)]
+    pub notices: Vec<String>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -310,6 +319,9 @@ pub struct ProtectionState {
     pub local: ProtectionRuleSet,
     pub local_file_path: String,
     pub portable_root: String,
+    /// Powód, dla którego pliku reguł nie dało się wczytać (wtedy `local` to reguły domyślne).
+    #[serde(default)]
+    pub load_error: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
@@ -366,6 +378,16 @@ pub struct CompletedEvent {
     pub server_id: String,
 }
 
+/// Prośba o potwierdzenie, gdy aktualizacja chce usunąć podejrzanie dużo plików.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ConfirmRemovalsEvent {
+    pub server_id: String,
+    pub repair: bool,
+    pub count: usize,
+    pub sample: Vec<String>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct LauncherManifestJson {
@@ -405,6 +427,8 @@ pub struct LauncherUpdateInfo {
     pub download_bytes: u64,
     #[serde(default)]
     pub exe_size: u64,
+    #[serde(default)]
+    pub install_failed_before: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

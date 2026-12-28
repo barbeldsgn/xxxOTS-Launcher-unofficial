@@ -79,36 +79,65 @@ extension LauncherModel {
         )
     }
 
-    private func isOfflineNetworkError(_ error: Error) -> Bool {
-        let ns = error as NSError
-        if ns.domain == NSURLErrorDomain {
-            switch ns.code {
-            case NSURLErrorNotConnectedToInternet,
-                 NSURLErrorTimedOut,
-                 NSURLErrorCannotFindHost,
-                 NSURLErrorCannotConnectToHost,
-                 NSURLErrorNetworkConnectionLost,
-                 NSURLErrorDNSLookupFailed,
-                 NSURLErrorInternationalRoamingOff,
-                 NSURLErrorCallIsActive,
-                 NSURLErrorDataNotAllowed,
-                 NSURLErrorSecureConnectionFailed:
-                return true
-            default:
-                return true
-            }
-        }
-        return false
+    private enum StartupConnectivity {
+        case online
+        case noInternet
+        case serverUnreachable
     }
 
-    private func checkFastConnectivity() -> Bool {
-        guard let firstURL = try? validatedHTTPSURL(profiles[0].launcherJsonURL) else { return true }
-        do {
-            let res = try fetchShortTimeout(url: firstURL, maxBytes: 1_048_576, timeout: Tuning.startupCheckTimeout)
-            return res.statusCode >= 200 && res.statusCode < 500
-        } catch {
-            return !isOfflineNetworkError(error)
+    private func classifyConnectivity(_ error: Error) -> StartupConnectivity {
+        let ns = error as NSError
+        // Każda inna odpowiedź (HTTP, certyfikat) oznacza, że połączenie działa
+        guard ns.domain == NSURLErrorDomain else { return .online }
+        switch ns.code {
+        case NSURLErrorNotConnectedToInternet,
+             NSURLErrorCannotFindHost,
+             NSURLErrorDNSLookupFailed,
+             NSURLErrorNetworkConnectionLost,
+             NSURLErrorInternationalRoamingOff,
+             NSURLErrorCallIsActive,
+             NSURLErrorDataNotAllowed:
+            return .noInternet
+        case NSURLErrorTimedOut, NSURLErrorCannotConnectToHost:
+            return .serverUnreachable
+        default:
+            return .online
         }
+    }
+
+    private func checkFastConnectivity() -> StartupConnectivity {
+        guard let firstURL = try? validatedHTTPSURL(profiles[0].launcherJsonURL) else { return .online }
+        do {
+            _ = try fetchShortTimeout(url: firstURL, maxBytes: 1_048_576, timeout: Tuning.startupCheckTimeout)
+            return .online
+        } catch {
+            return classifyConnectivity(error)
+        }
+    }
+
+    /// Kończy sprawdzanie startowe bez aktualizacji: ekran główny albo ekran braku połączenia.
+    private func finishStartupCheck(_ connectivity: StartupConnectivity) {
+        DispatchQueue.main.async {
+            guard !self.hasBypassedStartupCheck else { return }
+            if connectivity == .online {
+                self.stopOfflineRetryTimer()
+                self.startupPhase = .ready
+                self.startInitialServerRefreshIfNeeded(includeLauncherUpdate: false)
+            } else {
+                self.startupServerUnreachable = (connectivity == .serverUnreachable)
+                self.startupPhase = .offline
+                self.startOfflineRetryTimer()
+            }
+        }
+    }
+
+    func continueWithoutStartupCheck() {
+        guard startupPhase == .offline || startupPhase == .checking else { return }
+        hasBypassedStartupCheck = true
+        stopOfflineRetryTimer()
+        log("Pominięto sprawdzanie połączenia — launcher działa bez aktualizacji.")
+        startupPhase = .ready
+        startInitialServerRefreshIfNeeded(includeLauncherUpdate: false)
     }
 
     private func evaluateLauncherManifestData(_ raw: Data) throws -> LauncherUpdateInfo? {
@@ -126,8 +155,11 @@ extension LauncherModel {
         guard !remoteVer.isEmpty, compareSemver(remoteVer, currentVer) > 0 else {
             return nil
         }
-        _ = try validatedHTTPSURL(macAsset.zipUrl)
-        _ = try validatedHTTPSURL(macAsset.filesUrl)
+        for url in [macAsset.zipUrl, macAsset.filesUrl] {
+            guard isAllowedHTTPSURL(url, allowedPrefixes: Tuning.allowedLauncherUpdateURLPrefixes) else {
+                throw NSError(domain: "URL", code: -2, userInfo: [NSLocalizedDescriptionKey: "Niedozwolony adres aktualizacji launchera: \(url)"])
+            }
+        }
         let zipSha = macAsset.zipSha256.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         let filesSha = macAsset.filesSha256.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         guard zipSha.count == 64, filesSha.count == 64 else { return nil }
@@ -186,17 +218,7 @@ extension LauncherModel {
             let autoCheck = self.currentOptions().autoCheckLauncherUpdates
 
             if !autoCheck {
-                let online = self.checkFastConnectivity()
-                DispatchQueue.main.async {
-                    if online {
-                        self.stopOfflineRetryTimer()
-                        self.startupPhase = .ready
-                        self.startInitialServerRefreshIfNeeded(includeLauncherUpdate: false)
-                    } else {
-                        self.startupPhase = .offline
-                        self.startOfflineRetryTimer()
-                    }
-                }
+                self.finishStartupCheck(self.checkFastConnectivity())
                 return
             }
 
@@ -208,34 +230,11 @@ extension LauncherModel {
                     timeout: Tuning.startupCheckTimeout
                 )
 
-                if res.statusCode == 404 {
-                    let online = self.checkFastConnectivity()
-                    DispatchQueue.main.async {
-                        if online {
-                            self.stopOfflineRetryTimer()
-                            self.availableLauncherUpdate = nil
-                            self.startupPhase = .ready
-                            self.startInitialServerRefreshIfNeeded(includeLauncherUpdate: false)
-                        } else {
-                            self.startupPhase = .offline
-                            self.startOfflineRetryTimer()
-                        }
-                    }
-                    return
-                }
-
                 guard res.statusCode == 200 else {
-                    let online = self.checkFastConnectivity()
-                    DispatchQueue.main.async {
-                        if online {
-                            self.stopOfflineRetryTimer()
-                            self.startupPhase = .ready
-                            self.startInitialServerRefreshIfNeeded(includeLauncherUpdate: false)
-                        } else {
-                            self.startupPhase = .offline
-                            self.startOfflineRetryTimer()
-                        }
+                    if res.statusCode != 404 {
+                        self.log("Sprawdzanie aktualizacji launchera: serwer odpowiedział HTTP \(res.statusCode).")
                     }
+                    self.finishStartupCheck(.online)
                     return
                 }
 
@@ -243,6 +242,7 @@ extension LauncherModel {
                     let meta = self.readMacMeta()
                     let shouldSkipForGameExit = self.launchedFromGameExit && (meta.skippedLauncherVersion == info.version)
                     DispatchQueue.main.async {
+                        guard !self.hasBypassedStartupCheck else { return }
                         self.stopOfflineRetryTimer()
                         let isNewNotice = self.availableLauncherUpdate?.version != info.version
                         self.availableLauncherUpdate = info
@@ -255,7 +255,7 @@ extension LauncherModel {
                             self.launcherUpdateDismissedVersion = info.version
                             self.startupPhase = .ready
                             self.startInitialServerRefreshIfNeeded(includeLauncherUpdate: false)
-                        } else if self.currentOptions().autoInstallLauncherUpdates && self.isBaseDirWritable() && !self.isBusyNow() && !self.isApplyingLauncherUpdate {
+                        } else if self.canAutoInstall(info) && !self.isBusyNow() && !self.isApplyingLauncherUpdate {
                             self.startupPhase = .updating
                             self.applyLauncherUpdate()
                         } else {
@@ -267,6 +267,7 @@ extension LauncherModel {
                         self.updateMeta { $0.skippedLauncherVersion = nil }
                     }
                     DispatchQueue.main.async {
+                        guard !self.hasBypassedStartupCheck else { return }
                         self.stopOfflineRetryTimer()
                         self.availableLauncherUpdate = nil
                         if self.currentOptions().autoCheckLauncherUpdates {
@@ -277,25 +278,12 @@ extension LauncherModel {
                     }
                 }
             } catch {
-                if self.isOfflineNetworkError(error) {
-                    DispatchQueue.main.async {
-                        self.startupPhase = .offline
-                        self.startOfflineRetryTimer()
-                    }
-                } else {
+                if !isAutoRetry {
                     self.log("Sprawdzanie aktualizacji launchera: \(error.localizedDescription)")
-                    let online = self.checkFastConnectivity()
-                    DispatchQueue.main.async {
-                        if online {
-                            self.stopOfflineRetryTimer()
-                            self.startupPhase = .ready
-                            self.startInitialServerRefreshIfNeeded(includeLauncherUpdate: false)
-                        } else {
-                            self.startupPhase = .offline
-                            self.startOfflineRetryTimer()
-                        }
-                    }
                 }
+                let connectivity = self.classifyConnectivity(error)
+                // Awaria samego GitHub Releases nie blokuje launchera, jeśli konfiguracja serwera jest dostępna
+                self.finishStartupCheck(connectivity == .noInternet ? .noInternet : self.checkFastConnectivity())
             }
         }
     }
@@ -370,7 +358,7 @@ extension LauncherModel {
                         if showOverlayIfAvailable && !self.isBusyNow() && !self.isApplyingLauncherUpdate {
                             self.launcherUpdateDismissedVersion = nil
                             self.showAppOptions = false
-                            if self.currentOptions().autoInstallLauncherUpdates && self.isBaseDirWritable() {
+                            if self.canAutoInstall(info) {
                                 self.startupPhase = .updating
                                 self.applyLauncherUpdate()
                             } else {
@@ -402,7 +390,7 @@ extension LauncherModel {
         let bundleURL = Bundle.main.bundleURL
 
         DispatchQueue.main.async {
-            self.launcherUpdateStatus = "Pobieranie zmian..."
+            self.launcherUpdateStage = .downloading
             self.launcherUpdateProgress = 0.05
         }
 
@@ -426,7 +414,7 @@ extension LauncherModel {
         }
 
         DispatchQueue.main.async {
-            self.launcherUpdateStatus = "Pobieranie zmian..."
+            self.launcherUpdateStage = .downloading
             self.launcherUpdateProgress = 0.12
         }
 
@@ -553,7 +541,7 @@ extension LauncherModel {
                     self.launcherUpdateBytesDone = curB
                     self.launcherUpdateBytesTotal = totB
                     self.launcherUpdateSpeedMBps = mbps
-                    self.launcherUpdateStatus = "Pobieranie zmian..."
+                    self.launcherUpdateStage = .downloading
                 }
             }
 
@@ -683,7 +671,7 @@ extension LauncherModel {
         let dlStart = Date()
         var dlDone: Int64 = 0
         DispatchQueue.main.async {
-            self.launcherUpdateStatus = "Pobieranie zmian..."
+            self.launcherUpdateStage = .downloading
             self.launcherUpdateBytesDone = 0
             self.launcherUpdateBytesTotal = expectedTotal
             self.launcherUpdateSpeedMBps = 0
@@ -714,7 +702,7 @@ extension LauncherModel {
 
         let verifyStageStart = Date()
         DispatchQueue.main.async {
-            self.launcherUpdateStatus = "Weryfikacja SHA-256..."
+            self.launcherUpdateStage = .verifying
             self.launcherUpdateProgress = 0.78
         }
 
@@ -755,6 +743,33 @@ extension LauncherModel {
         }
     }
 
+    private var selfUpdateErrorURL: URL {
+        URL(fileURLWithPath: baseDir).appendingPathComponent(Tuning.selfUpdateErrorFileName)
+    }
+
+    /// Po nieudanej podmianie pokazuje powód i wstrzymuje automatyczną instalację tej wersji.
+    func consumeSelfUpdateError() {
+        guard let raw = try? String(contentsOf: selfUpdateErrorURL, encoding: .utf8) else { return }
+        try? FileManager.default.removeItem(at: selfUpdateErrorURL)
+        updateMeta { meta in
+            if let pending = meta.pendingUpdateCelebration {
+                meta.failedAutoInstallVersion = pending.toVersion
+            }
+            meta.pendingUpdateCelebration = nil
+        }
+        appendUpdateLog("SELF-UPDATE MAC: nieudana podmiana")
+        showNotice(
+            title: "Aktualizacja launchera się nie powiodła",
+            message: raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        )
+    }
+
+    private func canAutoInstall(_ info: LauncherUpdateInfo) -> Bool {
+        currentOptions().autoInstallLauncherUpdates
+            && isBaseDirWritable()
+            && readMacMeta().failedAutoInstallVersion != info.version
+    }
+
     private func spawnDetachedLauncherSwap(
         targetAppURL: URL,
         stagedAppURL: URL,
@@ -768,30 +783,39 @@ extension LauncherModel {
         TARGET_APP="$2"
         STAGED_APP="$3"
         STAGING_DIR="$4"
+        ERROR_FILE="$5"
         BACKUP_APP="${TARGET_APP}.old_update_${OLD_PID}"
+
+        fail() {
+          printf '%s\\n' "$1" > "$ERROR_FILE" 2>/dev/null || true
+          rm -rf "$STAGING_DIR" 2>/dev/null || true
+          /usr/bin/open -a "$TARGET_APP" >/dev/null 2>&1 || true
+          exit 1
+        }
 
         i=0
         while kill -0 "$OLD_PID" 2>/dev/null; do
           i=$((i + 1))
           if [ "$i" -ge 150 ]; then
-            break
+            fail "Poprzednia wersja launchera nie zamknęła się na czas."
           fi
           sleep 0.2
         done
 
         rm -rf "$BACKUP_APP" 2>/dev/null || true
-        if mv "$TARGET_APP" "$BACKUP_APP"; then
-          if mv "$STAGED_APP" "$TARGET_APP"; then
-            rm -rf "$BACKUP_APP" "$STAGING_DIR" 2>/dev/null || true
-            /usr/bin/open -a "$TARGET_APP" >/dev/null 2>&1 || true
-            exit 0
-          else
-            rm -rf "$TARGET_APP" 2>/dev/null || true
-            mv "$BACKUP_APP" "$TARGET_APP" 2>/dev/null || true
-          fi
+        if ! mv "$TARGET_APP" "$BACKUP_APP"; then
+          fail "Nie udało się odłożyć poprzedniej wersji launchera (brak praw lub plik jest zablokowany)."
         fi
-        rm -rf "$STAGING_DIR" 2>/dev/null || true
-        exit 1
+        if ! mv "$STAGED_APP" "$TARGET_APP"; then
+          rm -rf "$TARGET_APP" 2>/dev/null || true
+          if ! mv "$BACKUP_APP" "$TARGET_APP"; then
+            fail "Nie udało się wgrać nowej wersji. Poprzednia wersja jest zapisana jako: $BACKUP_APP"
+          fi
+          fail "Nie udało się wgrać nowej wersji. Przywrócono poprzednią."
+        fi
+        rm -rf "$BACKUP_APP" "$STAGING_DIR" 2>/dev/null || true
+        /usr/bin/open -a "$TARGET_APP" >/dev/null 2>&1 || true
+        exit 0
         """
         try scriptContent.write(to: scriptURL, atomically: true, encoding: .utf8)
         try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: scriptURL.path)
@@ -803,7 +827,8 @@ extension LauncherModel {
             String(ProcessInfo.processInfo.processIdentifier),
             targetAppURL.path,
             stagedAppURL.path,
-            stagingDir.path
+            stagingDir.path,
+            selfUpdateErrorURL.path
         ]
         proc.standardInput = FileHandle.nullDevice
         proc.standardOutput = FileHandle.nullDevice
@@ -837,7 +862,7 @@ extension LauncherModel {
         launcherUpdateBytesTotal = info.downloadBytes
         launcherUpdateSpeedMBps = 0
         launcherUpdateRestartCountdown = 0
-        launcherUpdateStatus = "Pobieranie zmian..."
+        launcherUpdateStage = .downloading
 
         DispatchQueue.global(qos: .userInitiated).async {
             let fm = FileManager.default
@@ -872,7 +897,7 @@ extension LauncherModel {
                     DispatchQueue.main.async {
                         self.isApplyingLauncherUpdate = false
                         self.launcherUpdateProgress = 0
-                        self.launcherUpdateStatus = ""
+                        self.launcherUpdateStage = .idle
                         self.launcherUpdateBytesDone = 0
                         self.launcherUpdateBytesTotal = 0
                         self.launcherUpdateSpeedMBps = 0
@@ -926,7 +951,7 @@ extension LauncherModel {
                 let verifyStart = Date()
                 DispatchQueue.main.async {
                     self.launcherUpdateProgress = 0.84
-                    self.launcherUpdateStatus = "Weryfikacja SHA-256..."
+                    self.launcherUpdateStage = .verifying
                 }
                 ensureMinStageDuration(verifyStart)
 
@@ -938,7 +963,7 @@ extension LauncherModel {
                 let installStart = Date()
                 DispatchQueue.main.async {
                     self.launcherUpdateProgress = 0.90
-                    self.launcherUpdateStatus = "Instalowanie..."
+                    self.launcherUpdateStage = .installing
                 }
 
                 _ = self.runShell(["/usr/bin/xattr", "-cr", stagedAppURL.path], timeout: Tuning.defaultShellTimeout)
@@ -965,7 +990,7 @@ extension LauncherModel {
                 DispatchQueue.main.async {
                     self.launcherUpdateProgress = 1.0
                     self.launcherUpdateSpeedMBps = 0
-                    self.launcherUpdateStatus = "ZAKTUALIZOWANO"
+                    self.launcherUpdateStage = .completed
                     self.launcherUpdateRestartCountdown = 3
                 }
 
@@ -976,6 +1001,7 @@ extension LauncherModel {
                     Thread.sleep(forTimeInterval: 1.0)
                 }
 
+                try? fm.removeItem(at: self.selfUpdateErrorURL)
                 try self.spawnDetachedLauncherSwap(
                     targetAppURL: targetAppURL,
                     stagedAppURL: stagedAppURL,
@@ -993,6 +1019,7 @@ extension LauncherModel {
                 self.appendUpdateLog("SELF-UPDATE MAC \(info.currentVersion) -> \(info.version)")
 
                 DispatchQueue.main.async {
+                    TerminationGuard.shared.allowsTermination = true
                     NSApp.terminate(nil)
                 }
             } catch {

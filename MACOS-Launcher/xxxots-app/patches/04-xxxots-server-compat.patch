@@ -347,7 +347,7 @@ index 3ff34dc..ce3c19f 100644
      g_lua.bindSingletonFunction("g_window", "hide", &PlatformWindow::hide, &g_window);
      g_lua.bindSingletonFunction("g_window", "poll", &PlatformWindow::poll, &g_window);
 diff --git a/src/framework/net/httplogin.cpp b/src/framework/net/httplogin.cpp
-index d4ce90c..49e6bdc 100644
+index d4ce90c..3dd359b 100644
 --- a/src/framework/net/httplogin.cpp
 +++ b/src/framework/net/httplogin.cpp
 @@ -30,6 +30,13 @@
@@ -392,8 +392,8 @@ index d4ce90c..49e6bdc 100644
 +#ifdef CPPHTTPLIB_OPENSSL_SUPPORT
 +            if (port == 443) {
 +                httplib::SSLClient cli(host, port);
-+                cli.set_connection_timeout(10, 0);
-+                cli.set_read_timeout(10, 0);
++                cli.set_connection_timeout(3, 0);
++                cli.set_read_timeout(5, 0);
 +                cli.set_follow_location(true);
 +                std::error_code ec;
 +                if (std::filesystem::is_regular_file("./cacert.pem", ec)) {
@@ -417,8 +417,8 @@ index d4ce90c..49e6bdc 100644
 +#endif
 +            {
 +                httplib::Client cli(host, port);
-+                cli.set_connection_timeout(10, 0);
-+                cli.set_read_timeout(10, 0);
++                cli.set_connection_timeout(3, 0);
++                cli.set_read_timeout(5, 0);
 +                cli.set_follow_location(true);
 +                if (auto res = cli.Post(cleanPath.c_str(), headers, payload, "application/json")) {
 +                    if (res->status >= 200 && res->status < 300) {
@@ -459,10 +459,10 @@ index 04bd683..b590cf8 100644
  
      enum Result : int { Success = 200, Error = -1 };
 diff --git a/src/framework/platform/platformwindow.h b/src/framework/platform/platformwindow.h
-index ee848c3..2168419 100644
+index 815f91e..34e0f1d 100644
 --- a/src/framework/platform/platformwindow.h
 +++ b/src/framework/platform/platformwindow.h
-@@ -55,6 +55,20 @@ public:
+@@ -57,6 +57,20 @@ public:
  
      virtual void move(const Point& pos) = 0;
      virtual void resize(const Size& size) = 0;

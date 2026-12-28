@@ -2,9 +2,78 @@
 
 | System | Najnowsza wersja | Data | Link |
 | :--- | :---: | :---: | :--- |
-| 🍎 **macOS** | `v1.2.6` | 2026-12-27 | [Przejdź do zmian](#v1-2-6) |
-| 🪟 **Windows** | `v1.2.6` | 2026-12-27 | [Przejdź do zmian](#v1-2-6) |
-| 🧩 **macOS `game.app`** *(custom OTClient)* | `v1.2.6` *(kanał `game-release`, dynamicznie z `CHANGELOG.md`)* | 2026-12-27 | [Ostatnie zmiany silnika](#v1-2-6-game-app) |
+| 🍎🪟 **Launcher (macOS i Windows)** | `v1.2.7` | 2026-12-28 | [Przejdź do zmian](#v1-2-7) |
+| 🧩 **macOS `game.app`** *(custom OTClient)* | `v1.2.7` *(kanał `game-release`, dynamicznie z `CHANGELOG.md`)* | 2026-12-28 | [Ostatnie zmiany silnika](#v1-2-7-game-app) |
+
+---
+
+<a id="v1-2-7"></a>
+## 🌐 macOS & Windows — `v1.2.7` [2026-12-28]
+
+**Lepsza ochrona Twoich plików i reguł, bezpieczniejsze aktualizacje oraz mniejsze zużycie procesora i pamięci przez natywną grę na macOS**
+
+### 🌐 Wspólne zmiany (macOS & Windows)
+
+#### 🔒 Bezpieczeństwo i stabilność
+* **Uszkodzony plik reguł ochrony nie jest już nadpisywany:** literówka w `protection_rules.local.json` nie kasuje Twoich reguł. Launcher pokazuje miejsce błędu i wstrzymuje aktualizacje do czasu poprawienia pliku.
+* **Ręczne zmiany w regułach nie giną:** zapis ustawień nie cofa już tego, co dopiszesz w edytorze tekstu.
+* **Własne pliki w `barbel_wiki/custom/`:** aktualizacja BarbelMods nie nadpisuje plików, które zmienisz.
+* **Kopia przed nadpisaniem:** pozostałe zmienione przez Ciebie pliki BarbelMods są przed podmianą kopiowane.
+* **Jeden numer wersji:** od tego wydania macOS i Windows zawsze mają ten sam numer.
+* **Nieudana aktualizacja launchera:** zobaczysz komunikat, a ta sama wersja nie będzie instalować się automatycznie w kółko.
+
+#### 🐛 Naprawiono
+* **Gdy serwer aktualizacji nie odpowiada**, możesz wejść do launchera bez sprawdzania aktualizacji i uruchomić zainstalowaną grę.
+
+### 🍎 Tylko macOS
+
+#### ✨ Dodano
+* **`Sprawdź pliki`** w `Ustawienia → Aktualizacje`: porównuje pliki klienta z serwerem i pobiera uszkodzone lub brakujące.
+* **`Limit FPS okna w tle`** w `Ustawienia → Ogólne` (nowy, 20. klucz `mac_options.cfg`): widoczne, ale nieaktywne okno gry może rysować rzadziej.
+
+#### 🔧 Zmieniono
+* **Usuwanie przenosi pliki do Kosza:** dotyczy odinstalowania gry, pełnego odinstalowania i usuwania BarbelMods. Okna z pytaniem mówią wprost, że obejmuje to także Twoje mody.
+* **Stare moduły gry:** po aktualizacji pliki z `modules/`, których serwer już nie używa, trafiają do Kosza (chronione zostają).
+* **Aktualizacja BarbelMods „wszystko albo nic”:** błąd w połowie nie zostawia mieszanki wersji.
+* **Zamykanie w trakcie operacji:** launcher pyta o potwierdzenie i czeka na bezpieczne zakończenie.
+* **Dostępność:** przyciski można obsłużyć klawiaturą i mają nazwy dla VoiceOver.
+
+#### 🐛 Naprawiono
+* Status „Sprawdzanie” nie zawiesza się po przerwanym sprawdzeniu silnika gry.
+* Kolejne okno gry (MC) uruchamia się także wtedy, gdy czeka aktualizacja silnika.
+* Wybranie pliku spoza klienta nie tworzy już mylącej reguły ochrony.
+* Uszkodzony plik ustawień launchera jest kopiowany, a launcher informuje o przywróceniu ustawień domyślnych.
+
+### 🧩 Tylko macOS — `game.app` (custom OTClient) <a id="v1-2-7-game-app"></a>
+
+#### ⚡ Wydajność
+* **Gra nie rysuje, gdy okna nie widać** (minimalizacja, pełne zasłonięcie, inny pulpit). Połączenie i skrypty działają dalej.
+* **Mniej pamięci:** wczytywanie grafik w trybie `auto` obejmuje tylko przedmioty, efekty i pociski (ok. 0,7 GB). Tryb `on` wczytuje wszystko (ok. 3,5 GB na okno). Redukcja dla kolejnych okien MC jest domyślnie włączona przy nowych ustawieniach.
+* Obsługa limitu FPS okna w tle, mniejsza binarka i krótsze limity czasu zapytania o status serwera.
+* Przechwytywanie klawiatury (tryb PRO `Control + Strzałki`) nie działa poza grą i nie wybudza cyklicznie procesora.
+
+#### 🐛 Naprawiono
+* Usunięto błąd pamięci w mechanizmie chroniącym grę przed usypianiem przez macOS (ryzyko zamknięcia z błędem). Ochrona działa teraz tylko, gdy postać jest online, i nie blokuje usypiania Maca.
+* Skróty kopiuj/wklej nie czytają już interfejsu gry z niewłaściwego wątku (ryzyko losowych awarii).
+* Zmiany rozmiaru okna ze skryptów wykonują się na właściwym wątku.
+* Naprawiono drobne wycieki pamięci.
+
+### 🪟 Tylko Windows
+
+#### ✨ Dodano i zmieniono
+* **Potwierdzenie przy dużym sprzątaniu:** gdy aktualizacja chce usunąć ponad 100 plików, launcher pyta o zgodę. Usunięte pliki są wypisywane w logu.
+* **Wyłączanie BarbelMods:** Twoje własne i zmienione pliki trafiają do `barbel_mods_backup/`.
+* **Jedna instancja:** druga kopia launchera z tego samego folderu się nie uruchomi, a gry nie da się włączyć w trakcie operacji na jej plikach.
+
+#### 🐛 Naprawiono
+* Pusta lub niekompletna lista plików z serwera nie czyści już folderu gry.
+* Aktualizacja zawsze pobiera świeże dane o wersji, także gdy launcher stał otwarty wiele godzin.
+* Reguły z nawiasami `[ ]` i `{ }` naprawdę chronią pliki, a błędny wzorzec jest zgłaszany.
+* `Napraw .exe` przywraca `mods/xxxotsrc.lua`, jeśli nie udało się to przy wyłączaniu BarbelMods.
+* Skrypt podmiany launchera nie usuwa starej wersji, zanim nowa nie jest na miejscu.
+
+#### 🔒 Wydania
+* Przypięte wersje bibliotek (`Cargo.lock`, `package-lock.json`), atrapa podglądu nie trafia już do programu, nieudaną publikację wydania można powtórzyć, a każdy nieudany test zatrzymuje wydanie.
 
 ---
 

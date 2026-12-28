@@ -155,6 +155,51 @@ struct ProtectionRuleSet: Codable, Equatable {
         return result
     }
 
+    /// Reguły „nie zmieniaj” chronią również przed usunięciem.
+    func protectsFromDeletion(_ relPath: String) -> Bool {
+        (doNotDelete + doNotModify).contains { matchesProtectionGlob(relPath, pattern: $0) }
+    }
+
+    /// Nakłada na bieżące reguły (z dysku) tylko te zmiany, które gracz zrobił w oknie ustawień względem `base`.
+    func applyingEdits(base: ProtectionRuleSet, edited: ProtectionRuleSet) -> ProtectionRuleSet {
+        func keys(_ list: [String]) -> Set<String> {
+            Set(list.map { normalizeProtectionPattern($0).lowercased() })
+        }
+        let baseMod = keys(base.doNotModify), baseDel = keys(base.doNotDelete)
+        let editMod = keys(edited.doNotModify), editDel = keys(edited.doNotDelete)
+        let changed = baseMod.union(baseDel).union(editMod).union(editDel).filter {
+            baseMod.contains($0) != editMod.contains($0) || baseDel.contains($0) != editDel.contains($0)
+        }
+        guard !changed.isEmpty else { return self }
+
+        func isChanged(_ pattern: String) -> Bool {
+            changed.contains(normalizeProtectionPattern(pattern).lowercased())
+        }
+        var result = self
+        result.doNotModify = doNotModify.filter { !isChanged($0) } + edited.doNotModify.filter { isChanged($0) }
+        result.doNotDelete = doNotDelete.filter { !isChanged($0) } + edited.doNotDelete.filter { isChanged($0) }
+        return result
+    }
+
+    static func decode(from raw: Data) throws -> ProtectionRuleSet {
+        let bom = Data([0xEF, 0xBB, 0xBF])
+        let data = raw.starts(with: bom) ? raw.dropFirst(bom.count) : raw
+        return try JSONDecoder().decode(ProtectionRuleSet.self, from: Data(data))
+    }
+
+    /// Krótki opis błędu pliku dla gracza (z numerem linii, jeśli jest znany).
+    static func describeReadError(_ error: Error) -> String {
+        guard let decoding = error as? DecodingError else { return error.localizedDescription }
+        if case .dataCorrupted(let ctx) = decoding {
+            let detail = (ctx.underlyingError as NSError?)?.userInfo["NSDebugDescription"] as? String ?? ""
+            if let range = detail.range(of: #"line \d+"#, options: .regularExpression) {
+                return "błąd zapisu w okolicy linii \(detail[range].dropFirst(5)) (np. brakujący przecinek lub cudzysłów)"
+            }
+            return "plik nie jest poprawnym JSON (np. brakuje przecinka lub cudzysłowu)"
+        }
+        return "reguły mają nieprawidłowy format (listy muszą zawierać teksty w cudzysłowach)"
+    }
+
     func ensuringBarbelModsRules() -> ProtectionRuleSet {
         var copy = self
         copy.version = ProtectionRuleSet.currentVersion

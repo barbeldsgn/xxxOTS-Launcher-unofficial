@@ -1,5 +1,5 @@
 diff --git a/src/client/spriteappearances.cpp b/src/client/spriteappearances.cpp
-index 19ad032..5830206 100644
+index 19ad032..246fff0 100644
 --- a/src/client/spriteappearances.cpp
 +++ b/src/client/spriteappearances.cpp
 @@ -28,6 +28,29 @@
@@ -58,9 +58,9 @@ index 19ad032..5830206 100644
 +constexpr uint64_t kDefaultMcRamLimitGb = 3ULL;
 +
 +struct PreloadConfig {
-+    std::string mode = "auto"; // auto | on | off
++    std::string mode = "auto"; // auto (tylko arkusze priorytetowe) | on (wszystkie) | off
 +    uint64_t mainRamLimitGb = kDefaultMainRamLimitGb;
-+    bool mcReduceRam = false;
++    bool mcReduceRam = true;
 +    uint64_t mcRamLimitGb = kDefaultMcRamLimitGb;
 +};
 +
@@ -682,7 +682,7 @@ index 19ad032..5830206 100644
          for (int i = 0; i < BYTES_IN_SPRITE_SHEET; i += 4) {
              std::swap(bufferStart[i], bufferStart[i + 2]); // B <-> R
  
-@@ -225,17 +788,238 @@ bool SpriteAppearances::loadSpriteSheet(const SpriteSheetPtr& sheet) const
+@@ -225,17 +788,240 @@ bool SpriteAppearances::loadSpriteSheet(const SpriteSheetPtr& sheet) const
          sheet->data = std::make_unique<uint8_t[]>(BYTES_IN_SPRITE_SHEET);
          std::memcpy(sheet->data.get(), bufferStart, BYTES_IN_SPRITE_SHEET);
  
@@ -787,12 +787,14 @@ index 19ad032..5830206 100644
 +            }
 +        }
 +        prioritySheetCount = orderedSheets.size();
-+        for (size_t i = 0; i < m_sheets.size(); ++i) {
-+            if (m_sheets[i] && !isPriority[i]) {
-+                orderedSheets.push_back(m_sheets[i]);
++        if (cfg.mode == "on") {
++            for (size_t i = 0; i < m_sheets.size(); ++i) {
++                if (m_sheets[i] && !isPriority[i]) {
++                    orderedSheets.push_back(m_sheets[i]);
++                }
 +            }
 +        }
-+    } else {
++    } else if (cfg.mode == "on") {
 +        orderedSheets = m_sheets;
 +    }
 +

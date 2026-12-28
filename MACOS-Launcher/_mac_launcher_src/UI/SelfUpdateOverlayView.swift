@@ -207,6 +207,9 @@ struct LauncherSelfUpdateOverlayView: View {
     let restartCountdown: Int
     let statusText: String
     let errorMessage: String?
+    let isServerUnreachable: Bool
+    let isCancelLocked: Bool
+    let onContinueOffline: () -> Void
     let onRetryOnline: () -> Void
     let onStartUpdate: () -> Void
     let onCancelUpdate: () -> Void
@@ -262,8 +265,7 @@ struct LauncherSelfUpdateOverlayView: View {
     }
 
     private var isVerifyingOrInstalling: Bool {
-        let lower = statusText.lowercased()
-        return lower.contains("weryfikacja") || lower.contains("instalowanie") || lower.contains("restart")
+        isCancelLocked
     }
 
     private var isDownloadingStage: Bool {
@@ -622,10 +624,10 @@ struct LauncherSelfUpdateOverlayView: View {
             }
 
             VStack(spacing: 5) {
-                Text("Brak połączenia z internetem")
+                Text(isServerUnreachable ? "Serwer aktualizacji nie odpowiada" : "Brak połączenia z internetem")
                     .font(.system(size: 19, weight: .black))
                     .foregroundColor(.white)
-                Text("Oczekiwanie na powrót połączenia...")
+                Text("Ponawiam próbę co kilka sekund. Możesz też wejść bez sprawdzania aktualizacji.")
                     .font(.system(size: 12.5, weight: .medium))
                     .foregroundColor(.white.opacity(0.68))
             }
@@ -646,6 +648,13 @@ struct LauncherSelfUpdateOverlayView: View {
             .tint(retryTint)
             .controlSize(.regular)
             .launcherHover(accentColor)
+
+            Button("Kontynuuj mimo to") {
+                onContinueOffline()
+            }
+            .buttonStyle(.bordered)
+            .controlSize(.regular)
+            .launcherHover(.white)
         }
     }
 
@@ -951,6 +960,7 @@ struct LauncherSelfUpdateOverlayView: View {
                 isPressed = pressed
             }
         )
+        .accessibilityName("Aktualizuj launcher")
         .frame(width: actionWidth, height: actionHeight)
     }
 

@@ -23,6 +23,8 @@ export const BARBEL_MODS_PROTECTION_PATTERNS = [
   'mods/barbel_mods/**',
 ] as const;
 
+export const BARBEL_USER_OWNED_PREFIX = 'mods/barbel_mods/barbel_wiki/custom/';
+
 export const CURRENT_PROTECTION_RULES_VERSION = 4;
 
 export interface BarbelModsManifestEntry {
@@ -183,11 +185,17 @@ export function isAllowedBarbelModsUrl(url: string): boolean {
 export function computeBarbelModsDiff(
   manifestFiles: BarbelModsManifestEntry[],
   localFiles: ReadonlyMap<string, LocalFileSnapshot>,
-  previousManagedPaths: readonly string[] = []
+  previousManagedPaths: readonly string[] = [],
+  installedHashes: Readonly<Record<string, string>> = {}
 ): BarbelModsDiffSummary {
   const needed: Array<{ relPath: string; entry: BarbelModsManifestEntry }> = [];
   const activeLower = new Set<string>();
   let downloadBytes = 0;
+
+  // Pliki z barbel_wiki/custom/ zmienione przez użytkownika nigdy nie są nadpisywane ani usuwane
+  const isEditedUserFile = (lowerKey: string, local: LocalFileSnapshot): boolean =>
+    lowerKey.startsWith(BARBEL_USER_OWNED_PREFIX) &&
+    installedHashes[lowerKey]?.toLowerCase() !== local.sha256.toLowerCase();
 
   // Build case-insensitive local lookup for Windows/macOS filesystems
   const localLower = new Map<string, LocalFileSnapshot>();
@@ -210,7 +218,7 @@ export function computeBarbelModsDiff(
       existing.size === entry.size &&
       existing.sha256.toLowerCase() === entry.sha256.toLowerCase();
 
-    if (!matches) {
+    if (!matches && !(existing && isEditedUserFile(lowerKey, existing))) {
       needed.push({ relPath, entry });
       downloadBytes += Math.max(0, entry.size);
     }
@@ -221,7 +229,8 @@ export function computeBarbelModsDiff(
     const prevNorm = normalizeBarbelModsRelPath(prevRaw);
     if (!prevNorm) continue;
     const key = prevNorm.toLowerCase();
-    if (!activeLower.has(key) && localLower.has(key)) {
+    const local = localLower.get(key);
+    if (!activeLower.has(key) && local && !isEditedUserFile(key, local)) {
       stalePaths.push(prevNorm);
     }
   }
@@ -303,6 +312,31 @@ export function removeBarbelModsProtectionRules(rules: ProtectionRuleSet): Prote
     version: CURRENT_PROTECTION_RULES_VERSION,
     doNotModify: rules.doNotModify.filter((p) => !isBarbelModsProtectionPattern(p)),
     doNotDelete: rules.doNotDelete.filter((p) => !isBarbelModsProtectionPattern(p)),
+  };
+}
+
+/**
+ * Nakłada zmiany zrobione w oknie (`base` → `draft`) na aktualny plik z dysku, dzięki czemu
+ * reguły dopisane w międzyczasie ręcznie nie giną.
+ */
+export function mergeProtectionRules(
+  base: ProtectionRuleSet,
+  draft: ProtectionRuleSet,
+  disk: ProtectionRuleSet
+): ProtectionRuleSet {
+  const keyOf = (p: string) => normalizePattern(p).toLowerCase();
+  const mergeList = (list: 'doNotModify' | 'doNotDelete'): string[] => {
+    const baseKeys = new Set(base[list].map(keyOf));
+    const draftKeys = new Set(draft[list].map(keyOf));
+    const diskKeys = new Set(disk[list].map(keyOf));
+    const kept = disk[list].filter((p) => !baseKeys.has(keyOf(p)) || draftKeys.has(keyOf(p)));
+    const added = draft[list].filter((p) => !baseKeys.has(keyOf(p)) && !diskKeys.has(keyOf(p)));
+    return [...kept, ...added];
+  };
+  return {
+    version: CURRENT_PROTECTION_RULES_VERSION,
+    doNotModify: mergeList('doNotModify'),
+    doNotDelete: mergeList('doNotDelete'),
   };
 }
 

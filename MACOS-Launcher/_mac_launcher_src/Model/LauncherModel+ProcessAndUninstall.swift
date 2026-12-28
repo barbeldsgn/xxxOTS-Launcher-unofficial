@@ -108,7 +108,10 @@ extension LauncherModel {
             self.applyRuntimeClientIcon(for: p)
             let autoGameApp = self.currentOptions().autoUpdateGameApp
             let appExists = FileManager.default.fileExists(atPath: app.path)
-            let healthy = autoGameApp ? self.verifyAppBundleHealth(for: p) : appExists
+            // Przy otwartej grze .app nie można podmienić, więc kolejne okno startuje z obecnej paczki
+            let binaryPath = app.appendingPathComponent("Contents/MacOS/OTClient").path
+            let canReuseRunningApp = self.isAnyGameRunning(for: [p]) && FileManager.default.isExecutableFile(atPath: binaryPath)
+            let healthy = canReuseRunningApp || (autoGameApp ? self.verifyAppBundleHealth(for: p) : appExists)
             DispatchQueue.main.async {
                 if !healthy {
                     if self.isBusyNow() {
@@ -154,7 +157,9 @@ extension LauncherModel {
                     DispatchQueue.main.asyncAfter(deadline: .now() + Tuning.launchActivateDelay) {
                         runningApp?.activate()
                         self.updateRunningCounts()
-                        if self.appOptions.autoCloseOnPlay {
+                        if self.appOptions.autoCloseOnPlay && self.isBusyNow() {
+                            self.log("Launcher pozostaje otwarty, bo trwa inna operacja na plikach.")
+                        } else if self.appOptions.autoCloseOnPlay {
                             if self.appOptions.relaunchOnClientsClosed {
                                 self.spawnRelaunchWatcher()
                             }
@@ -220,6 +225,21 @@ fi
         try? task.run()
     }
 
+    private func trashClientFolder(_ dir: URL, for p: ServerProfile) throws {
+        guard looksLikeClientFolder(dir, appNames: [p.appName] + p.legacyAppNames) else {
+            throw NSError(domain: "UNINSTALL", code: -1, userInfo: [
+                NSLocalizedDescriptionKey: "Folder \(dir.lastPathComponent) nie wygląda na klienta gry, więc go nie ruszono."
+            ])
+        }
+        do {
+            try FileManager.default.trashItem(at: dir, resultingItemURL: nil)
+        } catch {
+            throw NSError(domain: "UNINSTALL", code: -2, userInfo: [
+                NSLocalizedDescriptionKey: "Nie udało się przenieść folderu \(dir.lastPathComponent) do Kosza: \(error.localizedDescription)"
+            ])
+        }
+    }
+
     func uninstallClient(for p: ServerProfile) {
         guard isBaseDirWritable() else {
             log("BŁĄD: Brak praw zapisu w katalogu launchera (\(baseDir)).")
@@ -270,10 +290,10 @@ fi
             var removedAny = false
             if fm.fileExists(atPath: dir.path) {
                 do {
-                    try fm.removeItem(at: dir)
+                    try self.trashClientFolder(dir, for: p)
                     removedAny = true
                 } catch {
-                    self.log("BŁĄD usuwania folderu \(dir.lastPathComponent): \(error.localizedDescription)")
+                    self.showNotice(title: "Nie odinstalowano \(p.title)", message: error.localizedDescription)
                     return
                 }
             }
@@ -339,7 +359,7 @@ fi
             }
 
             if removedAny {
-                self.log("Odinstalowano \(p.title) (usunięto \(dir.lastPathComponent)).")
+                self.log("Odinstalowano \(p.title) (folder \(dir.lastPathComponent) jest w Koszu).")
             } else {
                 self.log("Wyczyszczono stan \(p.title) (folder był już pusty).")
             }
@@ -374,12 +394,19 @@ fi
             homeURL.appendingPathComponent("Applications").path
         ]
 
-        // Usuwamy wyłącznie znane pliki i foldery launchera oraz klientów — nigdy rm -rf na całym baseURL.
+        // Usuwamy wyłącznie znane pliki launchera (foldery klientów trafiają do Kosza) — nigdy rm -rf na całym baseURL.
         var targetsToRemove: [String] = []
         for p in profiles {
             let dir = folderURL(for: p)
             if isInside(dir, root: baseURL) && fm.fileExists(atPath: dir.path) {
-                targetsToRemove.append(dir.path)
+                do {
+                    try trashClientFolder(dir, for: p)
+                } catch {
+                    releaseBusy()
+                    showNotice(title: "Przerwano pełne odinstalowanie", message: error.localizedDescription)
+                    refreshAll(includeLauncherUpdate: false)
+                    return
+                }
             }
             let st = stateFileURL(for: p)
             if fm.fileExists(atPath: st.path) {
@@ -395,6 +422,7 @@ fi
             "protection_rules.local.json",
             "launcher_mac_meta.json",
             "launcher_update.log",
+            Tuning.selfUpdateErrorFileName,
             ".mac_template_cache"
         ] {
             let u = baseURL.appendingPathComponent(extra)
@@ -403,7 +431,8 @@ fi
             }
         }
         if let items = try? fm.contentsOfDirectory(atPath: baseURL.path) {
-            for item in items where item.hasPrefix(".xxxots_launcher_update_") {
+            let prefixes = [".xxxots_launcher_update_", "launcher_mac_options.json.bak", "protection_rules.local.json.bak"]
+            for item in items where prefixes.contains(where: { item.hasPrefix($0) }) {
                 let u = baseURL.appendingPathComponent(item)
                 if isInside(u, root: baseURL) {
                     targetsToRemove.append(u.path)
@@ -443,6 +472,7 @@ fi
             try task.run()
             log("Rozpoczęto pełne odinstalowanie XXXOTS Launcher — zamykanie aplikacji...")
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) {
+                TerminationGuard.shared.allowsTermination = true
                 NSApp.terminate(nil)
             }
         } catch {
