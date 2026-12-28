@@ -7,7 +7,7 @@ macOS (Apple Silicon · SwiftUI/AppKit) &nbsp;·&nbsp; Windows (Tauri v2 · Rust
 
 <br>
 
-[![Release](https://img.shields.io/badge/Release%20v1.2.6-Pobierz-f59e0b?style=for-the-badge&labelColor=1f2937)](https://github.com/barbeldsgn/xxxOTS-Launcher-unofficial/releases/tag/v1.2.6)
+[![Release](https://img.shields.io/badge/Release%20v1.2.7-Pobierz-f59e0b?style=for-the-badge&labelColor=1f2937)](https://github.com/barbeldsgn/xxxOTS-Launcher-unofficial/releases/tag/v1.2.7)
 [![Changelog](https://img.shields.io/badge/📋%20Changelog-Zobacz%20historię%20zmian-10b981?style=for-the-badge&labelColor=1f2937)](CHANGELOG.md)
 
 <br>
@@ -203,8 +203,8 @@ Pełny parytet **1:1** funkcji, wyglądu i animacji pomiędzy natywną aplikacj�
 
 | Platforma | Wersja | Paczka / Format | Wymagania | Auto-aktualizacja launchera |
 | :--- | :---: | :--- | :--- | :--- |
-| **macOS** | `v1.2.6` | `XXXOTS-Launcher-macOS.zip` *(Portable `.app`)* | Apple Silicon (`arm64`), macOS 14.0+ | Delta HTTP Range + APFS CoW (`launcher-macos.files.gz`) + fallback `.zip` |
-| **Windows** | `v1.2.6` | `XXXOTS-Launcher-PORTABLE.exe` *(Portable)* / `XXXOTS-Launcher.exe` *(Setup)* | Windows 10/11 (`x64`, WebView2) | Delta Zstd (`.zstpatch`) + fallback pełnego `.exe` |
+| **macOS** | `v1.2.7` | `XXXOTS-Launcher-macOS.zip` *(Portable `.app`)* | Apple Silicon (`arm64`), macOS 14.0+ | Delta HTTP Range + APFS CoW (`launcher-macos.files.gz`) + fallback `.zip` |
+| **Windows** | `v1.2.7` | `XXXOTS-Launcher-PORTABLE.exe` *(Portable)* / `XXXOTS-Launcher.exe` *(Setup)* | Windows 10/11 (`x64`, WebView2) | Delta Zstd (`.zstpatch`) + fallback pełnego `.exe` |
 
 ---
 
@@ -269,7 +269,7 @@ Pełna instrukcja znajduje się w [`MACOS-Launcher/ARCHITEKTURA_macos.md`](MACOS
 
 | Dokument | Opis |
 | :--- | :--- |
-| 📋 **[`CHANGELOG.md`](CHANGELOG.md)** | Pełna historia zmian — aktualna wersja **`v1.2.6`** |
+| 📋 **[`CHANGELOG.md`](CHANGELOG.md)** | Pełna historia zmian — aktualna wersja **`v1.2.7`** |
 | 🍎 **[`MACOS-Launcher/ARCHITEKTURA_macos.md`](MACOS-Launcher/ARCHITEKTURA_macos.md)** | Dokumentacja techniczna i architektura launchera macOS (SwiftUI/AppKit) |
 | 🧩 **[`MACOS-Launcher/xxxots-app/ARCHITEKTURA_game_app.md`](MACOS-Launcher/xxxots-app/ARCHITEKTURA_game_app.md)** | Dokumentacja techniczna natywnego silnika klienta macOS `game.app` (OTClient 4.2, łatki `01..05`, `mac_options.cfg`, `game-release`) |
 | 🪟 **[`WINDOWS-Launcher/ARCHITEKTURA_windows.md`](WINDOWS-Launcher/ARCHITEKTURA_windows.md)** | Dokumentacja techniczna i architektura launchera Windows (Tauri v2 / Rust + React) |
