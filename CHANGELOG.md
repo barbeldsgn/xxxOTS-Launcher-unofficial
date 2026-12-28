@@ -2,8 +2,23 @@
 
 | System | Najnowsza wersja | Data | Link |
 | :--- | :---: | :---: | :--- |
-| 🍎🪟 **Launcher (macOS i Windows)** | `v1.2.7` | 2026-12-28 | [Przejdź do zmian](#v1-2-7) |
+| 🍎🪟 **Launcher (macOS i Windows)** | `v1.2.8` | 2026-12-28 | [Przejdź do zmian](#v1-2-8) |
 | 🧩 **macOS `game.app`** *(custom OTClient)* | `v1.2.7` *(kanał `game-release`, dynamicznie z `CHANGELOG.md`)* | 2026-12-28 | [Ostatnie zmiany silnika](#v1-2-7-game-app) |
+
+---
+
+<a id="v1-2-8"></a>
+## 🌐 macOS & Windows — `v1.2.8` [2026-12-28]
+
+**Poprawka na macOS: przycisk „Graj” nie ma już stałej ramki zaznaczenia**
+
+### 🍎 Tylko macOS
+
+#### 🐛 Naprawiono
+* **Ramka wokół przycisku „Graj”:** przy włączonej w macOS nawigacji klawiaturą system sam zaznaczał przycisk i rysował wokół niego kolorową obwódkę. Launcher nie pokazuje już takich ramek.
+
+#### 🔧 Zmieniono
+* **Przyciski launchera nie przyjmują fokusu klawiatury:** nie można już przejść na nie klawiszem `Tab` ani uruchomić ich spacją lub Enterem. Obsługa myszą i VoiceOver działa jak wcześniej.
 
 ---
 
