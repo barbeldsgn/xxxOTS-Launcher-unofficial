@@ -782,419 +782,601 @@ struct InlineOptionsView: View {
         )
     }
 
-    var body: some View {
-        VStack(spacing: 7) {
-            // Wyrozniony gorny naglowek Hero + wybor domyslnego serwera
-            HStack(spacing: 12) {
-                HStack(spacing: 11) {
-                    RoundedRectangle(cornerRadius: 2)
-                        .fill(
-                            LinearGradient(
-                                colors: [accentColor, accentColor.opacity(0.45)],
-                                startPoint: .top,
-                                endPoint: .bottom
-                            )
+    /// Nagłówek z wyborem domyślnego serwera
+    private var optionsHeader: some View {
+        HStack(spacing: 12) {
+            HStack(spacing: 11) {
+                RoundedRectangle(cornerRadius: 2)
+                    .fill(
+                        LinearGradient(
+                            colors: [accentColor, accentColor.opacity(0.45)],
+                            startPoint: .top,
+                            endPoint: .bottom
                         )
-                        .frame(width: 3.5, height: 30)
-                        .shadow(color: accentColor.opacity(0.75), radius: 5)
+                    )
+                    .frame(width: 3.5, height: 30)
+                    .shadow(color: accentColor.opacity(0.75), radius: 5)
 
-                    ZStack {
-                        RoundedRectangle(cornerRadius: 8)
-                            .fill(accentColor.opacity(0.22))
-                            .overlay(
-                                RoundedRectangle(cornerRadius: 8)
-                                    .stroke(accentColor.opacity(0.72), lineWidth: 1.2)
-                            )
-                            .frame(width: 32, height: 32)
-                        Image(systemName: "slider.horizontal.3")
-                            .font(.system(size: 14.5, weight: .bold))
-                            .foregroundColor(accentColor)
-                    }
-
-                    VStack(alignment: .leading, spacing: 1) {
-                        Text("USTAWIENIA KLIENTA .APP I LAUNCHERA")
-                            .font(.system(size: 13, weight: .heavy))
-                            .tracking(0.5)
-                            .foregroundColor(.white)
-                            .shadow(color: accentColor.opacity(0.32), radius: 6)
-                        Text("Zapisuje mac_options.cfg, reguły ochrony plików i weryfikuje podpis .app")
-                            .font(.system(size: 9.8, weight: .medium))
-                            .foregroundColor(.white.opacity(0.68))
-                    }
-                }
-
-                Spacer(minLength: 8)
-
-                VStack(alignment: .trailing, spacing: 4) {
-                    HStack(spacing: 7) {
-                        Text("Domyślny serwer:")
-                            .font(.system(size: 10.5, weight: .semibold))
-                            .foregroundColor(.white.opacity(0.72))
-
-                        HStack(spacing: 4) {
-                            defaultServerPill(
-                                id: "long",
-                                title: "XXXOTS Long",
-                                iconName: "logo_long.png",
-                                fallbackIcon: "logo.png",
-                                pillAccent: longColor
-                            )
-                            defaultServerPill(
-                                id: "ultra",
-                                title: "XXXOTS ULTRA",
-                                iconName: "icon_ultra.png",
-                                fallbackIcon: "logo_ultra.png",
-                                pillAccent: ultraColor
-                            )
-                        }
-                        .padding(2.5)
-                        .background(Color.black.opacity(0.46))
+                ZStack {
+                    RoundedRectangle(cornerRadius: 8)
+                        .fill(accentColor.opacity(0.22))
                         .overlay(
                             RoundedRectangle(cornerRadius: 8)
-                                .stroke(accentColor.opacity(0.28), lineWidth: 1)
+                                .stroke(accentColor.opacity(0.72), lineWidth: 1.2)
                         )
-                        .cornerRadius(8)
-                    }
+                        .frame(width: 32, height: 32)
+                    Image(systemName: "slider.horizontal.3")
+                        .font(.system(size: 14.5, weight: .bold))
+                        .foregroundColor(accentColor)
+                }
 
-                    HStack(spacing: 7) {
-                        Image(systemName: "eye.slash.fill")
-                            .font(.system(size: 10, weight: .semibold))
-                            .foregroundColor(draft.singleServerMode ? accentColor : .white.opacity(0.56))
-                        Text("Ukryj drugi serwer")
-                            .font(.system(size: 10.2, weight: .semibold))
-                            .foregroundColor(draft.singleServerMode ? .white : .white.opacity(0.74))
-                        Text("• tylko \(draft.defaultServerId == "ultra" ? "ULTRA" : "Long")")
-                            .font(.system(size: 9.2, weight: .medium))
-                            .foregroundColor(.white.opacity(0.46))
-
-                        ZStack(alignment: draft.singleServerMode ? .trailing : .leading) {
-                            Capsule()
-                                .fill(draft.singleServerMode ? accentColor : Color.white.opacity(0.18))
-                                .frame(width: 28, height: 15)
-                                .shadow(color: draft.singleServerMode ? accentColor.opacity(0.45) : .clear, radius: 5)
-                            Circle()
-                                .fill(Color.white)
-                                .frame(width: 11, height: 11)
-                                .padding(2)
-                        }
-                    }
-                    .padding(.horizontal, 8)
-                    .padding(.vertical, 3)
-                    .background(
-                        RoundedRectangle(cornerRadius: 7)
-                            .fill(draft.singleServerMode ? accentColor.opacity(0.14) : Color.black.opacity(0.34))
-                    )
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 7)
-                            .stroke(draft.singleServerMode ? accentColor.opacity(0.65) : Color.white.opacity(0.11), lineWidth: 1)
-                            .allowsHitTesting(false)
-                    )
-                    .overlay(
-                        NativeClickOverlay(isEnabled: true) {
-                            if animOn {
-                                withAnimation(.spring(response: 0.24, dampingFraction: 0.76)) {
-                                    draft.singleServerMode.toggle()
-                                }
-                            } else {
-                                draft.singleServerMode.toggle()
-                            }
-                        }
-                        .accessibilityName(draft.singleServerMode ? "Ukryj drugi serwer: włączone" : "Ukryj drugi serwer: wyłączone")
-                    )
-                    .help(
-                        draft.defaultServerId == "ultra"
-                            ? "Ukrywa XXXOTS Long i przełącza ekran główny w symetryczny tryb jednego serwera (tylko XXXOTS ULTRA)"
-                            : "Ukrywa XXXOTS ULTRA i przełącza ekran główny w symetryczny tryb jednego serwera (tylko XXXOTS Long)"
-                    )
-                    .accessibilityElement(children: .combine)
-                    .accessibilityAddTraits(.isButton)
+                VStack(alignment: .leading, spacing: 1) {
+                    Text("USTAWIENIA KLIENTA .APP I LAUNCHERA")
+                        .font(.system(size: 13, weight: .heavy))
+                        .tracking(0.5)
+                        .foregroundColor(.white)
+                        .shadow(color: accentColor.opacity(0.32), radius: 6)
+                    Text("Zapisuje mac_options.cfg, reguły ochrony plików i weryfikuje podpis .app")
+                        .font(.system(size: 9.8, weight: .medium))
+                        .foregroundColor(.white.opacity(0.68))
                 }
             }
-            .padding(.horizontal, 14)
-            .padding(.vertical, 5.5)
-            .background(
-                ZStack {
-                    RoundedRectangle(cornerRadius: 11)
-                        .fill(Color.black.opacity(0.78))
-                    RoundedRectangle(cornerRadius: 11)
-                        .fill(
-                            LinearGradient(
-                                colors: [
-                                    accentColor.opacity(0.25),
-                                    accentColor.opacity(0.08),
-                                    accentColor.opacity(0.14)
-                                ],
-                                startPoint: .leading,
-                                endPoint: .trailing
-                            )
-                        )
-                }
-            )
-            .overlay(
+
+            Spacer(minLength: 8)
+
+            defaultServerControls
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 5.5)
+        .background(
+            ZStack {
                 RoundedRectangle(cornerRadius: 11)
-                    .stroke(
+                    .fill(Color.black.opacity(0.78))
+                RoundedRectangle(cornerRadius: 11)
+                    .fill(
                         LinearGradient(
-                            colors: [accentColor.opacity(0.82), accentColor.opacity(0.30), accentColor.opacity(0.64)],
+                            colors: [
+                                accentColor.opacity(0.25),
+                                accentColor.opacity(0.08),
+                                accentColor.opacity(0.14)
+                            ],
                             startPoint: .leading,
                             endPoint: .trailing
-                        ),
-                        lineWidth: 1.4
+                        )
                     )
-            )
-            .shadow(color: accentColor.opacity(0.22), radius: 10, y: 2)
-            .zIndex(15)
-
-            // Zakladki: Ogolne | Aktualizacje | Zaawansowane | Log
-            HStack(spacing: 10) {
-                HStack(spacing: 4) {
-                    tabButton(index: 0, icon: "slider.horizontal.3", title: "Ogólne")
-                    tabButton(index: 1, icon: "arrow.triangle.2.circlepath", title: "Aktualizacje")
-                    tabButton(
-                        index: 2,
-                        icon: "shield.lefthalf.filled",
-                        title: "Zaawansowane",
-                        badgeCount: protectionDraft.totalCount
-                    )
-                    tabButton(
-                        index: 3,
-                        icon: "terminal",
-                        title: "Log",
-                        badgeCount: logs.count
-                    )
-                }
-                .padding(3)
-                .background(Color.black.opacity(0.56))
-                .overlay(
-                    RoundedRectangle(cornerRadius: 8)
-                        .stroke(accentColor.opacity(0.28), lineWidth: 1)
-                        .allowsHitTesting(false)
+            }
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 11)
+                .stroke(
+                    LinearGradient(
+                        colors: [accentColor.opacity(0.82), accentColor.opacity(0.30), accentColor.opacity(0.64)],
+                        startPoint: .leading,
+                        endPoint: .trailing
+                    ),
+                    lineWidth: 1.4
                 )
-                .cornerRadius(8)
+        )
+        .shadow(color: accentColor.opacity(0.22), radius: 10, y: 2)
+        .zIndex(15)
+    }
+
+    /// Pasek zakładek
+    private var optionsTabBar: some View {
+        HStack(spacing: 10) {
+            HStack(spacing: 4) {
+                tabButton(index: 0, icon: "slider.horizontal.3", title: "Ogólne")
+                tabButton(index: 1, icon: "arrow.triangle.2.circlepath", title: "Aktualizacje")
+                tabButton(
+                    index: 2,
+                    icon: "shield.lefthalf.filled",
+                    title: "Zaawansowane",
+                    badgeCount: protectionDraft.totalCount
+                )
+                tabButton(
+                    index: 3,
+                    icon: "terminal",
+                    title: "Log",
+                    badgeCount: logs.count
+                )
+            }
+            .padding(3)
+            .background(Color.black.opacity(0.56))
+            .overlay(
+                RoundedRectangle(cornerRadius: 8)
+                    .stroke(accentColor.opacity(0.28), lineWidth: 1)
+                    .allowsHitTesting(false)
+            )
+            .cornerRadius(8)
+
+            Spacer()
+
+            HStack(spacing: 5) {
+                Image(systemName: "info.circle")
+                    .font(.system(size: 10))
+                    .foregroundColor(accentColor.opacity(0.72))
+                Text("ESC lub Wróć zamyka ustawienia")
+                    .font(.system(size: 10, weight: .medium))
+                    .foregroundColor(.white.opacity(0.50))
+            }
+        }
+        .zIndex(20)
+    }
+
+    /// Zawartość aktywnej zakładki
+    private var activeTabContent: some View {
+        ZStack {
+            if activeTab == 0 {
+                generalTabContent(animOn: animOn)
+            } else if activeTab == 1 {
+                updatesTabContent(animOn: animOn)
+            } else if activeTab == 2 {
+                advancedTabContent(
+                    newRulePattern: $newRulePattern,
+                    newRuleMode: $newRuleMode,
+                    animOn: animOn
+                )
+            } else {
+                logTabContent(animOn: animOn)
+            }
+        }
+        .frame(maxWidth: .infinity, minHeight: 0, maxHeight: .infinity)
+        .layoutPriority(1)
+        .clipped()
+        .zIndex(1)
+        .animation(animOn ? .spring(response: 0.28, dampingFraction: 0.80) : nil, value: activeTab)
+    }
+
+    /// Dolny pasek akcji
+    private var optionsFooter: some View {
+        ZStack {
+            HStack(spacing: 6) {
+                if activeTab == 3 {
+                    copyLogsButton
+
+                    clearLogsButton
+                } else {
+                    restoreDefaultsButton
+
+                    fullUninstallButton
+                }
 
                 Spacer()
 
-                HStack(spacing: 5) {
-                    Image(systemName: "info.circle")
-                        .font(.system(size: 10))
-                        .foregroundColor(accentColor.opacity(0.72))
-                    Text("ESC lub Wróć zamyka ustawienia")
-                        .font(.system(size: 10, weight: .medium))
-                        .foregroundColor(.white.opacity(0.50))
+                unsavedStatus
+            }
+
+            SaveHeroButtonView(
+                isVisible: hasUnsavedChanges || savePhase == 1,
+                isSavedPhase: !hasUnsavedChanges && (savePhase == 1 || savePhase == 2),
+                isUltraAccent: isUltraTheme,
+                accentColor: accentColor,
+                onTap: triggerSaveInPlace
+            )
+        }
+        .frame(height: 34)
+        .animation(animOn ? .easeInOut(duration: 0.22) : nil, value: isUltraTheme)
+    }
+
+    /// Okno wyboru sposobu przywrócenia reguł ochrony
+    @ViewBuilder
+    private var restoreProtectionModal: some View {
+        if showRestoreProtectionModal {
+            ZStack {
+                Color.black.opacity(0.68)
+                    .ignoresSafeArea()
+                    .onTapGesture {
+                        showRestoreProtectionModal = false
+                    }
+
+                VStack(alignment: .leading, spacing: 0) {
+                    HStack(alignment: .top, spacing: 11) {
+                        ZStack {
+                            RoundedRectangle(cornerRadius: 8)
+                                .fill(accentColor.opacity(0.20))
+                                .overlay(
+                                    RoundedRectangle(cornerRadius: 8)
+                                        .stroke(accentColor.opacity(0.65), lineWidth: 1)
+                                )
+                            Image(systemName: "arrow.counterclockwise")
+                                .font(.system(size: 14, weight: .bold))
+                                .foregroundColor(accentColor)
+                        }
+                        .frame(width: 34, height: 34)
+
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text("Przywrócić domyślne wyjątki ochrony?")
+                                .font(.system(size: 13.5, weight: .heavy))
+                                .foregroundColor(.white)
+                            Text("Wybierz, czy chcesz zachować swoje własne dopisane ścieżki, czy wyczyścić całą listę i wstawić czyste reguły podstawowe launchera.")
+                                .font(.system(size: 10.8))
+                                .foregroundColor(.white.opacity(0.68))
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                    }
+                    .padding(.horizontal, 18)
+                    .padding(.top, 16)
+                    .padding(.bottom, 12)
+
+                    Rectangle().fill(Color.white.opacity(0.10)).frame(height: 1)
+
+                    restoreProtectionChoices
+                }
+                .frame(width: 440)
+                .background(Color(red: 0.08, green: 0.085, blue: 0.105))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 12)
+                        .stroke(Color.white.opacity(0.16), lineWidth: 1)
+                        .allowsHitTesting(false)
+                )
+                .cornerRadius(12)
+                .shadow(color: .black.opacity(0.82), radius: 28, y: 12)
+            }
+            .transition(.opacity)
+        }
+    }
+
+    /// Domyślny serwer i ukrywanie drugiego serwera
+    private var defaultServerControls: some View {
+        VStack(alignment: .trailing, spacing: 4) {
+            HStack(spacing: 7) {
+                Text("Domyślny serwer:")
+                    .font(.system(size: 10.5, weight: .semibold))
+                    .foregroundColor(.white.opacity(0.72))
+
+                HStack(spacing: 4) {
+                    defaultServerPill(
+                        id: "long",
+                        title: "XXXOTS Long",
+                        iconName: "logo_long.png",
+                        fallbackIcon: "logo.png",
+                        pillAccent: longColor
+                    )
+                    defaultServerPill(
+                        id: "ultra",
+                        title: "XXXOTS ULTRA",
+                        iconName: "icon_ultra.png",
+                        fallbackIcon: "logo_ultra.png",
+                        pillAccent: ultraColor
+                    )
+                }
+                .padding(2.5)
+                .background(Color.black.opacity(0.46))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 8)
+                        .stroke(accentColor.opacity(0.28), lineWidth: 1)
+                )
+                .cornerRadius(8)
+            }
+
+            singleServerToggle
+        }
+    }
+
+    /// Kopiowanie logu
+    private var copyLogsButton: some View {
+        Button {
+            copyAllLogs()
+        } label: {
+            HStack(spacing: 4) {
+                Image(systemName: logCopiedFeedback ? "checkmark" : "doc.on.doc")
+                    .font(.system(size: 10, weight: .semibold))
+                Text(logCopiedFeedback ? "Skopiowano!" : "Kopiuj log")
+                    .font(.system(size: 10, weight: .medium))
+            }
+            .foregroundColor(logCopiedFeedback ? Color(red: 0.45, green: 0.96, blue: 0.56) : .white.opacity(0.90))
+            .padding(.horizontal, 9)
+            .frame(height: 26)
+            .background(Color.white.opacity(0.08))
+            .cornerRadius(6)
+            .overlay(
+                RoundedRectangle(cornerRadius: 6)
+                    .stroke(Color.white.opacity(0.15), lineWidth: 1)
+            )
+        }
+        .buttonStyle(.plain)
+        .disabled(logs.isEmpty)
+        .opacity(logs.isEmpty ? 0.42 : 1.0)
+        .launcherHover(accentColor, enabled: !logs.isEmpty)
+        .help("Kopiuje całą zawartość logu do schowka")
+    }
+
+    /// Czyszczenie logu
+    private var clearLogsButton: some View {
+        Button {
+            onClearLogs()
+        } label: {
+            HStack(spacing: 4) {
+                Image(systemName: "xmark.bin")
+                    .font(.system(size: 10, weight: .semibold))
+                Text("Wyczyść")
+                    .font(.system(size: 10, weight: .medium))
+            }
+            .foregroundColor(.white.opacity(0.86))
+            .padding(.horizontal, 9)
+            .frame(height: 26)
+            .background(Color.white.opacity(0.08))
+            .cornerRadius(6)
+            .overlay(
+                RoundedRectangle(cornerRadius: 6)
+                    .stroke(Color.white.opacity(0.15), lineWidth: 1)
+            )
+        }
+        .buttonStyle(.plain)
+        .disabled(logs.isEmpty)
+        .opacity(logs.isEmpty ? 0.42 : 1.0)
+        .launcherHover(.white, enabled: !logs.isEmpty)
+        .help("Czyści bieżącą listę wpisów w logu")
+    }
+
+    /// Przywracanie ustawień domyślnych aktywnej zakładki
+    private var restoreDefaultsButton: some View {
+        Button {
+            if activeTab == 0 {
+                let keepAutoUpd = draft.autoCheckLauncherUpdates
+                let keepAutoInstallUpd = draft.autoInstallLauncherUpdates
+                let keepAutoGameApp = draft.autoUpdateGameApp
+                let keepBarbelLong = draft.enableBarbelModsLong
+                let keepBarbelUltra = draft.enableBarbelModsUltra
+                var defaults = AppPatchOptions()
+                defaults.autoCheckLauncherUpdates = keepAutoUpd
+                defaults.autoInstallLauncherUpdates = keepAutoInstallUpd
+                defaults.autoUpdateGameApp = keepAutoGameApp
+                defaults.enableBarbelModsLong = keepBarbelLong
+                defaults.enableBarbelModsUltra = keepBarbelUltra
+                if animOn {
+                    withAnimation(.spring(response: 0.28, dampingFraction: 0.78)) {
+                        draft = defaults
+                    }
+                } else {
+                    draft = defaults
+                }
+                onSelectServerTheme("long")
+            } else if activeTab == 1 {
+                if animOn {
+                    withAnimation(.spring(response: 0.28, dampingFraction: 0.78)) {
+                        draft.autoCheckLauncherUpdates = true
+                        draft.autoInstallLauncherUpdates = false
+                        draft.autoUpdateGameApp = true
+                        draft.enableBarbelModsLong = true
+                        draft.enableBarbelModsUltra = false
+                    }
+                } else {
+                    draft.autoCheckLauncherUpdates = true
+                    draft.autoInstallLauncherUpdates = false
+                    draft.autoUpdateGameApp = true
+                    draft.enableBarbelModsLong = true
+                    draft.enableBarbelModsUltra = false
+                }
+            } else {
+                if animOn {
+                    withAnimation(.spring(response: 0.24, dampingFraction: 0.82)) {
+                        showRestoreProtectionModal = true
+                    }
+                } else {
+                    showRestoreProtectionModal = true
                 }
             }
-            .zIndex(20)
+        } label: {
+            HStack(spacing: 4) {
+                Image(systemName: "arrow.counterclockwise")
+                    .font(.system(size: 10, weight: .semibold))
+                Text("Przywróć domyślne")
+                    .font(.system(size: 10, weight: .medium))
+            }
+            .foregroundColor(.white.opacity(0.90))
+            .padding(.horizontal, 8)
+            .frame(height: 26)
+            .background(Color.white.opacity(0.08))
+            .cornerRadius(6)
+            .overlay(
+                RoundedRectangle(cornerRadius: 6)
+                    .stroke(Color.white.opacity(0.15), lineWidth: 1)
+            )
+        }
+        .buttonStyle(.plain)
+        .launcherHover(.white)
+        .help(
+            activeTab == 0
+                ? "Przywraca domyślne ustawienia ogólne klienta i launchera"
+                : (activeTab == 1
+                    ? "Przywraca domyślne opcje aktualizacji (auto-aktualizacje launchera i BarbelMods włączone)"
+                    : "Przywraca domyślną listę wyjątków ochrony plików (z wyborem zachowania lub usunięcia własnych)")
+        )
+    }
+
+    /// Pełne odinstalowanie
+    private var fullUninstallButton: some View {
+        Button {
+            onRequestFullUninstall()
+        } label: {
+            HStack(spacing: 4) {
+                Image(systemName: "trash")
+                    .font(.system(size: 10, weight: .semibold))
+                Text("Pełne odinstalowanie")
+                    .font(.system(size: 10, weight: .semibold))
+            }
+            .foregroundColor(anyClientRunning ? .secondary : Color(red: 1.0, green: 0.56, blue: 0.56))
+            .padding(.horizontal, 8)
+            .frame(height: 26)
+            .background(Color.red.opacity(anyClientRunning ? 0.08 : 0.16))
+            .cornerRadius(6)
+            .overlay(
+                RoundedRectangle(cornerRadius: 6)
+                    .stroke(Color.red.opacity(anyClientRunning ? 0.18 : 0.42), lineWidth: 1)
+            )
+        }
+        .buttonStyle(.plain)
+        .disabled(anyClientRunning)
+        .opacity(anyClientRunning ? 0.45 : 1.0)
+        .launcherHover(.red, enabled: !anyClientRunning)
+        .help(
+            anyClientRunning
+                ? "Zamknij wszystkie uruchomione okna gry przed pełnym odinstalowaniem"
+                : "Usuwa launcher, pliki klientów i ustawienia"
+        )
+    }
+
+    /// Informacja o niezapisanych zmianach
+    private var unsavedStatus: some View {
+        ZStack(alignment: .trailing) {
+            PulsingUnsavedBadgeView(color: accentColor, isActive: hasUnsavedChanges)
+                .opacity(hasUnsavedChanges ? 1.0 : 0.0)
+                .scaleEffect(hasUnsavedChanges ? 1.0 : (animOn ? 0.88 : 1.0))
+                .offset(x: hasUnsavedChanges ? 0 : (animOn ? 8 : 0))
+                .allowsHitTesting(false)
+
+            HStack(spacing: 5) {
+                Image(systemName: "checkmark.circle")
+                    .font(.system(size: 11))
+                Text("Brak niezapisanych zmian")
+                    .font(.system(size: 10.5, weight: .medium))
+            }
+            .foregroundColor(.white.opacity(0.34))
+            .opacity(hasUnsavedChanges ? 0.0 : 1.0)
+            .allowsHitTesting(false)
+        }
+        .animation(animOn ? .easeInOut(duration: 0.22) : nil, value: hasUnsavedChanges)
+    }
+
+    /// Przyciski w oknie przywracania reguł
+    private var restoreProtectionChoices: some View {
+        VStack(spacing: 8) {
+            VStack(alignment: .leading, spacing: 2) {
+                Text("Przywróć domyślne i zostaw własne")
+                    .font(.system(size: 11.5, weight: .bold))
+                    .foregroundColor(.white)
+                Text("Dopisze brakujące reguły podstawowe, zachowując Twoje własne wpisy.")
+                    .font(.system(size: 9.8))
+                    .foregroundColor(.white.opacity(0.62))
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.horizontal, 12)
+            .padding(.vertical, 9)
+            .background(accentColor.opacity(0.20))
+            .overlay(
+                RoundedRectangle(cornerRadius: 7)
+                    .stroke(accentColor.opacity(0.65), lineWidth: 1)
+                    .allowsHitTesting(false)
+            )
+            .cornerRadius(7)
+            .overlay(
+                NativeClickOverlay(isEnabled: true) {
+                    restoreProtectionKeepCustom()
+                }
+                .accessibilityName("Przywróć domyślne i zostaw własne")
+            )
+
+            VStack(alignment: .leading, spacing: 2) {
+                Text("Przywróć domyślne i usuń własne")
+                    .font(.system(size: 11.5, weight: .bold))
+                    .foregroundColor(Color(red: 1.0, green: 0.78, blue: 0.78))
+                Text("Wyczyści wszystkie własne reguły i przywróci fabryczną listę launchera.")
+                    .font(.system(size: 9.8))
+                    .foregroundColor(Color(red: 1.0, green: 0.78, blue: 0.78).opacity(0.72))
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.horizontal, 12)
+            .padding(.vertical, 9)
+            .background(Color.red.opacity(0.16))
+            .overlay(
+                RoundedRectangle(cornerRadius: 7)
+                    .stroke(Color.red.opacity(0.45), lineWidth: 1)
+                    .allowsHitTesting(false)
+            )
+            .cornerRadius(7)
+            .overlay(
+                NativeClickOverlay(isEnabled: true) {
+                    restoreProtectionClearCustom()
+                }
+                .accessibilityName("Przywróć domyślne i usuń własne")
+            )
+
+            HStack {
+                Spacer()
+                Button("Anuluj") {
+                    showRestoreProtectionModal = false
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.regular)
+                .keyboardShortcut(.cancelAction)
+            }
+            .padding(.top, 2)
+        }
+        .padding(.horizontal, 18)
+        .padding(.vertical, 14)
+        .background(Color.black.opacity(0.28))
+    }
+
+    /// Przełącznik ukrywania drugiego serwera
+    private var singleServerToggle: some View {
+        HStack(spacing: 7) {
+            Image(systemName: "eye.slash.fill")
+                .font(.system(size: 10, weight: .semibold))
+                .foregroundColor(draft.singleServerMode ? accentColor : .white.opacity(0.56))
+            Text("Ukryj drugi serwer")
+                .font(.system(size: 10.2, weight: .semibold))
+                .foregroundColor(draft.singleServerMode ? .white : .white.opacity(0.74))
+            Text("• tylko \(draft.defaultServerId == "ultra" ? "ULTRA" : "Long")")
+                .font(.system(size: 9.2, weight: .medium))
+                .foregroundColor(.white.opacity(0.46))
+
+            ZStack(alignment: draft.singleServerMode ? .trailing : .leading) {
+                Capsule()
+                    .fill(draft.singleServerMode ? accentColor : Color.white.opacity(0.18))
+                    .frame(width: 28, height: 15)
+                    .shadow(color: draft.singleServerMode ? accentColor.opacity(0.45) : .clear, radius: 5)
+                Circle()
+                    .fill(Color.white)
+                    .frame(width: 11, height: 11)
+                    .padding(2)
+            }
+        }
+        .padding(.horizontal, 8)
+        .padding(.vertical, 3)
+        .background(
+            RoundedRectangle(cornerRadius: 7)
+                .fill(draft.singleServerMode ? accentColor.opacity(0.14) : Color.black.opacity(0.34))
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 7)
+                .stroke(draft.singleServerMode ? accentColor.opacity(0.65) : Color.white.opacity(0.11), lineWidth: 1)
+                .allowsHitTesting(false)
+        )
+        .overlay(
+            NativeClickOverlay(isEnabled: true) {
+                if animOn {
+                    withAnimation(.spring(response: 0.24, dampingFraction: 0.76)) {
+                        draft.singleServerMode.toggle()
+                    }
+                } else {
+                    draft.singleServerMode.toggle()
+                }
+            }
+            .accessibilityName(draft.singleServerMode ? "Ukryj drugi serwer: włączone" : "Ukryj drugi serwer: wyłączone")
+        )
+        .help(
+            draft.defaultServerId == "ultra"
+                ? "Ukrywa XXXOTS Long i przełącza ekran główny w symetryczny tryb jednego serwera (tylko XXXOTS ULTRA)"
+                : "Ukrywa XXXOTS ULTRA i przełącza ekran główny w symetryczny tryb jednego serwera (tylko XXXOTS Long)"
+        )
+        .accessibilityElement(children: .combine)
+        .accessibilityAddTraits(.isButton)
+    }
+
+    var body: some View {
+        VStack(spacing: 7) {
+            // Wyrozniony gorny naglowek Hero + wybor domyslnego serwera
+            optionsHeader
+
+            // Zakladki: Ogolne | Aktualizacje | Zaawansowane | Log
+            optionsTabBar
 
             // Zawartosc aktywnej zakladki
-            ZStack {
-                if activeTab == 0 {
-                    generalTabContent(animOn: animOn)
-                } else if activeTab == 1 {
-                    updatesTabContent(animOn: animOn)
-                } else if activeTab == 2 {
-                    advancedTabContent(
-                        newRulePattern: $newRulePattern,
-                        newRuleMode: $newRuleMode,
-                        animOn: animOn
-                    )
-                } else {
-                    logTabContent(animOn: animOn)
-                }
-            }
-            .frame(maxWidth: .infinity, minHeight: 0, maxHeight: .infinity)
-            .layoutPriority(1)
-            .clipped()
-            .zIndex(1)
-            .animation(animOn ? .spring(response: 0.28, dampingFraction: 0.80) : nil, value: activeTab)
+            activeTabContent
 
             // Dolny pasek akcji: Kontekstowe Przywroc / Log + Pelne odinstalowanie (lewo) | Zapisz/Zapisano (srodek) | Status (prawo)
-            ZStack {
-                HStack(spacing: 6) {
-                    if activeTab == 3 {
-                        Button {
-                            copyAllLogs()
-                        } label: {
-                            HStack(spacing: 4) {
-                                Image(systemName: logCopiedFeedback ? "checkmark" : "doc.on.doc")
-                                    .font(.system(size: 10, weight: .semibold))
-                                Text(logCopiedFeedback ? "Skopiowano!" : "Kopiuj log")
-                                    .font(.system(size: 10, weight: .medium))
-                            }
-                            .foregroundColor(logCopiedFeedback ? Color(red: 0.45, green: 0.96, blue: 0.56) : .white.opacity(0.90))
-                            .padding(.horizontal, 9)
-                            .frame(height: 26)
-                            .background(Color.white.opacity(0.08))
-                            .cornerRadius(6)
-                            .overlay(
-                                RoundedRectangle(cornerRadius: 6)
-                                    .stroke(Color.white.opacity(0.15), lineWidth: 1)
-                            )
-                        }
-                        .buttonStyle(.plain)
-                        .disabled(logs.isEmpty)
-                        .opacity(logs.isEmpty ? 0.42 : 1.0)
-                        .launcherHover(accentColor, enabled: !logs.isEmpty)
-                        .help("Kopiuje całą zawartość logu do schowka")
-
-                        Button {
-                            onClearLogs()
-                        } label: {
-                            HStack(spacing: 4) {
-                                Image(systemName: "xmark.bin")
-                                    .font(.system(size: 10, weight: .semibold))
-                                Text("Wyczyść")
-                                    .font(.system(size: 10, weight: .medium))
-                            }
-                            .foregroundColor(.white.opacity(0.86))
-                            .padding(.horizontal, 9)
-                            .frame(height: 26)
-                            .background(Color.white.opacity(0.08))
-                            .cornerRadius(6)
-                            .overlay(
-                                RoundedRectangle(cornerRadius: 6)
-                                    .stroke(Color.white.opacity(0.15), lineWidth: 1)
-                            )
-                        }
-                        .buttonStyle(.plain)
-                        .disabled(logs.isEmpty)
-                        .opacity(logs.isEmpty ? 0.42 : 1.0)
-                        .launcherHover(.white, enabled: !logs.isEmpty)
-                        .help("Czyści bieżącą listę wpisów w logu")
-                    } else {
-                        Button {
-                            if activeTab == 0 {
-                                let keepAutoUpd = draft.autoCheckLauncherUpdates
-                                let keepAutoInstallUpd = draft.autoInstallLauncherUpdates
-                                let keepAutoGameApp = draft.autoUpdateGameApp
-                                let keepBarbelLong = draft.enableBarbelModsLong
-                                let keepBarbelUltra = draft.enableBarbelModsUltra
-                                var defaults = AppPatchOptions()
-                                defaults.autoCheckLauncherUpdates = keepAutoUpd
-                                defaults.autoInstallLauncherUpdates = keepAutoInstallUpd
-                                defaults.autoUpdateGameApp = keepAutoGameApp
-                                defaults.enableBarbelModsLong = keepBarbelLong
-                                defaults.enableBarbelModsUltra = keepBarbelUltra
-                                if animOn {
-                                    withAnimation(.spring(response: 0.28, dampingFraction: 0.78)) {
-                                        draft = defaults
-                                    }
-                                } else {
-                                    draft = defaults
-                                }
-                                onSelectServerTheme("long")
-                            } else if activeTab == 1 {
-                                if animOn {
-                                    withAnimation(.spring(response: 0.28, dampingFraction: 0.78)) {
-                                        draft.autoCheckLauncherUpdates = true
-                                        draft.autoInstallLauncherUpdates = false
-                                        draft.autoUpdateGameApp = true
-                                        draft.enableBarbelModsLong = true
-                                        draft.enableBarbelModsUltra = false
-                                    }
-                                } else {
-                                    draft.autoCheckLauncherUpdates = true
-                                    draft.autoInstallLauncherUpdates = false
-                                    draft.autoUpdateGameApp = true
-                                    draft.enableBarbelModsLong = true
-                                    draft.enableBarbelModsUltra = false
-                                }
-                            } else {
-                                if animOn {
-                                    withAnimation(.spring(response: 0.24, dampingFraction: 0.82)) {
-                                        showRestoreProtectionModal = true
-                                    }
-                                } else {
-                                    showRestoreProtectionModal = true
-                                }
-                            }
-                        } label: {
-                            HStack(spacing: 4) {
-                                Image(systemName: "arrow.counterclockwise")
-                                    .font(.system(size: 10, weight: .semibold))
-                                Text("Przywróć domyślne")
-                                    .font(.system(size: 10, weight: .medium))
-                            }
-                            .foregroundColor(.white.opacity(0.90))
-                            .padding(.horizontal, 8)
-                            .frame(height: 26)
-                            .background(Color.white.opacity(0.08))
-                            .cornerRadius(6)
-                            .overlay(
-                                RoundedRectangle(cornerRadius: 6)
-                                    .stroke(Color.white.opacity(0.15), lineWidth: 1)
-                            )
-                        }
-                        .buttonStyle(.plain)
-                        .launcherHover(.white)
-                        .help(
-                            activeTab == 0
-                                ? "Przywraca domyślne ustawienia ogólne klienta i launchera"
-                                : (activeTab == 1
-                                    ? "Przywraca domyślne opcje aktualizacji (auto-aktualizacje launchera i BarbelMods włączone)"
-                                    : "Przywraca domyślną listę wyjątków ochrony plików (z wyborem zachowania lub usunięcia własnych)")
-                        )
-
-                        Button {
-                            onRequestFullUninstall()
-                        } label: {
-                            HStack(spacing: 4) {
-                                Image(systemName: "trash")
-                                    .font(.system(size: 10, weight: .semibold))
-                                Text("Pełne odinstalowanie")
-                                    .font(.system(size: 10, weight: .semibold))
-                            }
-                            .foregroundColor(anyClientRunning ? .secondary : Color(red: 1.0, green: 0.56, blue: 0.56))
-                            .padding(.horizontal, 8)
-                            .frame(height: 26)
-                            .background(Color.red.opacity(anyClientRunning ? 0.08 : 0.16))
-                            .cornerRadius(6)
-                            .overlay(
-                                RoundedRectangle(cornerRadius: 6)
-                                    .stroke(Color.red.opacity(anyClientRunning ? 0.18 : 0.42), lineWidth: 1)
-                            )
-                        }
-                        .buttonStyle(.plain)
-                        .disabled(anyClientRunning)
-                        .opacity(anyClientRunning ? 0.45 : 1.0)
-                        .launcherHover(.red, enabled: !anyClientRunning)
-                        .help(
-                            anyClientRunning
-                                ? "Zamknij wszystkie uruchomione okna gry przed pełnym odinstalowaniem"
-                                : "Usuwa launcher, pliki klientów i ustawienia"
-                        )
-                    }
-
-                    Spacer()
-
-                    ZStack(alignment: .trailing) {
-                        PulsingUnsavedBadgeView(color: accentColor, isActive: hasUnsavedChanges)
-                            .opacity(hasUnsavedChanges ? 1.0 : 0.0)
-                            .scaleEffect(hasUnsavedChanges ? 1.0 : (animOn ? 0.88 : 1.0))
-                            .offset(x: hasUnsavedChanges ? 0 : (animOn ? 8 : 0))
-                            .allowsHitTesting(false)
-
-                        HStack(spacing: 5) {
-                            Image(systemName: "checkmark.circle")
-                                .font(.system(size: 11))
-                            Text("Brak niezapisanych zmian")
-                                .font(.system(size: 10.5, weight: .medium))
-                        }
-                        .foregroundColor(.white.opacity(0.34))
-                        .opacity(hasUnsavedChanges ? 0.0 : 1.0)
-                        .allowsHitTesting(false)
-                    }
-                    .animation(animOn ? .easeInOut(duration: 0.22) : nil, value: hasUnsavedChanges)
-                }
-
-                SaveHeroButtonView(
-                    isVisible: hasUnsavedChanges || savePhase == 1,
-                    isSavedPhase: !hasUnsavedChanges && (savePhase == 1 || savePhase == 2),
-                    isUltraAccent: isUltraTheme,
-                    accentColor: accentColor,
-                    onTap: triggerSaveInPlace
-                )
-            }
-            .frame(height: 34)
-            .animation(animOn ? .easeInOut(duration: 0.22) : nil, value: isUltraTheme)
+            optionsFooter
         }
         .padding(.horizontal, 20)
         .padding(.top, 8)
@@ -1211,123 +1393,7 @@ struct InlineOptionsView: View {
             }
         }
         .overlay {
-            if showRestoreProtectionModal {
-                ZStack {
-                    Color.black.opacity(0.68)
-                        .ignoresSafeArea()
-                        .onTapGesture {
-                            showRestoreProtectionModal = false
-                        }
-
-                    VStack(alignment: .leading, spacing: 0) {
-                        HStack(alignment: .top, spacing: 11) {
-                            ZStack {
-                                RoundedRectangle(cornerRadius: 8)
-                                    .fill(accentColor.opacity(0.20))
-                                    .overlay(
-                                        RoundedRectangle(cornerRadius: 8)
-                                            .stroke(accentColor.opacity(0.65), lineWidth: 1)
-                                    )
-                                Image(systemName: "arrow.counterclockwise")
-                                    .font(.system(size: 14, weight: .bold))
-                                    .foregroundColor(accentColor)
-                            }
-                            .frame(width: 34, height: 34)
-
-                            VStack(alignment: .leading, spacing: 4) {
-                                Text("Przywrócić domyślne wyjątki ochrony?")
-                                    .font(.system(size: 13.5, weight: .heavy))
-                                    .foregroundColor(.white)
-                                Text("Wybierz, czy chcesz zachować swoje własne dopisane ścieżki, czy wyczyścić całą listę i wstawić czyste reguły podstawowe launchera.")
-                                    .font(.system(size: 10.8))
-                                    .foregroundColor(.white.opacity(0.68))
-                                    .fixedSize(horizontal: false, vertical: true)
-                            }
-                        }
-                        .padding(.horizontal, 18)
-                        .padding(.top, 16)
-                        .padding(.bottom, 12)
-
-                        Rectangle().fill(Color.white.opacity(0.10)).frame(height: 1)
-
-                        VStack(spacing: 8) {
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text("Przywróć domyślne i zostaw własne")
-                                    .font(.system(size: 11.5, weight: .bold))
-                                    .foregroundColor(.white)
-                                Text("Dopisze brakujące reguły podstawowe, zachowując Twoje własne wpisy.")
-                                    .font(.system(size: 9.8))
-                                    .foregroundColor(.white.opacity(0.62))
-                            }
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                            .padding(.horizontal, 12)
-                            .padding(.vertical, 9)
-                            .background(accentColor.opacity(0.20))
-                            .overlay(
-                                RoundedRectangle(cornerRadius: 7)
-                                    .stroke(accentColor.opacity(0.65), lineWidth: 1)
-                                    .allowsHitTesting(false)
-                            )
-                            .cornerRadius(7)
-                            .overlay(
-                                NativeClickOverlay(isEnabled: true) {
-                                    restoreProtectionKeepCustom()
-                                }
-                                .accessibilityName("Przywróć domyślne i zostaw własne")
-                            )
-
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text("Przywróć domyślne i usuń własne")
-                                    .font(.system(size: 11.5, weight: .bold))
-                                    .foregroundColor(Color(red: 1.0, green: 0.78, blue: 0.78))
-                                Text("Wyczyści wszystkie własne reguły i przywróci fabryczną listę launchera.")
-                                    .font(.system(size: 9.8))
-                                    .foregroundColor(Color(red: 1.0, green: 0.78, blue: 0.78).opacity(0.72))
-                            }
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                            .padding(.horizontal, 12)
-                            .padding(.vertical, 9)
-                            .background(Color.red.opacity(0.16))
-                            .overlay(
-                                RoundedRectangle(cornerRadius: 7)
-                                    .stroke(Color.red.opacity(0.45), lineWidth: 1)
-                                    .allowsHitTesting(false)
-                            )
-                            .cornerRadius(7)
-                            .overlay(
-                                NativeClickOverlay(isEnabled: true) {
-                                    restoreProtectionClearCustom()
-                                }
-                                .accessibilityName("Przywróć domyślne i usuń własne")
-                            )
-
-                            HStack {
-                                Spacer()
-                                Button("Anuluj") {
-                                    showRestoreProtectionModal = false
-                                }
-                                .buttonStyle(.bordered)
-                                .controlSize(.regular)
-                                .keyboardShortcut(.cancelAction)
-                            }
-                            .padding(.top, 2)
-                        }
-                        .padding(.horizontal, 18)
-                        .padding(.vertical, 14)
-                        .background(Color.black.opacity(0.28))
-                    }
-                    .frame(width: 440)
-                    .background(Color(red: 0.08, green: 0.085, blue: 0.105))
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 12)
-                            .stroke(Color.white.opacity(0.16), lineWidth: 1)
-                            .allowsHitTesting(false)
-                    )
-                    .cornerRadius(12)
-                    .shadow(color: .black.opacity(0.82), radius: 28, y: 12)
-                }
-                .transition(.opacity)
-            }
+            restoreProtectionModal
         }
         .onChange(of: hasUnsavedChanges) { _, dirty in
             if dirty && savePhase != 0 {
