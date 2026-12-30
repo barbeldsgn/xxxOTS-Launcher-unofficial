@@ -583,6 +583,13 @@ func formatWindowsCount(_ n: Int) -> String {
     return "\(n) okien"
 }
 
+/// Czy paczka .app leży bezpośrednio w folderze klienta (a nie jest kopią gry z innego miejsca)
+func isAppBundle(_ bundleURL: URL?, directlyIn folder: URL) -> Bool {
+    guard let bundleURL else { return false }
+    let parent = bundleURL.resolvingSymlinksInPath().deletingLastPathComponent().standardizedFileURL.path
+    return parent.caseInsensitiveCompare(folder.resolvingSymlinksInPath().standardizedFileURL.path) == .orderedSame
+}
+
 func readProcessCleanModeEnv(pid: pid_t) -> Bool? {
     guard pid > 0 else { return nil }
     var mib: [Int32] = [CTL_KERN, KERN_PROCARGS2, pid]

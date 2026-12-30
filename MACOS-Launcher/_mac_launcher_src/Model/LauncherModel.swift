@@ -198,6 +198,7 @@ final class LauncherModel: ObservableObject {
     var offlineRetryTimer: Timer? = nil
     var pendingRunningWorkItem: DispatchWorkItem? = nil
     var previousTotalRunningCount: Int = 0
+    var previousOwnRunningCount: Int = 0
 
     var totalRunningClientCount: Int {
         profiles.reduce(0) { $0 + (runningCounts[$1.id] ?? 0) }

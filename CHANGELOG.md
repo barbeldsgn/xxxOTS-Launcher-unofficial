@@ -2,8 +2,20 @@
 
 | System | Najnowsza wersja | Data | Link |
 | :--- | :---: | :---: | :--- |
-| 🍎🪟 **Launcher (macOS i Windows)** | `v1.2.8` | 2026-12-28 | [Przejdź do zmian](#v1-2-8) |
+| 🍎🪟 **Launcher (macOS i Windows)** | `v1.2.9` | 2026-12-30 | [Przejdź do zmian](#v1-2-9) |
 | 🧩 **macOS `game.app`** *(custom OTClient)* | `v1.2.7` *(kanał `game-release`, dynamicznie z `CHANGELOG.md`)* | 2026-12-28 | [Ostatnie zmiany silnika](#v1-2-7-game-app) |
+
+---
+
+<a id="v1-2-9"></a>
+## 🌐 macOS & Windows — `v1.2.9` [2026-12-30]
+
+**Poprawka na macOS: launcher w tle nie wyskakuje już sam na wierzch**
+
+### 🍎 Tylko macOS
+
+#### 🐛 Naprawiono
+* **Launcher wyskakujący na wierzch bez powodu:** opcja „Aktywuj launcher po zamknięciu ostatniego klienta” reagowała też na kopie gry uruchomione spoza folderu launchera. Teraz okno wraca na wierzch tylko po zamknięciu gry z folderu klienta tego launchera.
 
 ---
 

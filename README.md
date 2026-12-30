@@ -88,7 +88,7 @@ Aktualizacja klienta pobiera wyłącznie zmienione fragmenty na bazie publicznyc
 
 ### 🖱️ Tryb Normalny (LPM) vs Czysty Klient (PPM) oraz Multi-Client
 
-Przycisk **`Graj`** obsługuje równoległe uruchamianie wielu okien (**Multi-Client**) z osobnym zliczaniem instancji z modami i czystych — bez modyfikowania ani usuwania plików na dysku:
+Przycisk **`Graj`** obsługuje równoległe uruchamianie wielu okien (**Multi-Client**) z osobnym zliczaniem instancji z modami i czystych — bez modyfikowania ani usuwania plików na dysku. Po zamknięciu ostatniego okna gry launcher może sam wrócić na wierzch (opcja w `Ustawienia → Ogólne`).
 
 | Akcja na przycisku „Graj” | Tryb uruchomienia | Zmienna | Efekt wizualny |
 | :--- | :--- | :---: | :--- |
