@@ -30,15 +30,18 @@ extension LauncherModel {
 
     func updateRunningCounts(notifyOnAllClosed: Bool = true) {
         var total = 0
+        var ownTotal = 0
         var activePids = Set<pid_t>()
 
         for p in profiles {
             let apps = NSRunningApplication.runningApplications(withBundleIdentifier: p.bundleId)
+            let clientFolder = folderURL(for: p)
             var breakdown = RunningClientBreakdown()
 
             for app in apps {
                 let pid = app.processIdentifier
                 activePids.insert(pid)
+                if isAppBundle(app.bundleURL, directlyIn: clientFolder) { ownTotal += 1 }
 
                 let isClean: Bool
                 if let cached = knownPidCleanMode[pid] {
@@ -71,10 +74,13 @@ extension LauncherModel {
 
         let hadRunning = previousTotalRunningCount > 0
         previousTotalRunningCount = total
+        // Kopie gry spoza folderu launchera (np. testowe w tle) nie mogą wyciągać okna na wierzch
+        let hadOwnRunning = previousOwnRunningCount > 0
+        previousOwnRunningCount = ownTotal
+        if notifyOnAllClosed && hadOwnRunning && ownTotal == 0 && currentOptions().reactivateOnClientsClosed {
+            bringLauncherToFrontAndCenter()
+        }
         if notifyOnAllClosed && hadRunning && total == 0 {
-            if currentOptions().reactivateOnClientsClosed {
-                bringLauncherToFrontAndCenter()
-            }
             applyDeferredGameAppUpdateIfReady()
         }
     }

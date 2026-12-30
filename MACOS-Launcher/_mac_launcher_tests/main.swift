@@ -122,6 +122,13 @@ write("{inny", "opcje.json", in: tmp)
 let second = backupCorruptFile(at: corrupt)
 check(first != nil && second != nil && first != second && read(first!.lastPathComponent, in: tmp) == "{zepsuty", "kopia uszkodzonego pliku nie nadpisuje poprzedniej")
 
+// MARK: Rozpoznawanie własnych okien gry
+
+let clientDir = tmp.appendingPathComponent("XXXOTS-OTClient", isDirectory: true)
+check(isAppBundle(clientDir.appendingPathComponent("XXXOTS Long.app"), directlyIn: clientDir), "gra: paczka z folderu klienta jest własna")
+check(!isAppBundle(tmp.appendingPathComponent("test/game/XXXOTS Long.app"), directlyIn: clientDir), "gra: kopia z innego folderu nie jest własna")
+check(!isAppBundle(nil, directlyIn: clientDir), "gra: brak ścieżki nie jest własny")
+
 // MARK: Zgodność ustawień
 
 let options = try JSONDecoder().decode(AppPatchOptions.self, from: Data("{}".utf8))
